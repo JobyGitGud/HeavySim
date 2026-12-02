@@ -1,0 +1,196 @@
+import type * as THREE from 'three';
+
+export type CrosshairStyle = 'cross' | 'dot' | 'circle-dot' | 'tf2-classic';
+
+export type GraphicsQuality = 'fast' | 'balanced' | 'high';
+
+export interface GameSettings {
+  sensitivity: number; // TF2 sensitivity (default 1.75; 1.5-2.0 recommended)
+  fovDesired: number; // 70..90 (default 90)
+  viewmodelFov: number; // 54..90 (default 70)
+  drawViewmodel: boolean;
+  masterVolume: number; // 0..1 (default 0.35, ear-safe)
+  minigunVolume: number; // 0..1 (default 0.35)
+  hitsoundVolume: number; // 0..1 (default 0.45)
+  crosshairStyle: CrosshairStyle;
+  crosshairColor: string;
+  crosshairSize: number; // 0.6..2.0
+  combatTextBatching: boolean;
+  graphicsQuality: GraphicsQuality; // fast | balanced (default) | high
+}
+
+export const DEFAULT_SETTINGS: GameSettings = {
+  sensitivity: 1.75,
+  fovDesired: 90,
+  viewmodelFov: 70,
+  drawViewmodel: true,
+  masterVolume: 0.35,
+  minigunVolume: 0.35,
+  hitsoundVolume: 0.45,
+  crosshairStyle: 'tf2-classic',
+  crosshairColor: '#5dff7b',
+  crosshairSize: 1.0,
+  combatTextBatching: true,
+  graphicsQuality: 'balanced',
+};
+
+// === Map Geometry & Colliders ===
+
+export interface AABBCollider {
+  kind: 'box';
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+  tag?: string;
+}
+
+/**
+ * Axis-aligned walkable ramp prism.
+ * Height interpolates linearly along `axis` from `lowPos -> lowY` to `highPos -> highY`.
+ */
+export interface RampCollider {
+  kind: 'ramp';
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  baseY: number;
+  lowY: number;
+  highY: number;
+  /** Direction pointing uphill */
+  uphillDir: '+x' | '-x' | '+z' | '-z';
+  tag?: string;
+}
+
+export type MapCollider = AABBCollider | RampCollider;
+
+export interface SpawnPoint {
+  x: number;
+  y: number;
+  z: number;
+  facingYaw: number;
+}
+
+export interface MedkitPad {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  available: boolean;
+  cooldownRemaining: number;
+  mesh: THREE.Object3D;
+  ringMesh: THREE.Mesh;
+}
+
+export interface ArenaMap {
+  root: THREE.Group;
+  colliders: MapCollider[];
+  raycastMeshes: THREE.Object3D[];
+  playerSpawn: SpawnPoint;
+  enemySpawns: SpawnPoint[];
+  medkits: MedkitPad[];
+  update(dt: number, elapsed: number): void;
+  /** Updates sun shadow map size / enabled state for the given graphics preset. */
+  setShadowQuality?(quality: GraphicsQuality): void;
+}
+
+// === Enemies ===
+
+export type EnemyClassId = 'scout' | 'soldier' | 'pyro' | 'demoman' | 'heavy';
+
+export interface EnemyClassSpec {
+  id: EnemyClassId;
+  displayName: string;
+  maxHp: number;
+  moveSpeed: number; // HU/s
+  height: number; // HU (72-82)
+  radius: number; // Hitbox horizontal radius HU
+  scoreValue: number;
+  accentColor: number;
+}
+
+export interface BulletHitResult {
+  enemyId: number;
+  enemyClass: EnemyClassId;
+  enemyName: string;
+  point: THREE.Vector3;
+  distance: number;
+  damage: number;
+  killed: boolean;
+  enemyHeadPos: THREE.Vector3;
+}
+
+export interface PlayerDamageEvent {
+  amount: number;
+  sourcePos: THREE.Vector3;
+  attackerName: string;
+}
+
+// === HUD & Stats ===
+
+export interface KillfeedEntry {
+  id: number;
+  killer: string;
+  victim: string;
+  weapon: string;
+  timestamp: number;
+}
+
+export interface DamageNumberItem {
+  id: number;
+  enemyId: number;
+  amount: number;
+  worldPos: THREE.Vector3;
+  age: number;
+  maxAge: number;
+}
+
+export interface DamageIndicator {
+  id: number;
+  angleRad: number; // Relative to player facing (0 = front, PI = behind, +PI/2 = right)
+  age: number;
+  maxAge: number;
+  intensity: number;
+}
+
+export type MinigunState = 'idle' | 'spinning_up' | 'spun_up' | 'firing' | 'spinning_down';
+
+export type GameModeState = 'menu' | 'playing' | 'paused' | 'gameover';
+
+export interface HudSnapshot {
+  mode: GameModeState;
+  hp: number;
+  maxHp: number;
+  overhealCap: number;
+  healFlash: number; // 0..1 recent heal-on-hit pulse
+  minigunState: MinigunState;
+  spinProgress: number; // 0..1
+  rampProgress: number; // 0..1 (accuracy/dmg ramp-up)
+  speedHU: number;
+  isCrouching: boolean;
+  isGrounded: boolean;
+  wave: number;
+  waveState: 'active' | 'intermission';
+  waveIntermissionSec: number;
+  enemiesRemaining: number;
+  enemiesAlive: number;
+  kills: number;
+  killstreak: number;
+  bestStreak: number;
+  score: number;
+  totalDamage: number;
+  shotsFired: number;
+  shotsHit: number;
+  accuracyPct: number;
+  recentDps: number;
+  rawInputActive: boolean;
+  fps: number;
+  pointerLocked: boolean;
+  hitmarkerAlpha: number;
+  killmarkerAlpha: number;
+  killfeed: KillfeedEntry[];
+  damageIndicators: DamageIndicator[];
+}
