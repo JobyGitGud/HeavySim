@@ -337,11 +337,13 @@ export class PlayerPhysics {
           colliders
         );
 
-        const normalDistSq = (normal.x - startX) ** 2 + (normal.z - startZ) ** 2;
-        const steppedDistSq = (stepped.x - startX) ** 2 + (stepped.z - startZ) ** 2;
+        const normalProgress = (normal.x - startX) * dx + (normal.z - startZ) * dz;
+        const steppedProgress = (stepped.x - startX) * dx + (stepped.z - startZ) * dz;
+        const steppedImproves =
+          steppedProgress > normalProgress + 1e-9 ||
+          (!stepped.blocked && normal.blocked && steppedProgress >= normalProgress);
 
-        if (steppedDistSq > normalDistSq + 1e-4) {
-          // Drop back down onto the highest surface beneath the stepped position
+        if (steppedImproves) {
           const floorY = this.findHighestFloorBelow(
             stepped.x,
             steppedY + 0.05,
