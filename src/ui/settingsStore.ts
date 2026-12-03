@@ -1,6 +1,8 @@
 import { DEFAULT_SETTINGS, type CrosshairStyle, type GameSettings, type GraphicsQuality } from '../types';
 
 export const SETTINGS_STORAGE_KEY = 'tf2_heavy_arena_settings_v1';
+export const SETTINGS_COOKIE_KEY = 'heavysim_settings_v1';
+const SETTINGS_COOKIE_MAX_AGE_SEC = 60 * 60 * 24 * 365;
 
 const VALID_CROSSHAIR_STYLES: ReadonlySet<CrosshairStyle> = new Set([
   'cross',
@@ -47,9 +49,33 @@ function readCrosshairColor(val: unknown, fallback: string): string {
   return fallback;
 }
 
-/**
- * Safely merges partial/untrusted settings with DEFAULT_SETTINGS and clamps all bounds.
- */
+function readCookie(name: string): string | null {
+  try {
+    const cookieStr = document.cookie;
+    if (!cookieStr) return null;
+    const prefix = `${name}=`;
+    const parts = cookieStr.split(';');
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i].trim();
+      if (part.startsWith(prefix)) {
+        return decodeURIComponent(part.slice(prefix.length));
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCookie(name: string, value: string): void {
+  try {
+    const secure = window.location.protocol === 'https:' ? '; Secure' : '';
+    document.cookie = `${name}=${encodeURIComponent(value)}; Max-Age=${SETTINGS_COOKIE_MAX_AGE_SEC}; Path=/; SameSite=Lax${secure}`;
+  } catch {
+    return;
+  }
+}
+
 export function sanitizeSettings(input: Partial<GameSettings> | null | undefined): GameSettings {
   const raw = input && typeof input === 'object' ? input : {};
   return {
@@ -68,31 +94,38 @@ export function sanitizeSettings(input: Partial<GameSettings> | null | undefined
   };
 }
 
-/**
- * Loads settings from localStorage under 'tf2_heavy_arena_settings_v1',
- * safely merging with DEFAULT_SETTINGS and clamping all numeric values.
- */
 export function loadSettings(): GameSettings {
+  const fromCookie = readCookie(SETTINGS_COOKIE_KEY);
+  if (fromCookie) {
+    try {
+      const parsed = JSON.parse(fromCookie) as Partial<GameSettings>;
+      return sanitizeSettings(parsed);
+    } catch {
+      void 0;
+    }
+  }
+
   try {
     const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
     if (!raw) {
       return { ...DEFAULT_SETTINGS };
     }
     const parsed = JSON.parse(raw) as Partial<GameSettings>;
-    return sanitizeSettings(parsed);
+    const clean = sanitizeSettings(parsed);
+    writeCookie(SETTINGS_COOKIE_KEY, JSON.stringify(clean));
+    return clean;
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
 }
 
-/**
- * Persists clamped settings to localStorage under 'tf2_heavy_arena_settings_v1'.
- */
 export function saveSettings(settings: GameSettings): void {
+  const clean = sanitizeSettings(settings);
+  const encoded = JSON.stringify(clean);
+  writeCookie(SETTINGS_COOKIE_KEY, encoded);
   try {
-    const clean = sanitizeSettings(settings);
-    window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(clean));
+    window.localStorage.setItem(SETTINGS_STORAGE_KEY, encoded);
   } catch {
-    // Ignore storage quota / private mode failures gracefully.
+    return;
   }
 }

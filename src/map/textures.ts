@@ -3,17 +3,21 @@ import * as THREE from 'three';
 export interface ArenaTextureSet {
   desertGround: THREE.CanvasTexture;
   concrete: THREE.CanvasTexture;
+  concreteWall: THREE.CanvasTexture;
   redBarnMetal: THREE.CanvasTexture;
   woodPlanks: THREE.CanvasTexture;
   hazardStripes: THREE.CanvasTexture;
   containerMustard: THREE.CanvasTexture;
   containerSlate: THREE.CanvasTexture;
   darkSteel: THREE.CanvasTexture;
+  hvacMetal: THREE.CanvasTexture;
+  exitSign: THREE.CanvasTexture;
+  resupplyLocker: THREE.CanvasTexture;
+  contactAo: THREE.CanvasTexture;
   capturePointEmblem: THREE.CanvasTexture;
   dispose(): void;
 }
 
-/** Deterministic fast PRNG (Mulberry32) so textures look crisp & consistent every load */
 function createRng(seed: number): () => number {
   let s = seed >>> 0;
   return () => {
@@ -24,13 +28,16 @@ function createRng(seed: number): () => number {
   };
 }
 
-function makeCanvas(size = 512): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } {
+function makeCanvas(
+  w = 512,
+  h = w
+): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } {
   const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
+  canvas.width = w;
+  canvas.height = h;
   const ctx = canvas.getContext('2d');
   if (!ctx) {
-    throw new Error('Failed to acquire 2D context for procedural TF2 texture');
+    throw new Error('Failed to acquire 2D context for procedural arena texture');
   }
   return { canvas, ctx };
 }
@@ -38,10 +45,11 @@ function makeCanvas(size = 512): { canvas: HTMLCanvasElement; ctx: CanvasRenderi
 function finalizeTexture(
   canvas: HTMLCanvasElement,
   repeat = true,
-  anisotropy = 8
+  anisotropy = 8,
+  srgb = true
 ): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
+  if (srgb) tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
   tex.wrapT = repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
   tex.anisotropy = anisotropy;
@@ -51,10 +59,6 @@ function finalizeTexture(
   return tex;
 }
 
-/**
- * Create a lightweight cloned CanvasTexture sharing the underlying bitmap
- * with custom UV tiling repeat for world-scale material mapping.
- */
 export function cloneRepeatedTexture(
   source: THREE.CanvasTexture,
   repeatX: number,
@@ -70,32 +74,26 @@ export function cloneRepeatedTexture(
   return cloned;
 }
 
-/**
- * Warm Dustbowl / Badlands ochre-terracotta packed earth with painterly
- * tonal patches and soft dirt grain. Low visual clutter so BLU silhouettes pop.
- */
 export function createDesertGroundTexture(): THREE.CanvasTexture {
   const size = 512;
   const { canvas, ctx } = makeCanvas(size);
   const rand = createRng(104729);
 
-  // Warm terracotta-ochre base
-  ctx.fillStyle = '#b4875c';
+  ctx.fillStyle = '#8d8172';
   ctx.fillRect(0, 0, size, size);
 
-  // Soft painterly wind-swept bands (wrapped seamlessly across edges)
-  for (let i = 0; i < 42; i++) {
+  for (let i = 0; i < 64; i++) {
     const x = rand() * size;
     const y = rand() * size;
-    const rx = 55 + rand() * 110;
-    const ry = 22 + rand() * 48;
+    const rx = 48 + rand() * 118;
+    const ry = 28 + rand() * 72;
     const tone = rand();
     const color =
       tone < 0.35
-        ? 'rgba(196, 152, 106, 0.16)'
-        : tone < 0.7
-          ? 'rgba(148, 102, 64, 0.14)'
-          : 'rgba(176, 124, 80, 0.13)';
+        ? 'rgba(164, 152, 134, 0.16)'
+        : tone < 0.72
+          ? 'rgba(92, 82, 70, 0.18)'
+          : 'rgba(128, 108, 86, 0.14)';
 
     for (const ox of [-size, 0, size]) {
       for (const oy of [-size, 0, size]) {
@@ -104,35 +102,32 @@ export function createDesertGroundTexture(): THREE.CanvasTexture {
         if (px + rx < 0 || px - rx > size || py + ry < 0 || py - ry > size) continue;
         const grad = ctx.createRadialGradient(px, py, 2, px, py, rx);
         grad.addColorStop(0, color);
-        grad.addColorStop(1, 'rgba(180, 135, 92, 0)');
+        grad.addColorStop(1, 'rgba(141, 129, 114, 0)');
         ctx.fillStyle = grad;
         ctx.beginPath();
-        ctx.ellipse(px, py, rx, ry, 0.15, 0, Math.PI * 2);
+        ctx.ellipse(px, py, rx, ry, rand() * Math.PI, 0, Math.PI * 2);
         ctx.fill();
       }
     }
   }
 
-  // Subtle compressed dirt streaks
-  ctx.lineWidth = 2;
-  for (let i = 0; i < 120; i++) {
+  for (let i = 0; i < 240; i++) {
     const x = rand() * size;
     const y = rand() * size;
-    const len = 18 + rand() * 46;
-    ctx.strokeStyle = rand() > 0.5 ? 'rgba(214, 174, 126, 0.12)' : 'rgba(125, 84, 52, 0.12)';
+    const len = 14 + rand() * 44;
+    ctx.strokeStyle = rand() > 0.5 ? 'rgba(178, 166, 146, 0.1)' : 'rgba(72, 64, 54, 0.13)';
+    ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.moveTo(x, y);
-    ctx.lineTo(x + len, y + (rand() - 0.5) * 6);
+    ctx.lineTo(x + len, y + (rand() - 0.5) * 10);
     ctx.stroke();
   }
 
-  // Gentle pebble & sand grain specks
-  for (let i = 0; i < 650; i++) {
+  for (let i = 0; i < 900; i++) {
     const x = rand() * size;
     const y = rand() * size;
-    const r = 0.8 + rand() * 2.1;
-    ctx.fillStyle =
-      rand() > 0.45 ? 'rgba(116, 78, 48, 0.22)' : 'rgba(222, 186, 142, 0.2)';
+    const r = 0.7 + rand() * 1.9;
+    ctx.fillStyle = rand() > 0.45 ? 'rgba(68, 60, 52, 0.2)' : 'rgba(188, 178, 160, 0.18)';
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fill();
@@ -141,76 +136,169 @@ export function createDesertGroundTexture(): THREE.CanvasTexture {
   return finalizeTexture(canvas, true);
 }
 
-/**
- * Industrial warm-tinted poured concrete slab with crisp expansion joints,
- * subtle bevel shading, and light TF2 Foundry weathering.
- */
 export function createConcreteTexture(): THREE.CanvasTexture {
   const size = 512;
   const { canvas, ctx } = makeCanvas(size);
   const rand = createRng(22931);
 
-  ctx.fillStyle = '#978f83';
+  ctx.fillStyle = '#8b8479';
   ctx.fillRect(0, 0, size, size);
 
-  // Soft trowel blotches
-  for (let i = 0; i < 65; i++) {
+  for (let i = 0; i < 110; i++) {
     const x = rand() * size;
     const y = rand() * size;
-    const r = 30 + rand() * 85;
-    const light = rand() > 0.5;
-    const grad = ctx.createRadialGradient(x, y, 2, x, y, r);
-    grad.addColorStop(0, light ? 'rgba(176, 169, 158, 0.14)' : 'rgba(114, 107, 97, 0.13)');
-    grad.addColorStop(1, 'rgba(151, 143, 131, 0)');
-    ctx.fillStyle = grad;
+    const r = 24 + rand() * 96;
+    const pick = rand();
+    const tint =
+      pick < 0.36
+        ? 'rgba(164, 156, 142, 0.14)'
+        : pick < 0.72
+          ? 'rgba(84, 78, 70, 0.16)'
+          : 'rgba(116, 102, 84, 0.13)';
+    for (const ox of [-size, 0, size]) {
+      for (const oy of [-size, 0, size]) {
+        const px = x + ox;
+        const py = y + oy;
+        if (px + r < 0 || px - r > size || py + r < 0 || py - r > size) continue;
+        const grad = ctx.createRadialGradient(px, py, 2, px, py, r);
+        grad.addColorStop(0, tint);
+        grad.addColorStop(1, 'rgba(139, 132, 121, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(px, py, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  for (let i = 0; i < 18; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const rx = 12 + rand() * 34;
+    const ry = 8 + rand() * 22;
+    const g = ctx.createRadialGradient(x, y, 1, x, y, rx);
+    g.addColorStop(0, 'rgba(56, 51, 45, 0.16)');
+    g.addColorStop(1, 'rgba(56, 51, 45, 0)');
+    ctx.fillStyle = g;
     ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.ellipse(x, y, rx, ry, rand() * Math.PI, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  // Fine aggregate speckles
-  for (let i = 0; i < 520; i++) {
+  for (let i = 0; i < 950; i++) {
     const x = rand() * size;
     const y = rand() * size;
-    const s = 1 + rand() * 1.8;
-    ctx.fillStyle = rand() > 0.5 ? 'rgba(205, 198, 186, 0.16)' : 'rgba(84, 78, 70, 0.16)';
+    const s = 0.8 + rand() * 1.9;
+    ctx.fillStyle = rand() > 0.5 ? 'rgba(196, 188, 174, 0.14)' : 'rgba(64, 58, 52, 0.18)';
     ctx.fillRect(x, y, s, s);
   }
 
-  // 2x2 slab expansion joints with recessed dark groove & warm sun bevel
   const joints = [0, size / 2];
   for (const pos of joints) {
-    // Horizontal joint
-    ctx.fillStyle = 'rgba(54, 49, 44, 0.62)';
-    ctx.fillRect(0, pos, size, 4);
-    ctx.fillStyle = 'rgba(210, 202, 188, 0.38)';
-    ctx.fillRect(0, pos + 4, size, 2);
+    ctx.fillStyle = 'rgba(46, 42, 38, 0.42)';
+    ctx.fillRect(0, pos, size, 3);
+    ctx.fillStyle = 'rgba(192, 184, 170, 0.22)';
+    ctx.fillRect(0, pos + 3, size, 1.5);
 
-    // Vertical joint
-    ctx.fillStyle = 'rgba(54, 49, 44, 0.62)';
-    ctx.fillRect(pos, 0, 4, size);
-    ctx.fillStyle = 'rgba(210, 202, 188, 0.38)';
-    ctx.fillRect(pos + 4, 0, 2, size);
+    ctx.fillStyle = 'rgba(46, 42, 38, 0.42)';
+    ctx.fillRect(pos, 0, 3, size);
+    ctx.fillStyle = 'rgba(192, 184, 170, 0.22)';
+    ctx.fillRect(pos + 3, 0, 1.5, size);
   }
 
-  // Subtle corner tie-form dimples
-  const offsets = [26, size / 2 - 26, size / 2 + 26, size - 26];
-  for (const ox of offsets) {
-    for (const oy of offsets) {
-      ctx.fillStyle = 'rgba(68, 63, 57, 0.32)';
-      ctx.beginPath();
-      ctx.arc(ox, oy, 3, 0, Math.PI * 2);
-      ctx.fill();
+  ctx.strokeStyle = 'rgba(48, 43, 38, 0.24)';
+  ctx.lineWidth = 1;
+  for (let i = 0; i < 10; i++) {
+    let cx = rand() * size;
+    let cy = rand() * size;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    for (let s = 0; s < 5; s++) {
+      cx += (rand() - 0.5) * 26;
+      cy += (rand() - 0.5) * 26;
+      ctx.lineTo(cx, cy);
     }
+    ctx.stroke();
   }
 
   return finalizeTexture(canvas, true);
 }
 
-/**
- * Classic TF2 RED-team corrugated barn steel siding (#8f3728 / #a24130)
- * with crisp vertical ribs, subtle horizontal overlap seam, and rivets.
- */
+export function createConcreteWallTexture(): THREE.CanvasTexture {
+  const size = 512;
+  const { canvas, ctx } = makeCanvas(size);
+  const rand = createRng(61803);
+
+  ctx.fillStyle = '#8f897e';
+  ctx.fillRect(0, 0, size, size);
+
+  for (let i = 0; i < 95; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const r = 24 + rand() * 88;
+    const g = ctx.createRadialGradient(x, y, 2, x, y, r);
+    g.addColorStop(0, rand() > 0.5 ? 'rgba(168, 162, 148, 0.13)' : 'rgba(84, 78, 68, 0.15)');
+    g.addColorStop(1, 'rgba(143, 137, 126, 0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  for (let i = 0; i < 42; i++) {
+    const x = rand() * size;
+    const y = rand() * size * 0.65;
+    const h = 40 + rand() * 170;
+    const w = 2 + rand() * 8;
+    const g = ctx.createLinearGradient(x, y, x, y + h);
+    g.addColorStop(0, 'rgba(72, 64, 52, 0.16)');
+    g.addColorStop(1, 'rgba(72, 64, 52, 0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(x, y, w, h);
+  }
+
+  const cols = [0, 170, 341];
+  const rows = [0, 256];
+  for (const cx of cols) {
+    ctx.fillStyle = 'rgba(46, 42, 36, 0.52)';
+    ctx.fillRect(cx, 0, 3, size);
+    ctx.fillStyle = 'rgba(196, 189, 174, 0.24)';
+    ctx.fillRect(cx + 3, 0, 1.5, size);
+  }
+  for (const ry of rows) {
+    ctx.fillStyle = 'rgba(46, 42, 36, 0.48)';
+    ctx.fillRect(0, ry, size, 3);
+    ctx.fillStyle = 'rgba(196, 189, 174, 0.22)';
+    ctx.fillRect(0, ry + 3, size, 1.5);
+  }
+
+  for (const cx of cols) {
+    for (const dx of [24, 144]) {
+      for (const dy of [36, 220, 292, 476]) {
+        ctx.fillStyle = 'rgba(54, 49, 44, 0.42)';
+        ctx.beginPath();
+        ctx.arc((cx + dx) % size, dy, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  const bottomGrime = ctx.createLinearGradient(0, size * 0.72, 0, size);
+  bottomGrime.addColorStop(0, 'rgba(58, 52, 42, 0)');
+  bottomGrime.addColorStop(0.75, 'rgba(54, 48, 38, 0.22)');
+  bottomGrime.addColorStop(1, 'rgba(38, 34, 28, 0.44)');
+  ctx.fillStyle = bottomGrime;
+  ctx.fillRect(0, size * 0.72, size, size * 0.28);
+
+  const topShade = ctx.createLinearGradient(0, 0, 0, size * 0.18);
+  topShade.addColorStop(0, 'rgba(36, 33, 30, 0.28)');
+  topShade.addColorStop(1, 'rgba(36, 33, 30, 0)');
+  ctx.fillStyle = topShade;
+  ctx.fillRect(0, 0, size, size * 0.18);
+
+  return finalizeTexture(canvas, true);
+}
+
 export function createRedBarnMetalTexture(): THREE.CanvasTexture {
   const size = 512;
   const { canvas, ctx } = makeCanvas(size);
@@ -219,60 +307,55 @@ export function createRedBarnMetalTexture(): THREE.CanvasTexture {
   const ribCount = 16;
   const ribW = size / ribCount;
 
-  // Vertical corrugated flutes
   for (let i = 0; i < ribCount; i++) {
     const x0 = i * ribW;
     const grad = ctx.createLinearGradient(x0, 0, x0 + ribW, 0);
-    grad.addColorStop(0.0, '#72281c');
-    grad.addColorStop(0.18, '#8f3728');
-    grad.addColorStop(0.45, '#ae4936');
-    grad.addColorStop(0.68, '#9b3d2c');
-    grad.addColorStop(0.88, '#7a2b1e');
-    grad.addColorStop(1.0, '#6a2419');
+    grad.addColorStop(0.0, '#5a2d25');
+    grad.addColorStop(0.2, '#6e382e');
+    grad.addColorStop(0.46, '#82463a');
+    grad.addColorStop(0.7, '#723b30');
+    grad.addColorStop(0.9, '#5d2f26');
+    grad.addColorStop(1.0, '#502720');
     ctx.fillStyle = grad;
     ctx.fillRect(x0, 0, ribW + 0.5, size);
   }
 
-  // Subtle painterly sun-fading & warm dust wash
-  for (let i = 0; i < 45; i++) {
+  for (let i = 0; i < 65; i++) {
     const x = rand() * size;
     const y = rand() * size;
-    const r = 35 + rand() * 80;
+    const r = 32 + rand() * 88;
     const grad = ctx.createRadialGradient(x, y, 2, x, y, r);
-    grad.addColorStop(0, rand() > 0.5 ? 'rgba(195, 118, 84, 0.08)' : 'rgba(64, 22, 16, 0.08)');
-    grad.addColorStop(1, 'rgba(143, 55, 40, 0)');
+    grad.addColorStop(0, rand() > 0.5 ? 'rgba(156, 126, 102, 0.11)' : 'rgba(42, 24, 20, 0.14)');
+    grad.addColorStop(1, 'rgba(110, 56, 46, 0)');
     ctx.fillStyle = grad;
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  // Horizontal metal sheet overlap seam at mid-height
   const seamY = size * 0.5;
-  ctx.fillStyle = 'rgba(42, 14, 10, 0.55)';
+  ctx.fillStyle = 'rgba(32, 16, 13, 0.58)';
   ctx.fillRect(0, seamY, size, 4);
-  ctx.fillStyle = 'rgba(220, 128, 102, 0.25)';
+  ctx.fillStyle = 'rgba(182, 124, 104, 0.22)';
   ctx.fillRect(0, seamY - 2, size, 2);
 
-  // Subtle rivets along horizontal lap seam
   for (let i = 0; i < ribCount; i++) {
     const cx = i * ribW + ribW * 0.45;
-    ctx.fillStyle = 'rgba(48, 18, 14, 0.65)';
+    ctx.fillStyle = 'rgba(38, 18, 14, 0.65)';
     ctx.beginPath();
     ctx.arc(cx, seamY - 8, 2.2, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = 'rgba(218, 136, 110, 0.35)';
-    ctx.beginPath();
-    ctx.arc(cx - 0.6, seamY - 8.6, 1.0, 0, Math.PI * 2);
-    ctx.fill();
   }
+
+  const dustWash = ctx.createLinearGradient(0, size * 0.72, 0, size);
+  dustWash.addColorStop(0, 'rgba(72, 62, 52, 0)');
+  dustWash.addColorStop(1, 'rgba(54, 46, 38, 0.34)');
+  ctx.fillStyle = dustWash;
+  ctx.fillRect(0, size * 0.72, size, size * 0.28);
 
   return finalizeTexture(canvas, true);
 }
 
-/**
- * Weathered warm TF2 wood planks for shipping crates & barn accents.
- */
 export function createWoodPlanksTexture(): THREE.CanvasTexture {
   const size = 512;
   const { canvas, ctx } = makeCanvas(size);
@@ -280,26 +363,23 @@ export function createWoodPlanksTexture(): THREE.CanvasTexture {
 
   const plankCount = 6;
   const plankH = size / plankCount;
-  const palette = ['#9b7048', '#8f643e', '#a47950', '#875e3a', '#966b43', '#9e744c'];
+  const palette = ['#87684b', '#7d5f43', '#8f7052', '#75583e', '#826347', '#896a4d'];
 
   for (let p = 0; p < plankCount; p++) {
     const y0 = p * plankH;
     ctx.fillStyle = palette[p % palette.length];
     ctx.fillRect(0, y0, size, plankH);
 
-    // Subtle vertical gradient per plank
     const grad = ctx.createLinearGradient(0, y0, 0, y0 + plankH);
-    grad.addColorStop(0, 'rgba(232, 194, 142, 0.14)');
+    grad.addColorStop(0, 'rgba(210, 182, 142, 0.12)');
     grad.addColorStop(0.5, 'rgba(0, 0, 0, 0)');
-    grad.addColorStop(1, 'rgba(48, 28, 14, 0.18)');
+    grad.addColorStop(1, 'rgba(42, 26, 14, 0.2)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, y0, size, plankH);
 
-    // Painterly wood grain streaks
     for (let g = 0; g < 18; g++) {
       const gy = y0 + 4 + rand() * (plankH - 8);
-      ctx.strokeStyle =
-        rand() > 0.45 ? 'rgba(66, 40, 20, 0.18)' : 'rgba(218, 178, 128, 0.14)';
+      ctx.strokeStyle = rand() > 0.45 ? 'rgba(58, 38, 22, 0.18)' : 'rgba(198, 166, 126, 0.12)';
       ctx.lineWidth = 1 + rand() * 2;
       ctx.beginPath();
       ctx.moveTo(0, gy);
@@ -314,49 +394,32 @@ export function createWoodPlanksTexture(): THREE.CanvasTexture {
       ctx.stroke();
     }
 
-    // Plank seam
-    ctx.fillStyle = 'rgba(42, 24, 12, 0.72)';
+    ctx.fillStyle = 'rgba(38, 24, 14, 0.7)';
     ctx.fillRect(0, y0, size, 3);
 
-    // Vertical end-butt seam offset per plank + nail heads
     const jointX = ((p * 173 + 90) % (size - 64)) + 32;
-    ctx.fillStyle = 'rgba(42, 24, 12, 0.55)';
+    ctx.fillStyle = 'rgba(38, 24, 14, 0.55)';
     ctx.fillRect(jointX, y0, 2.5, plankH);
-
-    for (const nx of [jointX - 10, jointX + 12]) {
-      for (const ny of [y0 + 16, y0 + plankH - 16]) {
-        ctx.fillStyle = 'rgba(38, 24, 16, 0.75)';
-        ctx.beginPath();
-        ctx.arc(nx, ny, 2.4, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
   }
 
-  // Subtle crate border frame tint
-  ctx.strokeStyle = 'rgba(52, 32, 16, 0.35)';
+  ctx.strokeStyle = 'rgba(44, 30, 18, 0.4)';
   ctx.lineWidth = 12;
   ctx.strokeRect(6, 6, size - 12, size - 12);
 
   return finalizeTexture(canvas, true);
 }
 
-/**
- * Classic TF2 industrial weathered yellow-black diagonal hazard stripes.
- */
 export function createHazardStripesTexture(): THREE.CanvasTexture {
   const size = 256;
   const { canvas, ctx } = makeCanvas(size);
   const rand = createRng(77311);
 
-  // Industrial warm mustard yellow base
-  ctx.fillStyle = '#d49d2a';
+  ctx.fillStyle = '#c28b2c';
   ctx.fillRect(0, 0, size, size);
 
-  // Seamless 45-degree charcoal-black stripes (period = 64 px)
-  ctx.fillStyle = '#262320';
-  const period = 64;
-  const stripeW = 30;
+  ctx.fillStyle = '#23201e';
+  const period = 56;
+  const stripeW = 26;
   for (let offset = -size; offset < size * 2; offset += period) {
     ctx.beginPath();
     ctx.moveTo(offset, 0);
@@ -367,23 +430,18 @@ export function createHazardStripesTexture(): THREE.CanvasTexture {
     ctx.fill();
   }
 
-  // Subtle grime & paint wear
-  for (let i = 0; i < 140; i++) {
+  for (let i = 0; i < 240; i++) {
     const x = rand() * size;
     const y = rand() * size;
-    const r = 1 + rand() * 3.5;
-    ctx.fillStyle = rand() > 0.5 ? 'rgba(65, 54, 42, 0.16)' : 'rgba(235, 198, 108, 0.12)';
-    ctx.fillRect(x, y, r, r);
+    const w = 2 + rand() * 7;
+    const h = 1 + rand() * 4;
+    ctx.fillStyle = rand() > 0.45 ? 'rgba(98, 90, 78, 0.24)' : 'rgba(44, 38, 32, 0.22)';
+    ctx.fillRect(x, y, w, h);
   }
 
   return finalizeTexture(canvas, true);
 }
 
-/**
- * Corrugated industrial shipping container panel.
- * Always use warm mustard/ochre or neutral slate tones — NEVER cobalt blue —
- * so BLU team enemies maintain crisp silhouette contrast across the arena.
- */
 export function createContainerTexture(
   baseHex: string,
   shadowHex: string,
@@ -397,16 +455,14 @@ export function createContainerTexture(
   ctx.fillStyle = baseHex;
   ctx.fillRect(0, 0, size, size);
 
-  // Top & bottom heavy steel container rails
   const railH = 42;
   ctx.fillStyle = shadowHex;
   ctx.fillRect(0, 0, size, railH);
   ctx.fillRect(0, size - railH, size, railH);
   ctx.fillStyle = highlightHex;
-  ctx.fillRect(0, railH, size, 4);
-  ctx.fillRect(0, size - railH - 4, size, 4);
+  ctx.fillRect(0, railH, size, 3);
+  ctx.fillRect(0, size - railH - 3, size, 3);
 
-  // Deep vertical trapezoidal container corrugations
   const ribs = 12;
   const ribW = size / ribs;
   for (let i = 0; i < ribs; i++) {
@@ -418,46 +474,36 @@ export function createContainerTexture(
     grad.addColorStop(0.74, baseHex);
     grad.addColorStop(1.0, shadowHex);
     ctx.fillStyle = grad;
-    ctx.fillRect(x0, railH + 4, ribW + 0.5, size - (railH + 4) * 2);
+    ctx.fillRect(x0, railH + 3, ribW + 0.5, size - (railH + 3) * 2);
   }
 
-  // Subtle horizontal stenciled industrial band
-  ctx.fillStyle = 'rgba(244, 232, 206, 0.16)';
-  ctx.fillRect(28, size * 0.34, 140, 14);
-  ctx.fillRect(28, size * 0.39, 86, 8);
-
-  // Subtle dust weathering near lower rail
-  const dust = ctx.createLinearGradient(0, size * 0.65, 0, size);
-  dust.addColorStop(0, 'rgba(165, 128, 86, 0)');
-  dust.addColorStop(1, 'rgba(155, 118, 78, 0.24)');
+  const dust = ctx.createLinearGradient(0, size * 0.62, 0, size);
+  dust.addColorStop(0, 'rgba(94, 84, 70, 0)');
+  dust.addColorStop(1, 'rgba(68, 60, 50, 0.36)');
   ctx.fillStyle = dust;
-  ctx.fillRect(0, size * 0.65, size, size * 0.35);
+  ctx.fillRect(0, size * 0.62, size, size * 0.38);
 
-  // Light paint chips
-  for (let i = 0; i < 90; i++) {
+  for (let i = 0; i < 140; i++) {
     const x = rand() * size;
     const y = rand() * size;
-    ctx.fillStyle = 'rgba(48, 42, 36, 0.14)';
+    ctx.fillStyle = 'rgba(42, 38, 34, 0.16)';
     ctx.fillRect(x, y, 2 + rand() * 5, 1 + rand() * 3);
   }
 
   return finalizeTexture(canvas, true);
 }
 
-/**
- * Brushed dark charcoal structural steel for barn columns, roof trusses, and edge trims.
- */
 export function createDarkSteelTexture(): THREE.CanvasTexture {
   const size = 256;
   const { canvas, ctx } = makeCanvas(size);
   const rand = createRng(99103);
 
-  ctx.fillStyle = '#47433f';
+  ctx.fillStyle = '#474542';
   ctx.fillRect(0, 0, size, size);
 
-  for (let i = 0; i < 80; i++) {
+  for (let i = 0; i < 90; i++) {
     const y = rand() * size;
-    ctx.strokeStyle = rand() > 0.5 ? 'rgba(98, 92, 86, 0.22)' : 'rgba(36, 33, 30, 0.24)';
+    ctx.strokeStyle = rand() > 0.5 ? 'rgba(96, 92, 86, 0.2)' : 'rgba(32, 30, 28, 0.24)';
     ctx.lineWidth = 1 + rand() * 2;
     ctx.beginPath();
     ctx.moveTo(0, y);
@@ -465,8 +511,7 @@ export function createDarkSteelTexture(): THREE.CanvasTexture {
     ctx.stroke();
   }
 
-  // Subtle seam & bolts
-  ctx.fillStyle = 'rgba(24, 22, 20, 0.5)';
+  ctx.fillStyle = 'rgba(24, 22, 20, 0.52)';
   ctx.fillRect(0, 0, size, 3);
   ctx.fillRect(0, size / 2, size, 2);
 
@@ -475,19 +520,153 @@ export function createDarkSteelTexture(): THREE.CanvasTexture {
     ctx.beginPath();
     ctx.arc(bx, 16, 3, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = 'rgba(130, 124, 116, 0.35)';
-    ctx.beginPath();
-    ctx.arc(bx - 0.8, 15.2, 1.3, 0, Math.PI * 2);
-    ctx.fill();
   }
 
   return finalizeTexture(canvas, true);
 }
 
-/**
- * Glowing central TF2 Capture Point emblem disc texture.
- * Circular alpha-masked metallic bezel + warm RED-amber capture ring + directional notches.
- */
+export function createHvacMetalTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const { canvas, ctx } = makeCanvas(size);
+  const rand = createRng(33409);
+
+  ctx.fillStyle = '#8b877f';
+  ctx.fillRect(0, 0, size, size);
+
+  for (let i = 0; i < 70; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const r = 18 + rand() * 54;
+    const g = ctx.createRadialGradient(x, y, 2, x, y, r);
+    g.addColorStop(0, rand() > 0.5 ? 'rgba(176, 172, 164, 0.14)' : 'rgba(84, 80, 74, 0.16)');
+    g.addColorStop(1, 'rgba(139, 135, 127, 0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.strokeStyle = 'rgba(54, 50, 46, 0.55)';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(2, 2, size - 4, size - 4);
+  ctx.strokeStyle = 'rgba(198, 194, 186, 0.25)';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(5, 5, size - 10, size - 10);
+
+  ctx.strokeStyle = 'rgba(58, 54, 48, 0.22)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(8, 8);
+  ctx.lineTo(size - 8, size - 8);
+  ctx.moveTo(size - 8, 8);
+  ctx.lineTo(8, size - 8);
+  ctx.stroke();
+
+  return finalizeTexture(canvas, true);
+}
+
+export function createExitSignTexture(): THREE.CanvasTexture {
+  const { canvas, ctx } = makeCanvas(256, 96);
+
+  ctx.fillStyle = '#252828';
+  ctx.fillRect(0, 0, 256, 96);
+
+  ctx.fillStyle = '#2e5d56';
+  ctx.fillRect(10, 10, 236, 76);
+
+  const glow = ctx.createRadialGradient(128, 48, 8, 128, 48, 118);
+  glow.addColorStop(0, 'rgba(190, 248, 232, 0.45)');
+  glow.addColorStop(1, 'rgba(46, 93, 86, 0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(10, 10, 236, 76);
+
+  ctx.fillStyle = '#e8fff7';
+  ctx.font = 'bold 42px "Arial Narrow", Impact, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('EXIT ↓', 128, 50);
+
+  ctx.strokeStyle = '#181a1a';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(4, 4, 248, 88);
+
+  return finalizeTexture(canvas, false);
+}
+
+export function createResupplyLockerTexture(): THREE.CanvasTexture {
+  const { canvas, ctx } = makeCanvas(256, 384);
+  const rand = createRng(91204);
+
+  ctx.fillStyle = '#8b8882';
+  ctx.fillRect(0, 0, 256, 384);
+
+  for (let i = 0; i < 60; i++) {
+    const x = rand() * 256;
+    const y = rand() * 384;
+    const r = 14 + rand() * 44;
+    const g = ctx.createRadialGradient(x, y, 2, x, y, r);
+    g.addColorStop(0, rand() > 0.5 ? 'rgba(176, 172, 166, 0.14)' : 'rgba(66, 62, 58, 0.15)');
+    g.addColorStop(1, 'rgba(139, 136, 130, 0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.strokeStyle = '#3c3a37';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(8, 8, 240, 368);
+
+  ctx.fillStyle = '#33312e';
+  ctx.fillRect(126, 8, 4, 368);
+
+  for (const cx of [68, 188]) {
+    ctx.fillStyle = '#2d2b29';
+    ctx.beginPath();
+    ctx.arc(cx, 128, 36, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#cbc5b8';
+    ctx.beginPath();
+    ctx.arc(cx, 128, 31, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.fillStyle = '#2e2b28';
+  for (const ox of [-11, 0, 11]) {
+    ctx.fillRect(68 + ox - 3.5, 114, 7, 26);
+    ctx.beginPath();
+    ctx.arc(68 + ox, 114, 3.5, Math.PI, 0);
+    ctx.fill();
+  }
+
+  ctx.fillStyle = '#9c2c24';
+  ctx.fillRect(181, 108, 14, 40);
+  ctx.fillRect(168, 121, 40, 14);
+
+  ctx.fillStyle = '#252321';
+  ctx.fillRect(106, 204, 10, 38);
+  ctx.fillRect(140, 204, 10, 38);
+
+  const bottom = ctx.createLinearGradient(0, 310, 0, 384);
+  bottom.addColorStop(0, 'rgba(38, 35, 30, 0)');
+  bottom.addColorStop(1, 'rgba(38, 35, 30, 0.36)');
+  ctx.fillStyle = bottom;
+  ctx.fillRect(0, 310, 256, 74);
+
+  return finalizeTexture(canvas, false);
+}
+
+export function createContactAoTexture(): THREE.CanvasTexture {
+  const { canvas, ctx } = makeCanvas(64, 64);
+  const g = ctx.createLinearGradient(0, 0, 0, 64);
+  g.addColorStop(0, 'rgba(18, 15, 12, 0.56)');
+  g.addColorStop(0.42, 'rgba(18, 15, 12, 0.22)');
+  g.addColorStop(1, 'rgba(18, 15, 12, 0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 64, 64);
+  return finalizeTexture(canvas, false, 4, false);
+}
+
 export function createCapturePointEmblemTexture(): THREE.CanvasTexture {
   const size = 512;
   const { canvas, ctx } = makeCanvas(size);
@@ -496,116 +675,116 @@ export function createCapturePointEmblemTexture(): THREE.CanvasTexture {
 
   ctx.clearRect(0, 0, size, size);
 
-  // Outer dark steel housing ring
   ctx.beginPath();
-  ctx.arc(cx, cy, 244, 0, Math.PI * 2);
-  ctx.fillStyle = '#3c3834';
+  ctx.arc(cx, cy, 246, 0, Math.PI * 2);
+  ctx.fillStyle = '#3b3936';
   ctx.fill();
 
-  // Inner brushed metallic plate
-  const plateGrad = ctx.createRadialGradient(cx, cy, 30, cx, cy, 226);
-  plateGrad.addColorStop(0, '#5a534c');
-  plateGrad.addColorStop(0.75, '#47423d');
-  plateGrad.addColorStop(1, '#322e2a');
+  const plateGrad = ctx.createRadialGradient(cx, cy, 24, cx, cy, 230);
+  plateGrad.addColorStop(0, '#5a5650');
+  plateGrad.addColorStop(0.72, '#4a4742');
+  plateGrad.addColorStop(1, '#34322e');
   ctx.beginPath();
-  ctx.arc(cx, cy, 226, 0, Math.PI * 2);
+  ctx.arc(cx, cy, 230, 0, Math.PI * 2);
   ctx.fillStyle = plateGrad;
   ctx.fill();
 
-  // Subtle radial hazard-tick bezel ring
   const ticks = 24;
   for (let i = 0; i < ticks; i++) {
     const a0 = (i / ticks) * Math.PI * 2;
     const a1 = ((i + 0.48) / ticks) * Math.PI * 2;
     ctx.beginPath();
-    ctx.arc(cx, cy, 214, a0, a1);
-    ctx.strokeStyle = i % 2 === 0 ? '#d29a2b' : '#2b2724';
+    ctx.arc(cx, cy, 212, a0, a1);
+    ctx.strokeStyle = i % 2 === 0 ? '#a97b2c' : '#262422';
     ctx.lineWidth = 10;
     ctx.stroke();
   }
 
-  // Warm RED-gold glowing capture ring
-  const ringGlow = ctx.createRadialGradient(cx, cy, 138, cx, cy, 198);
-  ringGlow.addColorStop(0, 'rgba(232, 92, 52, 0.0)');
-  ringGlow.addColorStop(0.45, 'rgba(235, 118, 56, 0.85)');
-  ringGlow.addColorStop(0.65, 'rgba(255, 206, 118, 0.96)');
-  ringGlow.addColorStop(0.85, 'rgba(214, 78, 42, 0.72)');
-  ringGlow.addColorStop(1, 'rgba(214, 78, 42, 0.0)');
   ctx.beginPath();
-  ctx.arc(cx, cy, 198, 0, Math.PI * 2);
-  ctx.fillStyle = ringGlow;
-  ctx.fill();
-
-  // Crisp inner ring
-  ctx.beginPath();
-  ctx.arc(cx, cy, 168, 0, Math.PI * 2);
-  ctx.strokeStyle = '#ffdf9e';
-  ctx.lineWidth = 6;
+  ctx.arc(cx, cy, 174, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(202, 118, 66, 0.65)';
+  ctx.lineWidth = 12;
   ctx.stroke();
 
-  // TF2-inspired stylized 4-segment emblem in the center
+  ctx.beginPath();
+  ctx.arc(cx, cy, 168, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(235, 198, 146, 0.72)';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
   ctx.save();
   ctx.translate(cx, cy);
   for (let i = 0; i < 4; i++) {
     ctx.rotate(Math.PI / 2);
     ctx.beginPath();
-    ctx.arc(0, 0, 118, 0.14, Math.PI / 2 - 0.14);
-    ctx.arc(0, 0, 56, Math.PI / 2 - 0.18, 0.18, true);
+    ctx.arc(0, 0, 114, 0.16, Math.PI / 2 - 0.16);
+    ctx.arc(0, 0, 56, Math.PI / 2 - 0.2, 0.2, true);
     ctx.closePath();
-    ctx.fillStyle = '#c84b31';
+    ctx.fillStyle = '#7c3d2e';
     ctx.fill();
-    ctx.strokeStyle = '#f2b866';
+    ctx.strokeStyle = '#332d29';
     ctx.lineWidth = 3;
     ctx.stroke();
   }
   ctx.restore();
 
-  // Glowing core hub
-  const coreGrad = ctx.createRadialGradient(cx, cy, 4, cx, cy, 48);
-  coreGrad.addColorStop(0, '#fff2cc');
-  coreGrad.addColorStop(0.55, '#f09a43');
-  coreGrad.addColorStop(1, '#a93c28');
+  const coreGrad = ctx.createRadialGradient(cx, cy, 4, cx, cy, 46);
+  coreGrad.addColorStop(0, '#c8b498');
+  coreGrad.addColorStop(0.55, '#8c6244');
+  coreGrad.addColorStop(1, '#483b32');
   ctx.beginPath();
-  ctx.arc(cx, cy, 46, 0, Math.PI * 2);
+  ctx.arc(cx, cy, 44, 0, Math.PI * 2);
   ctx.fillStyle = coreGrad;
   ctx.fill();
 
   return finalizeTexture(canvas, false);
 }
 
-/**
- * Build the complete set of procedural TF2 arena textures.
- */
 export function createArenaTextures(): ArenaTextureSet {
   const desertGround = createDesertGroundTexture();
   const concrete = createConcreteTexture();
+  const concreteWall = createConcreteWallTexture();
   const redBarnMetal = createRedBarnMetalTexture();
   const woodPlanks = createWoodPlanksTexture();
   const hazardStripes = createHazardStripesTexture();
-  const containerMustard = createContainerTexture('#b88936', '#8d6420', '#cfa04c', 4101);
-  const containerSlate = createContainerTexture('#706c66', '#55524d', '#86827b', 4102);
+  const containerMustard = createContainerTexture('#967a42', '#705a2d', '#ad8f54', 4101);
+  const containerSlate = createContainerTexture('#63625e', '#4b4a46', '#787671', 4102);
   const darkSteel = createDarkSteelTexture();
+  const hvacMetal = createHvacMetalTexture();
+  const exitSign = createExitSignTexture();
+  const resupplyLocker = createResupplyLockerTexture();
+  const contactAo = createContactAoTexture();
   const capturePointEmblem = createCapturePointEmblemTexture();
 
   return {
     desertGround,
     concrete,
+    concreteWall,
     redBarnMetal,
     woodPlanks,
     hazardStripes,
     containerMustard,
     containerSlate,
     darkSteel,
+    hvacMetal,
+    exitSign,
+    resupplyLocker,
+    contactAo,
     capturePointEmblem,
     dispose() {
       desertGround.dispose();
       concrete.dispose();
+      concreteWall.dispose();
       redBarnMetal.dispose();
       woodPlanks.dispose();
       hazardStripes.dispose();
       containerMustard.dispose();
       containerSlate.dispose();
       darkSteel.dispose();
+      hvacMetal.dispose();
+      exitSign.dispose();
+      resupplyLocker.dispose();
+      contactAo.dispose();
       capturePointEmblem.dispose();
     },
   };

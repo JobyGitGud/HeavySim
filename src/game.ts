@@ -353,13 +353,42 @@ export class HeavyArenaGame {
     // Static scene: the shadow map only needs a refresh when something moves (we always have
     // enemies / player, so keep autoUpdate but it is a single cheap pass over merged batches).
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.06;
+    this.renderer.toneMappingExposure = 1.02;
     this.renderer.autoClear = false;
 
-    // Scene & Fog (warm TF2 Badlands haze)
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0xc9b497);
-    this.scene.fog = new THREE.Fog(0xd4be9e, 1450, 3600);
+    this.scene.background = new THREE.Color(0xb8afa3);
+    this.scene.fog = new THREE.Fog(0xb8afa3, 1250, 3400);
+
+    try {
+      const envScene = new THREE.Scene();
+      const envGeo = new THREE.SphereGeometry(10, 16, 10);
+      const pos = envGeo.getAttribute('position');
+      const cols = new Float32Array(pos.count * 3);
+      const top = new THREE.Color(0xc8d0d6);
+      const mid = new THREE.Color(0x9b9286);
+      const bot = new THREE.Color(0x463e36);
+      const tmp = new THREE.Color();
+      for (let i = 0; i < pos.count; i++) {
+        const t = pos.getY(i) / 10;
+        if (t >= 0) tmp.copy(mid).lerp(top, Math.pow(t, 0.75));
+        else tmp.copy(mid).lerp(bot, Math.min(1, -t * 1.4));
+        cols[i * 3] = tmp.r;
+        cols[i * 3 + 1] = tmp.g;
+        cols[i * 3 + 2] = tmp.b;
+      }
+      envGeo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+      const envMat = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide });
+      envScene.add(new THREE.Mesh(envGeo, envMat));
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      this.scene.environment = pmrem.fromScene(envScene, 0.038).texture;
+      this.scene.environmentIntensity = 0.42;
+      pmrem.dispose();
+      envGeo.dispose();
+      envMat.dispose();
+    } catch {
+      this.scene.environment = null;
+    }
 
     // Camera with exact Source Hor+ vertical FOV
     const aspect = Math.max(0.1, window.innerWidth / Math.max(1, window.innerHeight));

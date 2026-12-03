@@ -2,51 +2,29 @@ import * as THREE from 'three';
 import { TF2, tf2DesiredFovToVerticalFov } from '../constants/tf2';
 import type { MinigunState } from '../types';
 
-/* ==========================================================================
- * TF2 Heavy "Sasha" Stock Minigun — first-person viewmodel
- *
- * Performance notes:
- *  - Every static part is built once, transformed into its parent's space and
- *    merged per-material (≈20 draw calls for the whole gun + both hands).
- *  - Brass shells are a single InstancedMesh driven by typed arrays.
- *  - All scratch math objects are pre-allocated: ZERO allocations per frame.
- * ======================================================================== */
-
 const SHELL_POOL_SIZE = 24;
 const SHELL_GRAVITY = 6.8;
 const MUZZLE_WORLD_DISTANCE_HU = 36;
 
-// Classic TF2 Heavy lower-right framing (viewmodel camera space, camera at origin).
-const REST_X = 0.37;
-const REST_Y = -0.30;
-const REST_Z = -0.76;
-const REST_PITCH = 0.03;
-const REST_YAW = 0.165;
+const REST_X = 0.125;
+const REST_Y = -0.395;
+const REST_Z = -0.63;
+const REST_PITCH = 0.085;
+const REST_YAW = 0.175;
 const REST_ROLL = -0.025;
 
-// Barrel cluster dimensions (pose space, -Z = forward)
-const RECEIVER_FRONT_Z = -0.28;
-const BARREL_RING_R = 0.058;
-const BARREL_R = 0.0185;
-const BARREL_LEN = 0.95;
-const TIP_LEN = 0.06;
+const RECEIVER_FRONT_Z = -0.18;
+const BARREL_RING_R = 0.068;
+const BARREL_R = 0.0215;
+const BARREL_LEN = 0.64;
+const SHROUD_FRONT_Z = -0.66;
 
-// TF2 palette
-const COL_RECEIVER = 0x2c3138;
-const COL_DRUM = '#cec7b8';
-const COL_SLEEVE = '#9d3527';
-
-/* ---------------- construction-time scratch (never used per frame) ---------------- */
 const _m4 = new THREE.Matrix4();
 const _q = new THREE.Quaternion();
-const _q2 = new THREE.Quaternion();
 const _e = new THREE.Euler();
 const _p = new THREE.Vector3();
 const _s = new THREE.Vector3();
-const _v = new THREE.Vector3();
-const _AXIS_Y = new THREE.Vector3(0, 1, 0);
 
-/** Apply a TRS transform (Euler XYZ) directly to a freshly created geometry. */
 function xf<T extends THREE.BufferGeometry>(
   geo: T,
   x: number,
@@ -68,43 +46,34 @@ function xf<T extends THREE.BufferGeometry>(
   return geo;
 }
 
-/** Apply translation + quaternion to a geometry. */
-function xfQ<T extends THREE.BufferGeometry>(geo: T, pos: THREE.Vector3, quat: THREE.Quaternion): T {
-  _s.set(1, 1, 1);
-  _m4.compose(pos, quat, _s);
-  geo.applyMatrix4(_m4);
-  return geo;
-}
-
-/** Cylinder whose axis runs along Z (forward/back). */
-function cylZ(rTop: number, rBot: number, len: number, segs: number): THREE.CylinderGeometry {
-  const g = new THREE.CylinderGeometry(rTop, rBot, len, segs);
-  g.rotateX(-Math.PI / 2); // +Y -> -Z  (rTop end faces forward)
+function cylZ(
+  rTop: number,
+  rBot: number,
+  len: number,
+  segs: number,
+  openEnded = false
+): THREE.CylinderGeometry {
+  const g = new THREE.CylinderGeometry(rTop, rBot, len, segs, 1, openEnded);
+  g.rotateX(-Math.PI / 2);
   return g;
 }
 
-/** Cylinder whose axis runs along X (left/right). */
 function cylX(r: number, len: number, segs: number): THREE.CylinderGeometry {
   const g = new THREE.CylinderGeometry(r, r, len, segs);
   g.rotateZ(Math.PI / 2);
   return g;
 }
 
-/**
- * Lathe revolved around the Z axis. `profile` = [r0, f0, r1, f1, ...] where `f`
- * is the forward distance (mapped to -Z). Points must be ordered rear -> front.
- */
 function latheZ(profile: number[], segs: number): THREE.LatheGeometry {
   const pts: THREE.Vector2[] = [];
   for (let i = 0; i < profile.length; i += 2) {
     pts.push(new THREE.Vector2(profile[i], profile[i + 1]));
   }
   const g = new THREE.LatheGeometry(pts, segs);
-  g.rotateX(-Math.PI / 2); // +Y (forward distance) -> -Z
+  g.rotateX(-Math.PI / 2);
   return g;
 }
 
-/** Merge many indexed/non-indexed geometries (position/normal/uv) into one. */
 function mergeParts(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
   let vCount = 0;
   let iCount = 0;
@@ -165,7 +134,6 @@ function mergeParts(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
   return out;
 }
 
-/** Tiny deterministic PRNG so procedural textures look identical every run. */
 function makeRng(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
@@ -179,10 +147,17 @@ function makeRng(seed: number): () => number {
 
 type Buckets = Map<THREE.Material, THREE.BufferGeometry[]>;
 
-/**
- * Procedural 3D TF2 "Sasha" Minigun viewmodel rendered in a dedicated overlay scene
- * (`renderer.clearDepth()`) so it never clips into arena walls.
- */
+interface ViewmodelMaterials {
+  receiverMat: THREE.MeshStandardMaterial;
+  shroudMat: THREE.MeshStandardMaterial;
+  barrelSteelMat: THREE.MeshStandardMaterial;
+  machinedSteelMat: THREE.MeshStandardMaterial;
+  darkRecessMat: THREE.MeshStandardMaterial;
+  drumMat: THREE.MeshStandardMaterial;
+  brassMat: THREE.MeshStandardMaterial;
+  boreMat: THREE.MeshBasicMaterial;
+}
+
 export class MinigunViewmodel {
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
@@ -199,7 +174,6 @@ export class MinigunViewmodel {
   private readonly flashCoreMat: THREE.MeshBasicMaterial;
   private readonly flashTongueMat: THREE.MeshBasicMaterial;
 
-  // Shell casing pool (single instanced draw call, typed-array state)
   private readonly shellMesh: THREE.InstancedMesh;
   private readonly shellPos = new Float32Array(SHELL_POOL_SIZE * 3);
   private readonly shellVel = new Float32Array(SHELL_POOL_SIZE * 3);
@@ -217,7 +191,6 @@ export class MinigunViewmodel {
   private envTexture: THREE.Texture | null = null;
   private envFailed = false;
 
-  // Animation state
   private bobPhase = 0;
   private bobStrength = 0;
   private fireHeat = 0;
@@ -227,7 +200,6 @@ export class MinigunViewmodel {
   private rumbleAmt = 0;
   private idleTime = 0;
 
-  // Scratch objects (ZERO per-frame allocations)
   private readonly tmpVecA = new THREE.Vector3();
   private readonly tmpVecB = new THREE.Vector3();
   private readonly tmpVecC = new THREE.Vector3();
@@ -247,159 +219,119 @@ export class MinigunViewmodel {
     );
     this.camera.position.set(0, 0, 0);
 
-    // === TF2 3-point viewmodel lighting: warm key sun + cool sky fill + bright rim ===
-    const hemi = new THREE.HemisphereLight(0xdfe7f5, 0x4a3a2c, 0.75);
+    const hemi = new THREE.HemisphereLight(0xd8d3c8, 0x3b3530, 0.85);
     this.scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight(0xffe0b0, 2.2);
-    keyLight.position.set(1.6, 2.8, 1.4);
-    this.scene.add(keyLight);
+    const overheadWarmKey = new THREE.DirectionalLight(0xffd7b0, 1.85);
+    overheadWarmKey.position.set(0.35, 3.2, 0.85);
+    this.scene.add(overheadWarmKey);
 
-    const fillLight = new THREE.DirectionalLight(0x9db8e6, 0.75);
-    fillLight.position.set(-2.4, 0.6, 1.2);
-    this.scene.add(fillLight);
+    const coolSideFill = new THREE.DirectionalLight(0x9fb2cc, 0.65);
+    coolSideFill.position.set(-2.4, 1.1, 1.0);
+    this.scene.add(coolSideFill);
 
-    const rimLight = new THREE.DirectionalLight(0xfff1dc, 2.2);
-    rimLight.position.set(-1.2, 1.6, -3.0);
+    const rimLight = new THREE.DirectionalLight(0xffe8cc, 1.35);
+    rimLight.position.set(1.4, 1.4, -2.8);
     this.scene.add(rimLight);
 
-    // Root + pose transform hierarchy
     this.weaponRoot = new THREE.Group();
     this.weaponPose = new THREE.Group();
     this.weaponRoot.add(this.weaponPose);
     this.scene.add(this.weaponRoot);
 
-    // === Procedural CanvasTextures ===
-    const brushedTex = this.makeBrushedMetalTexture();
+    const metalAlbedoTex = this.makePainterlyMetalTexture();
+    const metalRoughTex = this.makeMetalRoughnessTexture();
     const drumTex = this.makeDrumTexture();
-    const skinTex = this.makeSkinTexture();
-    const sleeveTex = this.makeSleeveTexture();
-    const hoseTex = this.makeHoseTexture();
     const flashStarTex = this.makeFlashStarTexture();
     const flashFlameTex = this.makeFlashFlameTexture();
 
-    // === Materials ===
     const receiverMat = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: COL_RECEIVER,
-        map: brushedTex,
-        metalness: 0.45,
-        roughness: 0.5,
+        color: 0x555964,
+        map: metalAlbedoTex,
+        roughnessMap: metalRoughTex,
+        metalness: 0.3,
+        roughness: 0.62,
       })
     );
-    const darkSteelMat = this.trackMat(
+    const shroudMat = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0x23272d,
-        map: brushedTex,
-        metalness: 0.75,
-        roughness: 0.34,
+        color: 0x3b3e46,
+        map: metalAlbedoTex,
+        roughnessMap: metalRoughTex,
+        metalness: 0.38,
+        roughness: 0.56,
       })
     );
-    const brightSteelMat = this.trackMat(
+    const barrelSteelMat = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0xc8ccd1,
-        map: brushedTex,
-        metalness: 0.92,
-        roughness: 0.24,
+        color: 0x2f333b,
+        map: metalAlbedoTex,
+        roughnessMap: metalRoughTex,
+        metalness: 0.58,
+        roughness: 0.44,
       })
     );
-    const brassMat = this.trackMat(
+    const machinedSteelMat = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0xd6a03a,
-        metalness: 0.85,
-        roughness: 0.3,
+        color: 0x767b86,
+        map: metalAlbedoTex,
+        roughnessMap: metalRoughTex,
+        metalness: 0.66,
+        roughness: 0.38,
       })
     );
-    const copperMat = this.trackMat(
+    const darkRecessMat = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0xc0683a,
-        metalness: 0.85,
-        roughness: 0.3,
+        color: 0x181a1f,
+        metalness: 0.35,
+        roughness: 0.78,
       })
     );
     const drumMat = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0xe8e2d6,
+        color: 0xbfb8aa,
         map: drumTex,
-        metalness: 0.18,
-        roughness: 0.6,
+        metalness: 0.14,
+        roughness: 0.72,
       })
     );
-    const ventMat = this.trackMat(
+    const brassMat = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0x111316,
-        metalness: 0.4,
-        roughness: 0.7,
+        color: 0xb9924b,
+        metalness: 0.78,
+        roughness: 0.34,
       })
     );
-    const rubberMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x1e1c1b,
-        metalness: 0.05,
-        roughness: 0.85,
-      })
-    );
-    const hoseMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        map: hoseTex,
-        metalness: 0.35,
-        roughness: 0.6,
-      })
-    );
-    const skinMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        map: skinTex,
-        metalness: 0,
-        roughness: 0.62,
-      })
-    );
-    const sleeveMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        map: sleeveTex,
-        metalness: 0,
-        roughness: 0.92,
-      })
-    );
-    const boreMat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0x050505 }));
+    const boreMat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0x090a0d }));
+
     this.heatTipMat = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0x2a2e34,
-        map: brushedTex,
+        color: 0x2c3038,
+        map: metalAlbedoTex,
         emissive: 0xff5a14,
         emissiveIntensity: 0,
-        metalness: 0.8,
-        roughness: 0.3,
+        metalness: 0.62,
+        roughness: 0.42,
       })
     );
 
-    const mats = {
+    const mats: ViewmodelMaterials = {
       receiverMat,
-      darkSteelMat,
-      brightSteelMat,
-      brassMat,
-      copperMat,
+      shroudMat,
+      barrelSteelMat,
+      machinedSteelMat,
+      darkRecessMat,
       drumMat,
-      ventMat,
-      rubberMat,
-      hoseMat,
-      skinMat,
-      sleeveMat,
+      brassMat,
       boreMat,
     };
 
-    // === Static body (receiver, drum, belt, handle, hands) ===
     const body: Buckets = new Map();
-    this.buildReceiver(body, mats);
-    this.buildAmmoDrum(body, mats);
-    this.buildBulletBelt(body, mats);
-    this.buildCarryHandleAndLeftArm(body, mats);
-    this.buildRearGripAndRightArm(body, mats);
+    this.buildReceiverBody(body, mats);
+    this.buildUnderDrum(body, mats);
     this.flush(this.weaponPose, body);
 
-    // === Rotating 6-barrel cluster ===
     this.barrelAssembly = new THREE.Group();
     this.barrelAssembly.position.set(0, 0, RECEIVER_FRONT_Z);
     this.weaponPose.add(this.barrelAssembly);
@@ -407,17 +339,15 @@ export class MinigunViewmodel {
     this.buildBarrelCluster(barrels, mats);
     this.flush(this.barrelAssembly, barrels);
 
-    // === Anchors ===
-    const muzzleZ = RECEIVER_FRONT_Z - BARREL_LEN - TIP_LEN - 0.012;
+    const muzzleZ = RECEIVER_FRONT_Z + SHROUD_FRONT_Z - 0.02;
     this.muzzleAnchor = new THREE.Object3D();
     this.muzzleAnchor.position.set(0, 0, muzzleZ);
     this.weaponPose.add(this.muzzleAnchor);
 
     this.ejectAnchor = new THREE.Object3D();
-    this.ejectAnchor.position.set(0.16, 0.035, -0.1);
+    this.ejectAnchor.position.set(0.18, 0.01, -0.06);
     this.weaponPose.add(this.ejectAnchor);
 
-    // === Multi-layer TF2 radial star muzzle flash ===
     this.muzzleFlashGroup = new THREE.Group();
     this.muzzleAnchor.add(this.muzzleFlashGroup);
 
@@ -426,33 +356,32 @@ export class MinigunViewmodel {
       opacity: 0,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
-      depthTest: false, // TF2-style flash sprite draws over the barrel cluster
+      depthTest: false,
       side: THREE.DoubleSide,
       toneMapped: false,
     } as const;
     this.flashStarMat = this.trackMat(
-      new THREE.MeshBasicMaterial({ ...flashBase, map: flashStarTex, color: 0xffa040 })
+      new THREE.MeshBasicMaterial({ ...flashBase, map: flashStarTex, color: 0xff9f3f })
     );
     this.flashCoreMat = this.trackMat(
       new THREE.MeshBasicMaterial({ ...flashBase, map: flashStarTex, color: 0xfff1c4 })
     );
     this.flashTongueMat = this.trackMat(
-      new THREE.MeshBasicMaterial({ ...flashBase, map: flashFlameTex, color: 0xff9a36 })
+      new THREE.MeshBasicMaterial({ ...flashBase, map: flashFlameTex, color: 0xff9430 })
     );
 
-    const starMesh = new THREE.Mesh(this.trackGeo(new THREE.PlaneGeometry(0.4, 0.4)), this.flashStarMat);
+    const starMesh = new THREE.Mesh(this.trackGeo(new THREE.PlaneGeometry(0.38, 0.38)), this.flashStarMat);
     starMesh.position.z = -0.01;
     this.muzzleFlashGroup.add(starMesh);
 
-    const coreGeo = this.trackGeo(new THREE.PlaneGeometry(0.19, 0.19));
+    const coreGeo = this.trackGeo(new THREE.PlaneGeometry(0.18, 0.18));
     coreGeo.rotateZ(Math.PI / 8);
     const coreMesh = new THREE.Mesh(coreGeo, this.flashCoreMat);
     coreMesh.position.z = -0.016;
     this.muzzleFlashGroup.add(coreMesh);
 
-    // Two crossed flame tongues extending forward from the barrel cluster
-    const tongueA = new THREE.PlaneGeometry(0.09, 0.26);
-    tongueA.translate(0, 0.12, 0);
+    const tongueA = new THREE.PlaneGeometry(0.085, 0.24);
+    tongueA.translate(0, 0.11, 0);
     tongueA.rotateX(-Math.PI / 2);
     const tongueB = tongueA.clone();
     tongueB.rotateZ(Math.PI / 2);
@@ -463,17 +392,15 @@ export class MinigunViewmodel {
     });
     this.muzzleFlashGroup.visible = false;
 
-    // Always-present light (intensity animated) => no shader recompiles while firing
     this.muzzleLight = new THREE.PointLight(0xffa64a, 0, 2.2, 1);
-    this.muzzleLight.position.set(0, 0.06, 0.12);
+    this.muzzleLight.position.set(0, 0.08, 0.14);
     this.muzzleAnchor.add(this.muzzleLight);
 
-    // === Pooled brass shell casings (one InstancedMesh) ===
     const shellCase = new THREE.CylinderGeometry(0.0085, 0.0092, 0.04, 8);
     const shellNeck = xf(new THREE.CylinderGeometry(0.0062, 0.0085, 0.008, 8), 0, 0.024, 0);
     const shellGeo = this.trackGeo(mergeParts([shellCase, shellNeck]));
     const shellMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: 0xe2b44c, metalness: 0.88, roughness: 0.22 })
+      new THREE.MeshStandardMaterial({ color: 0xd8ad4a, metalness: 0.85, roughness: 0.26 })
     );
     this.shellMesh = new THREE.InstancedMesh(shellGeo, shellMat, SHELL_POOL_SIZE);
     this.shellMesh.frustumCulled = false;
@@ -482,14 +409,9 @@ export class MinigunViewmodel {
     this.shellMesh.instanceMatrix.needsUpdate = true;
     this.scene.add(this.shellMesh);
 
-    // Initial resting pose
     this.weaponRoot.position.set(REST_X, REST_Y, REST_Z);
     this.weaponRoot.rotation.set(REST_PITCH, REST_YAW, REST_ROLL);
   }
-
-  /* ======================================================================
-   * Public API
-   * ==================================================================== */
 
   public resize(aspect: number): void {
     if (!Number.isFinite(aspect) || aspect <= 0) return;
@@ -516,32 +438,28 @@ export class MinigunViewmodel {
     const safeDt = Math.max(0, Math.min(dt, 0.1));
     const spin = Math.max(0, Math.min(1, spinProgress));
 
-    // 1. Crisp 6-barrel rotation (driven by the weapon controller)
     this.barrelAssembly.rotation.z = barrelAngle;
 
-    // 2. Smooth walk bob (figure-8, damped while airborne / revved)
     const targetBob = isGrounded ? Math.min(1, Math.max(0, moveSpeedRatio)) : 0;
     this.bobStrength += (targetBob - this.bobStrength) * (1 - Math.exp(-10 * safeDt));
     this.bobPhase += safeDt * (6.6 + this.bobStrength * 2.4);
     const revDamp = 1 - 0.55 * spin;
     const bobAmt = this.bobStrength * revDamp;
-    const bobX = Math.cos(this.bobPhase) * 0.013 * bobAmt;
-    const bobY = Math.abs(Math.sin(this.bobPhase)) * 0.011 * bobAmt;
-    const bobRoll = Math.cos(this.bobPhase) * 0.012 * bobAmt;
+    const bobX = Math.cos(this.bobPhase) * 0.011 * bobAmt;
+    const bobY = Math.abs(Math.sin(this.bobPhase)) * 0.009 * bobAmt;
+    const bobRoll = Math.cos(this.bobPhase) * 0.01 * bobAmt;
 
-    // Subtle idle breathing sway
     this.idleTime += safeDt;
-    const breathe = Math.sin(this.idleTime * 1.6) * 0.0022 * (1 - this.bobStrength);
+    const breathe = Math.sin(this.idleTime * 1.5) * 0.0018 * (1 - this.bobStrength);
 
-    // 3. Spin-up lift + firing micro-vibration (viewmodel only — NEVER touches aim)
     const spinSmooth = spin * spin * (3 - 2 * spin);
-    const targetRumble = state === 'firing' ? 1 : state === 'spun_up' ? 0.28 : spin * 0.15;
+    const targetRumble = state === 'firing' ? 1 : state === 'spun_up' ? 0.28 : spin * 0.14;
     this.rumbleAmt += (targetRumble - this.rumbleAmt) * (1 - Math.exp(-14 * safeDt));
     this.rumbleTime += safeDt * (40 + 34 * spin);
     const rt = this.rumbleTime;
-    const rumbleX = (Math.sin(rt * 1.31) + Math.sin(rt * 2.73) * 0.5) * 0.0028 * this.rumbleAmt;
-    const rumbleY = (Math.cos(rt * 1.87) + Math.sin(rt * 3.11) * 0.5) * 0.0028 * this.rumbleAmt;
-    const rumbleRoll = Math.sin(rt * 2.29) * 0.006 * this.rumbleAmt;
+    const rumbleX = (Math.sin(rt * 1.31) + Math.sin(rt * 2.73) * 0.5) * 0.0024 * this.rumbleAmt;
+    const rumbleY = (Math.cos(rt * 1.87) + Math.sin(rt * 3.11) * 0.5) * 0.0024 * this.rumbleAmt;
+    const rumbleRoll = Math.sin(rt * 2.29) * 0.005 * this.rumbleAmt;
 
     if (state === 'firing') {
       this.fireHeat = Math.min(1, this.fireHeat + safeDt * 0.45);
@@ -550,24 +468,23 @@ export class MinigunViewmodel {
     }
 
     if (didFireVolley) {
-      this.kickOffsetZ = Math.max(this.kickOffsetZ, 0.016);
-      this.kickPitch = Math.max(this.kickPitch, 0.012);
+      this.kickOffsetZ = Math.max(this.kickOffsetZ, 0.014);
+      this.kickPitch = Math.max(this.kickPitch, 0.01);
       this.muzzleFlashGroup.rotation.z = Math.random() * Math.PI * 2;
-      const flashScale = 0.85 + Math.random() * 0.35;
+      const flashScale = 0.85 + Math.random() * 0.32;
       this.muzzleFlashGroup.scale.set(flashScale, flashScale, flashScale);
-      this.flashTongues.scale.set(1, 1, 0.7 + Math.random() * 0.6);
+      this.flashTongues.scale.set(1, 1, 0.7 + Math.random() * 0.55);
       this.spawnShellCasing();
     }
 
-    // Recoil settles quickly (critically-damped feel via exponential decay)
     const kickDecay = Math.exp(-24 * safeDt);
     this.kickOffsetZ *= kickDecay;
     this.kickPitch *= kickDecay;
-    const sustainedPush = this.rumbleAmt * 0.008; // slight backward lean while firing
+    const sustainedPush = this.rumbleAmt * 0.007;
 
-    const baseX = REST_X - spinSmooth * 0.035;
-    const baseY = REST_Y + spinSmooth * 0.04;
-    const baseZ = REST_Z - spinSmooth * 0.025 + this.kickOffsetZ + sustainedPush;
+    const baseX = REST_X - spinSmooth * 0.025;
+    const baseY = REST_Y + spinSmooth * 0.032;
+    const baseZ = REST_Z - spinSmooth * 0.02 + this.kickOffsetZ + sustainedPush;
 
     this.weaponRoot.position.set(
       baseX + bobX + rumbleX,
@@ -575,12 +492,11 @@ export class MinigunViewmodel {
       baseZ
     );
     this.weaponRoot.rotation.set(
-      REST_PITCH - spinSmooth * 0.03 + this.kickPitch + rumbleY * 0.6 + breathe * 0.8,
-      REST_YAW - spinSmooth * 0.03,
-      REST_ROLL + spinSmooth * 0.025 + rumbleRoll + bobRoll
+      REST_PITCH - spinSmooth * 0.025 + this.kickPitch + rumbleY * 0.5 + breathe * 0.7,
+      REST_YAW - spinSmooth * 0.022,
+      REST_ROLL + spinSmooth * 0.02 + rumbleRoll + bobRoll
     );
 
-    // 4. Muzzle flash, dynamic muzzle light & barrel heat glow
     const flashVisible = muzzleFlashAlpha > 0.01;
     this.muzzleFlashGroup.visible = flashVisible;
     if (flashVisible) {
@@ -588,13 +504,12 @@ export class MinigunViewmodel {
       this.flashStarMat.opacity = a * 0.95;
       this.flashCoreMat.opacity = a;
       this.flashTongueMat.opacity = a * 0.85;
-      this.muzzleLight.intensity = a * 0.6;
+      this.muzzleLight.intensity = a * 0.55;
     } else {
       this.muzzleLight.intensity = 0;
     }
     this.heatTipMat.emissiveIntensity = this.fireHeat * 0.55;
 
-    // 5. Pooled ejected brass shells
     this.updateShells(safeDt);
   }
 
@@ -609,11 +524,6 @@ export class MinigunViewmodel {
     renderer.autoClear = prevAutoClear;
   }
 
-  /**
-   * Projects Sasha's 3D muzzle anchor through the viewmodel camera into NDC,
-   * then unprojects into the main world camera at `MUZZLE_WORLD_DISTANCE_HU` in front of the player
-   * so bullet tracers originate cleanly from the spinning barrels.
-   */
   public getMuzzleWorldPos(
     mainCamera: THREE.PerspectiveCamera,
     out?: THREE.Vector3
@@ -650,10 +560,6 @@ export class MinigunViewmodel {
     this.textures.length = 0;
   }
 
-  /* ======================================================================
-   * Shell casings
-   * ==================================================================== */
-
   private spawnShellCasing(): void {
     this.weaponRoot.updateMatrixWorld(true);
     const i = this.shellCursor;
@@ -665,20 +571,20 @@ export class MinigunViewmodel {
     this.shellPos[i3 + 1] = this.tmpVecA.y;
     this.shellPos[i3 + 2] = this.tmpVecA.z;
 
-    this.shellVel[i3] = 1.1 + Math.random() * 0.6;
-    this.shellVel[i3 + 1] = 0.8 + Math.random() * 0.55;
-    this.shellVel[i3 + 2] = -0.25 + Math.random() * 0.3;
+    this.shellVel[i3] = 1.05 + Math.random() * 0.55;
+    this.shellVel[i3 + 1] = 0.72 + Math.random() * 0.45;
+    this.shellVel[i3 + 2] = -0.22 + Math.random() * 0.26;
 
     this.shellRot[i3] = Math.random() * Math.PI;
     this.shellRot[i3 + 1] = Math.random() * Math.PI;
     this.shellRot[i3 + 2] = Math.PI / 2 + (Math.random() - 0.5) * 0.6;
 
-    this.shellRotVel[i3] = (Math.random() - 0.5) * 30;
+    this.shellRotVel[i3] = (Math.random() - 0.5) * 28;
     this.shellRotVel[i3 + 1] = (Math.random() - 0.5) * 12;
-    this.shellRotVel[i3 + 2] = (Math.random() - 0.5) * 30;
+    this.shellRotVel[i3 + 2] = (Math.random() - 0.5) * 28;
 
     this.shellAge[i] = 0;
-    this.shellMaxAge[i] = 0.45 + Math.random() * 0.2;
+    this.shellMaxAge[i] = 0.42 + Math.random() * 0.18;
     this.shellActive[i] = 1;
     this.shellsDirty = true;
   }
@@ -718,461 +624,140 @@ export class MinigunViewmodel {
     this.shellsDirty = anyActive;
   }
 
-  /* ======================================================================
-   * Geometry builders (construction only)
-   * ==================================================================== */
-
-  private buildReceiver(b: Buckets, m: Record<string, THREE.Material>): void {
-    // Tapered / chamfered heavy cylindrical motor housing (rear -> front)
+  private buildReceiverBody(b: Buckets, m: ViewmodelMaterials): void {
     this.put(
       b,
       m.receiverMat,
       latheZ(
         [
-          0.0, -0.3,
-          0.07, -0.3,
-          0.1, -0.29,
-          0.112, -0.27,
-          0.112, -0.225,
-          0.13, -0.218,
-          0.139, -0.2,
-          0.139, 0.155,
-          0.133, 0.185,
-          0.12, 0.195,
-          0.12, 0.24,
-          0.112, 0.265,
-          0.1, 0.28,
-          0.0, 0.28,
+          0.0, -0.22,
+          0.116, -0.22,
+          0.146, -0.195,
+          0.166, -0.145,
+          0.174, -0.05,
+          0.174, 0.14,
+          0.162, 0.185,
+          0.136, 0.21,
+          0.0, 0.21,
         ],
-        16
+        32
       )
     );
 
-    // Machined horizontal cooling fins along both upper flanks
-    const finAngles = [0.38, 0.62, 0.86, Math.PI - 0.38, Math.PI - 0.62, Math.PI - 0.86];
-    for (const a of finAngles) {
-      const r = 0.139 + 0.009;
+    const topPlate = new THREE.BoxGeometry(0.118, 0.018, 0.17);
+    this.put(b, m.receiverMat, xf(topPlate, 0, 0.174, 0.03, 0.02, 0, 0));
+
+    this.put(b, m.shroudMat, xf(cylZ(0.132, 0.146, 0.055, 28), 0, 0, -0.19));
+    this.put(b, m.darkRecessMat, xf(cylZ(0.114, 0.114, 0.026, 24), 0, 0, -0.212));
+
+    this.put(b, m.machinedSteelMat, xf(new THREE.BoxGeometry(0.038, 0.062, 0.22), 0.156, 0.008, 0.04, 0, 0, -0.22));
+    this.put(b, m.darkRecessMat, xf(new THREE.BoxGeometry(0.02, 0.036, 0.11), 0.174, 0.004, -0.01, 0, 0, -0.22));
+    this.put(b, m.machinedSteelMat, xf(cylX(0.022, 0.048, 14), 0.176, 0.046, 0.11));
+    this.put(b, m.shroudMat, xf(new THREE.BoxGeometry(0.052, 0.042, 0.08), 0.158, -0.045, 0.11, 0.08, 0, -0.24));
+    for (let i = 0; i < 4; i++) {
       this.put(
         b,
-        m.darkSteelMat,
-        xf(new THREE.BoxGeometry(0.008, 0.02, 0.27), Math.cos(a) * r, Math.sin(a) * r, 0.0, 0, 0, a - Math.PI / 2)
+        m.machinedSteelMat,
+        xf(cylX(0.0075, 0.012, 8), 0.176, 0.038, -0.045 + i * 0.05)
       );
     }
 
-    // Circumferential fin rings on the rear motor section
-    for (let i = 0; i < 4; i++) {
-      this.put(b, m.darkSteelMat, xf(cylZ(0.12, 0.12, 0.008, 16), 0, 0, 0.215 + i * 0.022));
+    this.put(b, m.shroudMat, xf(new THREE.BoxGeometry(0.042, 0.068, 0.22), -0.152, -0.015, 0.03, 0, 0, 0.18));
+    this.put(b, m.darkRecessMat, xf(new THREE.BoxGeometry(0.032, 0.042, 0.085), -0.165, -0.05, -0.03, 0, 0, 0.28));
+  }
+
+  private buildUnderDrum(b: Buckets, m: ViewmodelMaterials): void {
+    this.put(b, m.drumMat, xf(cylX(0.145, 0.24, 20), -0.02, -0.25, -0.02, 0, 0.04, 0.06));
+    this.put(b, m.shroudMat, xf(cylX(0.149, 0.024, 20), -0.09, -0.25, -0.02, 0, 0.04, 0.06));
+    this.put(b, m.shroudMat, xf(cylX(0.149, 0.024, 20), 0.06, -0.25, -0.02, 0, 0.04, 0.06));
+    this.put(b, m.darkRecessMat, xf(new THREE.BoxGeometry(0.12, 0.1, 0.16), -0.01, -0.135, -0.02));
+  }
+
+  private buildBarrelCluster(b: Buckets, m: ViewmodelMaterials): void {
+    this.put(b, m.darkRecessMat, xf(cylZ(0.032, 0.032, BARREL_LEN + 0.02, 14), 0, 0, -(BARREL_LEN + 0.02) / 2));
+
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 + Math.PI / 6;
+      const bx = Math.cos(a) * BARREL_RING_R;
+      const by = Math.sin(a) * BARREL_RING_R;
+      this.put(b, m.barrelSteelMat, xf(cylZ(BARREL_R, BARREL_R, BARREL_LEN, 14), bx, by, -BARREL_LEN / 2));
+      this.put(b, this.heatTipMat, xf(cylZ(BARREL_R + 0.001, BARREL_R + 0.001, 0.05, 14), bx, by, -BARREL_LEN - 0.01));
+      this.put(b, m.boreMat, xf(cylZ(0.012, 0.012, 0.006, 10), bx, by, -BARREL_LEN - 0.036));
     }
 
-    // Riveted side plates (left & right)
-    for (const side of [-1, 1]) {
-      this.put(b, m.darkSteelMat, xf(new THREE.BoxGeometry(0.016, 0.105, 0.3), side * 0.141, -0.012, -0.01));
-      for (let k = 0; k < 5; k++) {
-        const z = -0.14 + k * 0.065;
-        for (const yy of [0.03, -0.054]) {
-          this.put(b, m.brightSteelMat, xf(new THREE.SphereGeometry(0.0072, 6, 4), side * 0.15, yy, z));
-        }
+    const discOffsets = [-0.07, -0.21, -0.35];
+    const discRadii = [0.118, 0.112, 0.116];
+    for (let d = 0; d < discOffsets.length; d++) {
+      const z = discOffsets[d];
+      const r = discRadii[d];
+      this.put(
+        b,
+        m.shroudMat,
+        xf(
+          latheZ(
+            [
+              0.0, 0.0,
+              r - 0.008, 0.0,
+              r, 0.006,
+              r, 0.024,
+              r - 0.008, 0.03,
+              0.0, 0.03,
+            ],
+            24
+          ),
+          0,
+          0,
+          z
+        )
+      );
+      this.put(b, m.darkRecessMat, xf(cylZ(r + 0.0012, r + 0.0012, 0.005, 24), 0, 0, z - 0.015));
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        this.put(
+          b,
+          m.machinedSteelMat,
+          xf(
+            new THREE.CylinderGeometry(0.007, 0.007, 0.008, 6),
+            Math.cos(a) * (r + 0.002),
+            Math.sin(a) * (r + 0.002),
+            z - 0.015,
+            0,
+            0,
+            a - Math.PI / 2
+          )
+        );
       }
     }
 
-    // Front receiver band where the barrels exit
-    this.put(b, m.darkSteelMat, xf(cylZ(0.126, 0.126, 0.028, 16), 0, 0, -0.262));
-
-    // Warm brass coupling ring + bolt heads
-    this.put(b, m.brassMat, xf(cylZ(0.143, 0.143, 0.024, 16), 0, 0, -0.205));
-    for (let i = 0; i < 8; i++) {
-      const a = (i / 8) * Math.PI * 2 + 0.2;
-      this.put(
-        b,
-        m.darkSteelMat,
-        xf(new THREE.CylinderGeometry(0.0075, 0.0075, 0.012, 6), Math.cos(a) * 0.147, Math.sin(a) * 0.147, -0.205, 0, 0, a - Math.PI / 2)
-      );
-    }
-
-    // Rear rotary motor cap with brass hub & bolts
-    this.put(b, m.darkSteelMat, xf(cylZ(0.098, 0.084, 0.05, 16), 0, 0, 0.32));
-    this.put(b, m.brassMat, xf(cylZ(0.04, 0.034, 0.03, 12), 0, 0, 0.355));
-    for (let i = 0; i < 6; i++) {
-      const a = (i / 6) * Math.PI * 2;
-      this.put(b, m.brightSteelMat, xf(cylZ(0.009, 0.009, 0.012, 6), Math.cos(a) * 0.066, Math.sin(a) * 0.066, 0.348));
-    }
-
-    // Brass/amber gear housing on the left side, with teeth & hub
-    const gx = -0.158;
-    const gy = 0.0;
-    const gz = -0.15;
-    this.put(b, m.brassMat, xf(cylX(0.064, 0.05, 16), gx, gy, gz));
-    this.put(b, m.brassMat, xf(cylX(0.03, 0.03, 12), gx - 0.03, gy, gz));
-    this.put(b, m.darkSteelMat, xf(cylX(0.012, 0.012, 8), gx - 0.048, gy, gz));
-    for (let i = 0; i < 14; i++) {
-      const a = (i / 14) * Math.PI * 2;
-      this.put(
-        b,
-        m.brassMat,
-        xf(new THREE.BoxGeometry(0.04, 0.014, 0.012), gx, gy + Math.cos(a) * 0.066, gz + Math.sin(a) * 0.066, -a)
-      );
-    }
-    // Gear housing mounting block
-    this.put(b, m.darkSteelMat, xf(new THREE.BoxGeometry(0.03, 0.09, 0.11), -0.128, 0.0, gz));
-
-    // Braided hydraulic hose from the rear motor to the gear housing
-    const hoseCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(-0.07, -0.08, 0.33),
-      new THREE.Vector3(-0.15, -0.1, 0.24),
-      new THREE.Vector3(-0.19, -0.07, 0.08),
-      new THREE.Vector3(-0.19, -0.035, -0.04),
-      new THREE.Vector3(-0.17, -0.035, -0.11),
-    ]);
-    this.put(b, m.hoseMat, new THREE.TubeGeometry(hoseCurve, 32, 0.013, 6, false));
-    // Brass hose fittings oriented along the curve tangents
-    for (const t of [0, 1]) {
-      hoseCurve.getPointAt(t, _p);
-      hoseCurve.getTangentAt(t, _v);
-      _q.setFromUnitVectors(_AXIS_Y, _v);
-      this.put(b, m.brassMat, xfQ(new THREE.CylinderGeometry(0.018, 0.018, 0.03, 8), _p, _q));
-    }
-
-    // Right-side ejection port (dark recess + brass trim)
-    this.put(b, m.boreMat, xf(new THREE.BoxGeometry(0.02, 0.05, 0.11), 0.142, 0.035, -0.1));
-    this.put(b, m.brassMat, xf(new THREE.BoxGeometry(0.012, 0.064, 0.008), 0.149, 0.035, -0.158));
-    this.put(b, m.brassMat, xf(new THREE.BoxGeometry(0.012, 0.064, 0.008), 0.149, 0.035, -0.042));
-
-    // Left-side feed chute where the belt enters
-    this.put(b, m.darkSteelMat, xf(new THREE.BoxGeometry(0.05, 0.07, 0.075), -0.145, -0.07, -0.025, 0, 0, 0.35));
-    this.put(b, m.brassMat, xf(new THREE.BoxGeometry(0.056, 0.012, 0.081), -0.158, -0.105, -0.025, 0, 0, 0.35));
-  }
-
-  private buildBarrelCluster(b: Buckets, m: Record<string, THREE.Material>): void {
-    // Central steel spindle
-    this.put(b, m.darkSteelMat, xf(cylZ(0.024, 0.024, BARREL_LEN + 0.01, 12), 0, 0, -(BARREL_LEN + 0.01) / 2));
-    this.put(b, m.brightSteelMat, xf(cylZ(0.016, 0.024, 0.02, 12), 0, 0, -BARREL_LEN - 0.015));
-
-    // 6 long machined barrels + heat tips + bores
-    for (let i = 0; i < 6; i++) {
-      const a = (i / 6) * Math.PI * 2;
-      const bx = Math.cos(a) * BARREL_RING_R;
-      const by = Math.sin(a) * BARREL_RING_R;
-      this.put(b, m.darkSteelMat, xf(cylZ(BARREL_R, BARREL_R, BARREL_LEN, 12), bx, by, -BARREL_LEN / 2));
-      this.put(
-        b,
-        this.heatTipMat,
-        xf(cylZ(BARREL_R + 0.0012, BARREL_R + 0.0012, TIP_LEN, 12), bx, by, -BARREL_LEN - TIP_LEN / 2)
-      );
-      this.put(b, m.boreMat, xf(cylZ(0.0105, 0.0105, 0.004, 8), bx, by, -BARREL_LEN - TIP_LEN - 0.002));
-    }
-
-    // 1) Rear breech collar
+    const shroudRearZ = -0.37;
     this.put(
       b,
-      m.receiverMat,
-      xf(latheZ([0.0, 0.0, 0.086, 0.0, 0.097, 0.012, 0.097, 0.058, 0.086, 0.07, 0.0, 0.07], 16), 0, 0, -0.004)
-    );
-    for (let i = 0; i < 6; i++) {
-      const a = ((i + 0.5) / 6) * Math.PI * 2;
-      this.put(
-        b,
-        m.brassMat,
-        xf(new THREE.BoxGeometry(0.016, 0.01, 0.04), Math.cos(a) * 0.098, Math.sin(a) * 0.098, -0.039, 0, 0, a - Math.PI / 2)
-      );
-    }
-
-    // 2) Mid stabilizer ring with dark cooling vent cutouts
-    const midZ = -0.46;
-    this.put(
-      b,
-      m.receiverMat,
-      xf(latheZ([0.0, 0.0, 0.08, 0.0, 0.089, 0.009, 0.089, 0.051, 0.08, 0.06, 0.0, 0.06], 16), 0, 0, midZ + 0.03)
-    );
-    this.put(b, m.ventMat, xf(cylZ(0.0905, 0.0905, 0.006, 16), 0, 0, midZ - 0.017));
-    this.put(b, m.ventMat, xf(cylZ(0.0905, 0.0905, 0.006, 16), 0, 0, midZ + 0.017));
-    for (let i = 0; i < 6; i++) {
-      const a = ((i + 0.5) / 6) * Math.PI * 2;
-      this.put(
-        b,
-        m.ventMat,
-        xf(new THREE.BoxGeometry(0.024, 0.006, 0.022), Math.cos(a) * 0.088, Math.sin(a) * 0.088, midZ, 0, 0, a - Math.PI / 2)
-      );
-    }
-
-    // 3) Iconic thick bright brushed-steel chamfered front muzzle collar
-    const frontZ = -0.845;
-    this.put(
-      b,
-      m.brightSteelMat,
+      m.shroudMat,
       xf(
         latheZ(
           [
-            0.0, 0.0,
-            0.084, 0.0,
-            0.094, 0.006,
-            0.101, 0.018,
-            0.101, 0.096,
-            0.095, 0.108,
-            0.085, 0.118,
-            0.074, 0.124,
-            0.0, 0.124,
+            0.096, 0.0,
+            0.12, 0.0,
+            0.132, 0.014,
+            0.136, 0.04,
+            0.138, 0.255,
+            0.132, 0.278,
+            0.122, 0.29,
+            0.098, 0.29,
+            0.094, 0.274,
+            0.094, 0.02,
           ],
-          16
+          32
         ),
         0,
         0,
-        frontZ
+        shroudRearZ
       )
     );
-    // Machined groove + bolt heads (spin readability)
-    this.put(b, m.ventMat, xf(cylZ(0.1022, 0.1022, 0.007, 16), 0, 0, frontZ - 0.057));
-    for (let i = 0; i < 6; i++) {
-      const a = ((i + 0.5) / 6) * Math.PI * 2;
-      this.put(
-        b,
-        m.darkSteelMat,
-        xf(new THREE.CylinderGeometry(0.0085, 0.0085, 0.01, 6), Math.cos(a) * 0.104, Math.sin(a) * 0.104, frontZ - 0.032, 0, 0, a - Math.PI / 2)
-      );
-    }
-    // Dark bore holes in the collar face around each barrel
-    for (let i = 0; i < 6; i++) {
-      const a = (i / 6) * Math.PI * 2;
-      this.put(
-        b,
-        m.boreMat,
-        xf(cylZ(0.022, 0.022, 0.003, 10), Math.cos(a) * BARREL_RING_R, Math.sin(a) * BARREL_RING_R, frontZ - 0.1255)
-      );
-    }
+
+    this.put(b, m.darkRecessMat, xf(cylZ(0.096, 0.096, 0.018, 28), 0, 0, shroudRearZ - 0.276));
+    this.put(b, m.darkRecessMat, xf(cylZ(0.1372, 0.1372, 0.006, 32), 0, 0, shroudRearZ - 0.04));
   }
-
-  private buildAmmoDrum(b: Buckets, m: Record<string, THREE.Material>): void {
-    // Oversized cream-gray drum under the receiver, axis along X, slightly tilted
-    const dx = -0.015;
-    const dy = -0.255;
-    const dz = -0.07;
-    const tilt = 0.1;
-    const yaw = 0.06;
-    const drumParts: { geo: THREE.BufferGeometry; mat: THREE.Material }[] = [];
-    const add = (geo: THREE.BufferGeometry, mat: THREE.Material): void => {
-      drumParts.push({ geo, mat });
-    };
-
-    add(cylX(0.15, 0.25, 16), m.drumMat);
-    // Dark steel mounting bands
-    add(xf(cylX(0.1545, 0.022, 16), -0.085, 0, 0), m.darkSteelMat);
-    add(xf(cylX(0.1545, 0.022, 16), 0.085, 0, 0), m.darkSteelMat);
-    // Bolted end caps
-    for (const side of [-1, 1]) {
-      add(xf(cylX(0.132, 0.016, 16), side * 0.13, 0, 0), m.drumMat);
-      add(xf(cylX(0.04, 0.018, 12), side * 0.142, 0, 0), m.darkSteelMat);
-      add(xf(cylX(0.016, 0.01, 8), side * 0.153, 0, 0), m.brassMat);
-      for (let i = 0; i < 8; i++) {
-        const a = (i / 8) * Math.PI * 2;
-        add(xf(cylX(0.0085, 0.012, 6), side * 0.14, Math.cos(a) * 0.108, Math.sin(a) * 0.108), m.brightSteelMat);
-      }
-    }
-
-    _e.set(0, yaw, tilt);
-    _q2.setFromEuler(_e);
-    _p.set(dx, dy, dz);
-    _s.set(1, 1, 1);
-    const drumMatrix = new THREE.Matrix4().compose(_p, _q2, _s);
-    for (const part of drumParts) {
-      part.geo.applyMatrix4(drumMatrix);
-      this.put(b, part.mat, part.geo);
-    }
-
-    // Mounting saddle + straps tying the drum to the receiver
-    this.put(b, m.receiverMat, xf(new THREE.BoxGeometry(0.11, 0.09, 0.15), -0.005, -0.125, -0.07));
-    this.put(b, m.darkSteelMat, xf(new THREE.BoxGeometry(0.13, 0.018, 0.17), -0.005, -0.168, -0.07));
-  }
-
-  private buildBulletBelt(b: Buckets, m: Record<string, THREE.Material>): void {
-    // Curved linked brass belt from the drum's top-left up into the left feed chute
-    const p0 = new THREE.Vector3(-0.1, -0.165, -0.025);
-    const p1 = new THREE.Vector3(-0.235, -0.16, -0.025);
-    const p2 = new THREE.Vector3(-0.17, -0.1, -0.025);
-    const curve = new THREE.QuadraticBezierCurve3(p0, p1, p2);
-    const count = 9;
-    const pt = new THREE.Vector3();
-    const tan = new THREE.Vector3();
-
-    for (let i = 0; i < count; i++) {
-      const t = i / (count - 1);
-      curve.getPointAt(t, pt);
-      curve.getTangentAt(t, tan);
-      // Cartridges lie parallel to the barrels (pointing forward), rolled with the belt
-      const roll = Math.atan2(tan.y, tan.x);
-      this.put(b, m.brassMat, xf(cylZ(0.0105, 0.0112, 0.05, 8), pt.x, pt.y, pt.z, 0, 0, roll));
-      this.put(b, m.brassMat, xf(cylZ(0.0075, 0.0105, 0.01, 8), pt.x, pt.y, pt.z - 0.03, 0, 0, roll));
-      this.put(b, m.copperMat, xf(cylZ(0.0015, 0.0075, 0.022, 8), pt.x, pt.y, pt.z - 0.046, 0, 0, roll));
-      // Steel link clip around each case
-      this.put(b, m.darkSteelMat, xf(cylZ(0.0126, 0.0126, 0.012, 8), pt.x, pt.y, pt.z + 0.008, 0, 0, roll));
-    }
-  }
-
-  private buildCarryHandleAndLeftArm(b: Buckets, m: Record<string, THREE.Material>): void {
-    // Thick bent dark-steel top-left carry bar arching over the receiver
-    const handleCurve = new THREE.CatmullRomCurve3(
-      [
-        new THREE.Vector3(-0.02, 0.135, 0.15),
-        new THREE.Vector3(-0.042, 0.215, 0.11),
-        new THREE.Vector3(-0.062, 0.256, 0.03),
-        new THREE.Vector3(-0.065, 0.26, -0.06),
-        new THREE.Vector3(-0.062, 0.252, -0.15),
-        new THREE.Vector3(-0.042, 0.205, -0.215),
-        new THREE.Vector3(-0.02, 0.135, -0.25),
-      ],
-      false,
-      'centripetal'
-    );
-    this.put(b, m.darkSteelMat, new THREE.TubeGeometry(handleCurve, 40, 0.018, 10, false));
-    // Mount feet
-    this.put(b, m.receiverMat, xf(new THREE.BoxGeometry(0.055, 0.03, 0.055), -0.018, 0.137, 0.15));
-    this.put(b, m.receiverMat, xf(new THREE.BoxGeometry(0.055, 0.03, 0.055), -0.018, 0.137, -0.25));
-    // Rubber grip wrap where Heavy's hand sits
-    this.put(b, m.rubberMat, xf(cylZ(0.0215, 0.0215, 0.15, 12), -0.064, 0.259, -0.06));
-
-    // Heavy's left hand wrapped around the bar (bar axis = local Z)
-    const handOrigin = new THREE.Vector3(-0.064, 0.259, -0.06);
-    _q2.identity();
-    const wrist = new THREE.Vector3(-0.06, -0.004, 0.075).add(handOrigin);
-    this.buildGripHand(b, m, handOrigin, _q2, 1.0);
-
-    // Muscular forearm + RED rolled sleeve reaching in from the lower-left
-    const elbow = new THREE.Vector3(-0.22, -0.14, 0.42);
-    this.buildForearm(b, m, wrist, elbow, 1.0);
-  }
-
-  private buildRearGripAndRightArm(b: Buckets, m: Record<string, THREE.Material>): void {
-    // Rear vertical trigger grip behind the housing
-    const gx = 0.055;
-    const gy = -0.155;
-    const gz = 0.36;
-    this.put(b, m.darkSteelMat, xf(new THREE.BoxGeometry(0.05, 0.06, 0.09), gx, -0.07, gz));
-    this.put(b, m.darkSteelMat, xf(new THREE.BoxGeometry(0.03, 0.03, 0.1), gx * 0.5, -0.06, 0.3));
-    this.put(b, m.rubberMat, xf(new THREE.CylinderGeometry(0.022, 0.024, 0.15, 12), gx, gy, gz, 0.22));
-    this.put(b, m.brassMat, xf(new THREE.BoxGeometry(0.012, 0.03, 0.012), gx, -0.11, gz - 0.035));
-    this.put(b, m.darkSteelMat, xf(new THREE.CylinderGeometry(0.026, 0.026, 0.012, 12), gx, gy - 0.075, gz + 0.017, 0.22));
-
-    // Right hand: bar axis local Z -> pose -Y (tilted), palm facing the rear
-    _e.set(Math.PI / 2 + 0.22, 0, 0);
-    _q2.setFromEuler(_e);
-    _q.setFromAxisAngle(_AXIS_Y, Math.PI / 2);
-    _q2.premultiply(_q);
-    const handOrigin = new THREE.Vector3(gx, gy, gz);
-    const handQuat = _q2.clone();
-    this.buildGripHand(b, m, handOrigin, handQuat, 0.95);
-
-    const wrist = new THREE.Vector3(-0.06, -0.004, 0.075).applyQuaternion(handQuat).add(handOrigin);
-    const elbow = new THREE.Vector3(0.2, -0.45, 0.62);
-    this.buildForearm(b, m, wrist, elbow, 0.95);
-  }
-
-  /**
-   * Heavy's big sculpted hand curled around a bar. Local frame: bar along Z through
-   * the origin, back of the hand on the upper-left (-X/+Y) side.
-   */
-  private buildGripHand(
-    b: Buckets,
-    m: Record<string, THREE.Material>,
-    origin: THREE.Vector3,
-    quat: THREE.Quaternion,
-    scale: number
-  ): void {
-    const parts: THREE.BufferGeometry[] = [];
-    const startA = -1.9;
-    const arc = 4.75;
-    const fingerZ = [-0.047, -0.0155, 0.0155, 0.046];
-    const fingerTube = [0.0168, 0.0172, 0.0166, 0.0148];
-
-    for (let f = 0; f < 4; f++) {
-      const tube = fingerTube[f];
-      const R = 0.0215 + tube;
-      const z = fingerZ[f];
-      parts.push(xf(new THREE.TorusGeometry(R, tube, 6, 12, arc), 0, 0, z, 0, 0, startA));
-      // Fingertip cap
-      parts.push(xf(new THREE.SphereGeometry(tube, 8, 6), Math.cos(startA) * R, Math.sin(startA) * R, z));
-      // Knuckles (MCP + PIP)
-      const kA = 2.7;
-      parts.push(
-        xf(new THREE.SphereGeometry(tube * 1.12, 8, 6), Math.cos(kA) * (R + 0.003), Math.sin(kA) * (R + 0.003), z)
-      );
-      const pA = 0.55;
-      parts.push(
-        xf(new THREE.SphereGeometry(tube * 1.02, 8, 6), Math.cos(pA) * (R + 0.002), Math.sin(pA) * (R + 0.002), z)
-      );
-    }
-
-    // Back of hand / palm (ellipsoid, thin axis radial)
-    const palmA = 3.0;
-    parts.push(
-      xf(new THREE.SphereGeometry(1, 12, 8), Math.cos(palmA) * 0.047, Math.sin(palmA) * 0.047, 0.004, 0, 0, palmA, 0.028, 0.05, 0.072)
-    );
-    // Heel of the palm, under-left
-    parts.push(xf(new THREE.SphereGeometry(1, 10, 6), -0.042, -0.006, 0.03, 0, 0, 3.1, 0.026, 0.04, 0.05));
-    // Thumb wrapping under the bar ahead of the index finger
-    parts.push(xf(new THREE.TorusGeometry(0.039, 0.0175, 6, 8, 1.5), 0, 0, -0.072, 0, 0, 2.75));
-    parts.push(xf(new THREE.SphereGeometry(0.0178, 8, 6), Math.cos(4.25) * 0.039, Math.sin(4.25) * 0.039, -0.072));
-    // Wrist
-    parts.push(xf(new THREE.SphereGeometry(1, 10, 8), -0.056, -0.004, 0.064, 0, 0, 3.0, 0.032, 0.044, 0.05));
-
-    _s.set(scale, scale, scale);
-    const handMatrix = new THREE.Matrix4().compose(origin, quat, _s);
-    for (const g of parts) {
-      g.applyMatrix4(handMatrix);
-      this.put(b, m.skinMat, g);
-    }
-  }
-
-  /** Muscular forearm (lathe) from wrist to elbow with a RED rolled shirt cuff. */
-  private buildForearm(
-    b: Buckets,
-    m: Record<string, THREE.Material>,
-    wrist: THREE.Vector3,
-    elbow: THREE.Vector3,
-    scale: number
-  ): void {
-    _v.copy(elbow).sub(wrist);
-    const len = _v.length();
-    _v.normalize();
-    const q = new THREE.Quaternion().setFromUnitVectors(_AXIS_Y, _v);
-    const s = scale;
-
-    const armProfile = [
-      0.0, -0.01,
-      0.034 * s, 0.0,
-      0.04 * s, 0.03,
-      0.05 * s, 0.11,
-      0.062 * s, 0.24,
-      0.066 * s, 0.32,
-      0.064 * s, 0.38,
-    ];
-    const pts: THREE.Vector2[] = [];
-    for (let i = 0; i < armProfile.length; i += 2) {
-      pts.push(new THREE.Vector2(armProfile[i], (armProfile[i + 1] / 0.4) * len * 0.36));
-    }
-    const arm = new THREE.LatheGeometry(pts, 14);
-    this.put(b, m.skinMat, xfQ(arm, wrist, q));
-
-    // Rolled RED cuff (two thick folds) + sleeve continuing past the elbow
-    const cuffStart = len * 0.28;
-    const sleeve = new THREE.LatheGeometry(
-      [
-        new THREE.Vector2(0.06 * s, cuffStart),
-        new THREE.Vector2(0.076 * s, cuffStart + 0.008),
-        new THREE.Vector2(0.081 * s, cuffStart + 0.03),
-        new THREE.Vector2(0.074 * s, cuffStart + 0.048),
-        new THREE.Vector2(0.079 * s, cuffStart + 0.056),
-        new THREE.Vector2(0.083 * s, cuffStart + 0.08),
-        new THREE.Vector2(0.076 * s, cuffStart + 0.098),
-        new THREE.Vector2(0.074 * s, cuffStart + 0.11),
-        new THREE.Vector2(0.08 * s, len + 0.25),
-        new THREE.Vector2(0.0, len + 0.26),
-      ],
-      14
-    );
-    this.put(b, m.sleeveMat, xfQ(sleeve, wrist, q));
-  }
-
-  /* ======================================================================
-   * Environment (built lazily once — needs the renderer for PMREM)
-   * ==================================================================== */
 
   private buildEnvironment(renderer: THREE.WebGLRenderer): void {
     try {
@@ -1180,14 +765,14 @@ export class MinigunViewmodel {
       const skyGeo = new THREE.SphereGeometry(10, 24, 12);
       const colors = new Float32Array(skyGeo.getAttribute('position').count * 3);
       const pos = skyGeo.getAttribute('position');
-      const top = new THREE.Color(0xe8d6b8);
-      const horizon = new THREE.Color(0x9a8a76);
-      const bottom = new THREE.Color(0x2a221c);
+      const top = new THREE.Color(0xd6cfc2);
+      const horizon = new THREE.Color(0x7c7870);
+      const bottom = new THREE.Color(0x282624);
       const c = new THREE.Color();
       for (let i = 0; i < pos.count; i++) {
         const t = pos.getY(i) / 10;
-        if (t >= 0) c.copy(horizon).lerp(top, Math.pow(t, 0.7));
-        else c.copy(horizon).lerp(bottom, Math.min(1, -t * 1.6));
+        if (t >= 0) c.copy(horizon).lerp(top, Math.pow(t, 0.75));
+        else c.copy(horizon).lerp(bottom, Math.min(1, -t * 1.5));
         colors[i * 3] = c.r;
         colors[i * 3 + 1] = c.g;
         colors[i * 3 + 2] = c.b;
@@ -1196,24 +781,23 @@ export class MinigunViewmodel {
       const skyMat = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide });
       envScene.add(new THREE.Mesh(skyGeo, skyMat));
 
-      // Bright soft-box panels => crisp specular streaks on barrels & collar
-      const panelGeo = new THREE.PlaneGeometry(6, 3);
-      const warmMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 4.2, 3.2), side: THREE.DoubleSide });
-      const coolMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.6, 2.0, 2.8), side: THREE.DoubleSide });
+      const panelGeo = new THREE.PlaneGeometry(5.5, 2.8);
+      const warmMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(4.2, 3.2, 2.3), side: THREE.DoubleSide });
+      const coolMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.2, 1.4, 1.8), side: THREE.DoubleSide });
       const warm = new THREE.Mesh(panelGeo, warmMat);
-      warm.position.set(4, 6, 3);
+      warm.position.set(1.5, 6.2, 2.2);
       warm.lookAt(0, 0, 0);
       envScene.add(warm);
       const cool = new THREE.Mesh(panelGeo, coolMat);
-      cool.position.set(-6, 2, -2);
+      cool.position.set(-5.5, 2.0, -1.5);
       cool.lookAt(0, 0, 0);
       envScene.add(cool);
 
       const pmrem = new THREE.PMREMGenerator(renderer);
-      const rt = pmrem.fromScene(envScene, 0.035);
+      const rt = pmrem.fromScene(envScene, 0.038);
       this.envTexture = rt.texture;
       this.scene.environment = this.envTexture;
-      this.scene.environmentIntensity = 0.55;
+      this.scene.environmentIntensity = 0.65;
       pmrem.dispose();
 
       skyGeo.dispose();
@@ -1225,10 +809,6 @@ export class MinigunViewmodel {
       this.envFailed = true;
     }
   }
-
-  /* ======================================================================
-   * Procedural CanvasTextures (construction only)
-   * ==================================================================== */
 
   private canvasTexture(
     w: number,
@@ -1250,168 +830,85 @@ export class MinigunViewmodel {
     return tex;
   }
 
-  private makeBrushedMetalTexture(): THREE.CanvasTexture {
+  private makePainterlyMetalTexture(): THREE.CanvasTexture {
     return this.canvasTexture(256, 256, (ctx, w, h) => {
-      const rnd = makeRng(1337);
-      ctx.fillStyle = 'rgb(226,228,232)';
+      const rnd = makeRng(2401);
+      ctx.fillStyle = 'rgb(214,216,220)';
       ctx.fillRect(0, 0, w, h);
-      // Brushed streaks run along V (the length of barrels / receiver)
-      for (let i = 0; i < 1400; i++) {
-        const x = rnd() * w;
-        const light = rnd() > 0.5;
-        ctx.fillStyle = light
-          ? `rgba(255,255,255,${0.05 + rnd() * 0.12})`
-          : `rgba(70,74,82,${0.04 + rnd() * 0.1})`;
-        ctx.fillRect(x, rnd() * h, rnd() < 0.3 ? 2 : 1, 30 + rnd() * h);
-      }
-      // A few machining scratches & tooling marks
-      ctx.strokeStyle = 'rgba(255,255,255,0.18)';
-      ctx.lineWidth = 1;
-      for (let i = 0; i < 14; i++) {
-        ctx.beginPath();
+
+      for (let i = 0; i < 85; i++) {
         const x = rnd() * w;
         const y = rnd() * h;
+        const r = 16 + rnd() * 44;
+        const g = ctx.createRadialGradient(x, y, 2, x, y, r);
+        g.addColorStop(0, rnd() > 0.5 ? 'rgba(242,244,248,0.11)' : 'rgba(92,96,108,0.11)');
+        g.addColorStop(1, 'rgba(214,216,220,0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      for (let i = 0; i < 900; i++) {
+        const x = rnd() * w;
+        ctx.fillStyle = rnd() > 0.5 ? 'rgba(255,255,255,0.05)' : 'rgba(60,64,72,0.06)';
+        ctx.fillRect(x, rnd() * h, 1.5, 18 + rnd() * 64);
+      }
+
+      ctx.strokeStyle = 'rgba(240,242,248,0.14)';
+      ctx.lineWidth = 1;
+      for (let i = 0; i < 20; i++) {
+        const x = rnd() * w;
+        const y = rnd() * h;
+        ctx.beginPath();
         ctx.moveTo(x, y);
-        ctx.lineTo(x + (rnd() - 0.5) * 40, y + (rnd() - 0.5) * 12);
+        ctx.lineTo(x + (rnd() - 0.5) * 32, y + (rnd() - 0.5) * 14);
         ctx.stroke();
       }
     });
+  }
+
+  private makeMetalRoughnessTexture(): THREE.CanvasTexture {
+    return this.canvasTexture(
+      256,
+      256,
+      (ctx, w, h) => {
+        const rnd = makeRng(8842);
+        ctx.fillStyle = 'rgb(176,176,176)';
+        ctx.fillRect(0, 0, w, h);
+        for (let i = 0; i < 140; i++) {
+          const x = rnd() * w;
+          const y = rnd() * h;
+          const r = 10 + rnd() * 34;
+          const v = rnd() > 0.5 ? 210 : 138;
+          const g = ctx.createRadialGradient(x, y, 2, x, y, r);
+          g.addColorStop(0, `rgba(${v},${v},${v},0.22)`);
+          g.addColorStop(1, 'rgba(176,176,176,0)');
+          ctx.fillStyle = g;
+          ctx.beginPath();
+          ctx.arc(x, y, r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      },
+      false
+    );
   }
 
   private makeDrumTexture(): THREE.CanvasTexture {
-    return this.canvasTexture(512, 256, (ctx, w, h) => {
+    return this.canvasTexture(256, 128, (ctx, w, h) => {
       const rnd = makeRng(4242);
-      ctx.fillStyle = COL_DRUM;
+      ctx.fillStyle = '#aba496';
       ctx.fillRect(0, 0, w, h);
-
-      // Weathered paint mottling
-      for (let i = 0; i < 500; i++) {
-        const r = 4 + rnd() * 22;
-        ctx.fillStyle = rnd() > 0.5 ? `rgba(255,252,240,${rnd() * 0.06})` : `rgba(90,80,64,${rnd() * 0.06})`;
+      for (let i = 0; i < 220; i++) {
+        const r = 4 + rnd() * 14;
+        ctx.fillStyle = rnd() > 0.5 ? 'rgba(235,230,218,0.06)' : 'rgba(64,58,50,0.08)';
         ctx.beginPath();
         ctx.arc(rnd() * w, rnd() * h, r, 0, Math.PI * 2);
         ctx.fill();
       }
-      // Grime gradient toward both drum ends (canvas top/bottom = drum ends)
-      const g = ctx.createLinearGradient(0, 0, 0, h);
-      g.addColorStop(0, 'rgba(60,52,42,0.32)');
-      g.addColorStop(0.12, 'rgba(60,52,42,0)');
-      g.addColorStop(0.88, 'rgba(60,52,42,0)');
-      g.addColorStop(1, 'rgba(60,52,42,0.32)');
-      ctx.fillStyle = g;
-      ctx.fillRect(0, 0, w, h);
-
-      // Dark stencil stripe band around the circumference
-      ctx.fillStyle = 'rgba(46,42,38,0.9)';
-      ctx.fillRect(0, 168, w, 20);
-      ctx.fillStyle = COL_DRUM;
-      for (let i = 0; i < 40; i++) {
-        ctx.globalAlpha = 0.5 + rnd() * 0.5;
-        ctx.fillRect(rnd() * w, 168 + rnd() * 18, 2 + rnd() * 6, 1 + rnd() * 3);
-      }
-      ctx.globalAlpha = 1;
-
-      // Stenciled lettering (twice around)
-      ctx.fillStyle = 'rgba(42,38,34,0.82)';
-      ctx.font = 'bold 34px Impact, "Arial Black", sans-serif';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('7.62 x 51', 40, 112);
-      ctx.fillText('7.62 x 51', 296, 112);
-      ctx.font = 'bold 18px Impact, "Arial Black", sans-serif';
-      ctx.fillText('LINKED  AMMO', 60, 146);
-      ctx.fillText('LINKED  AMMO', 316, 146);
-      // Stencil bridges
-      ctx.fillStyle = COL_DRUM;
-      for (let x = 46; x < w; x += 23) ctx.fillRect(x, 96, 2, 32);
-
-      // Chipped edge wear (bare dark steel with a bright paint lip)
-      for (let i = 0; i < 50; i++) {
-        const nearTop = rnd() > 0.5;
-        const y = nearTop ? rnd() * 18 : h - rnd() * 18;
-        const x = rnd() * w;
-        const r = 1.5 + rnd() * 4;
-        ctx.fillStyle = 'rgba(240,236,226,0.7)';
-        ctx.beginPath();
-        ctx.ellipse(x, y, r * 1.6 + 1, r + 1, rnd() * Math.PI, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = 'rgba(86,84,80,0.8)';
-        ctx.beginPath();
-        ctx.ellipse(x, y, r * 1.6, r, rnd() * Math.PI, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      // Scattered small chips & scratches
-      for (let i = 0; i < 40; i++) {
-        ctx.fillStyle = 'rgba(80,76,72,0.75)';
-        ctx.fillRect(rnd() * w, rnd() * h, 1 + rnd() * 4, 1 + rnd() * 2);
-      }
+      ctx.fillStyle = 'rgba(42,40,38,0.85)';
+      ctx.fillRect(0, 84, w, 12);
     });
-  }
-
-  private makeSkinTexture(): THREE.CanvasTexture {
-    return this.canvasTexture(128, 128, (ctx, w, h) => {
-      const rnd = makeRng(777);
-      ctx.fillStyle = '#c4876a';
-      ctx.fillRect(0, 0, w, h);
-      for (let i = 0; i < 260; i++) {
-        const r = 2 + rnd() * 9;
-        ctx.fillStyle = rnd() > 0.5 ? `rgba(240,190,160,${rnd() * 0.12})` : `rgba(160,92,70,${rnd() * 0.12})`;
-        ctx.beginPath();
-        ctx.arc(rnd() * w, rnd() * h, r, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      // Faint hair / pores
-      ctx.fillStyle = 'rgba(110,70,54,0.18)';
-      for (let i = 0; i < 160; i++) ctx.fillRect(rnd() * w, rnd() * h, 1, 2 + rnd() * 2);
-    });
-  }
-
-  private makeSleeveTexture(): THREE.CanvasTexture {
-    return this.canvasTexture(128, 128, (ctx, w, h) => {
-      const rnd = makeRng(9001);
-      ctx.fillStyle = COL_SLEEVE;
-      ctx.fillRect(0, 0, w, h);
-      // Woven fabric
-      for (let y = 0; y < h; y += 2) {
-        ctx.fillStyle = y % 4 === 0 ? 'rgba(255,200,180,0.06)' : 'rgba(40,6,4,0.1)';
-        ctx.fillRect(0, y, w, 1);
-      }
-      for (let x = 0; x < w; x += 2) {
-        ctx.fillStyle = x % 4 === 0 ? 'rgba(255,200,180,0.04)' : 'rgba(40,6,4,0.08)';
-        ctx.fillRect(x, 0, 1, h);
-      }
-      // Soft fold shading
-      for (let i = 0; i < 7; i++) {
-        const y = rnd() * h;
-        const gr = ctx.createLinearGradient(0, y - 8, 0, y + 8);
-        gr.addColorStop(0, 'rgba(30,4,2,0)');
-        gr.addColorStop(0.5, 'rgba(30,4,2,0.22)');
-        gr.addColorStop(1, 'rgba(30,4,2,0)');
-        ctx.fillStyle = gr;
-        ctx.fillRect(0, y - 8, w, 16);
-      }
-    });
-  }
-
-  private makeHoseTexture(): THREE.CanvasTexture {
-    const tex = this.canvasTexture(64, 64, (ctx, w, h) => {
-      ctx.fillStyle = '#1b1b1d';
-      ctx.fillRect(0, 0, w, h);
-      ctx.lineWidth = 3;
-      for (let i = -w; i < w * 2; i += 8) {
-        ctx.strokeStyle = 'rgba(120,122,128,0.75)';
-        ctx.beginPath();
-        ctx.moveTo(i, 0);
-        ctx.lineTo(i + h, h);
-        ctx.stroke();
-        ctx.strokeStyle = 'rgba(80,82,88,0.75)';
-        ctx.beginPath();
-        ctx.moveTo(i + h, 0);
-        ctx.lineTo(i, h);
-        ctx.stroke();
-      }
-    });
-    tex.repeat.set(28, 2);
-    return tex;
   }
 
   private makeFlashStarTexture(): THREE.CanvasTexture {
@@ -1419,7 +916,6 @@ export class MinigunViewmodel {
       const cx = w / 2;
       const cy = h / 2;
       ctx.globalCompositeOperation = 'lighter';
-      // Stylized radial star spikes
       const spikes = 8;
       for (let i = 0; i < spikes; i++) {
         const a = (i / spikes) * Math.PI * 2;
@@ -1437,7 +933,6 @@ export class MinigunViewmodel {
         ctx.closePath();
         ctx.fill();
       }
-      // Hot core glow
       const core = ctx.createRadialGradient(cx, cy, 0, cx, cy, w * 0.3);
       core.addColorStop(0, 'rgba(255,255,240,1)');
       core.addColorStop(0.3, 'rgba(255,215,120,0.9)');
@@ -1466,10 +961,6 @@ export class MinigunViewmodel {
     });
   }
 
-  /* ======================================================================
-   * Bookkeeping
-   * ==================================================================== */
-
   private put(b: Buckets, mat: THREE.Material, geo: THREE.BufferGeometry): void {
     let arr = b.get(mat);
     if (!arr) {
@@ -1479,7 +970,6 @@ export class MinigunViewmodel {
     arr.push(geo);
   }
 
-  /** Merge every bucket into one static mesh per material and attach to `parent`. */
   private flush(parent: THREE.Object3D, b: Buckets): void {
     for (const [mat, parts] of b) {
       if (parts.length === 0) continue;

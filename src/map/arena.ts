@@ -12,10 +12,6 @@ import type {
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { createArenaTextures } from './textures';
 
-/**
- * Create a BoxGeometry whose UVs are scaled in world Hammer Units per face,
- * preventing texture stretching on long walls, ramps, and platforms.
- */
 function createWorldMappedBoxGeometry(
   w: number,
   h: number,
@@ -26,14 +22,13 @@ function createWorldMappedBoxGeometry(
   const geo = new THREE.BoxGeometry(w, h, d);
   const uv = geo.attributes.uv as THREE.BufferAttribute;
 
-  // BoxGeometry face order: +X, -X, +Y, -Y, +Z, -Z (4 verts per face)
   const faceScales: Array<[number, number]> = [
-    [d / tileU, h / tileV], // +X
-    [d / tileU, h / tileV], // -X
-    [w / tileU, d / tileV], // +Y
-    [w / tileU, d / tileV], // -Y
-    [w / tileU, h / tileV], // +Z
-    [w / tileU, h / tileV], // -Z
+    [d / tileU, h / tileV],
+    [d / tileU, h / tileV],
+    [w / tileU, d / tileV],
+    [w / tileU, d / tileV],
+    [w / tileU, h / tileV],
+    [w / tileU, h / tileV],
   ];
 
   for (let face = 0; face < 6; face++) {
@@ -48,15 +43,9 @@ function createWorldMappedBoxGeometry(
   return geo;
 }
 
-/**
- * Build an exact wedge/prism BufferGeometry matching a RampCollider.
- * All triangle windings are outward CCW so normals and shadows render cleanly.
- */
 function createRampGeometry(ramp: RampCollider, tileSize = 128): THREE.BufferGeometry {
   const { minX, maxX, minZ, maxZ, baseY, lowY, highY, uphillDir } = ramp;
 
-  // Top corner heights:
-  // A=(minX,minZ), B=(minX,maxZ), C=(maxX,maxZ), D=(maxX,minZ)
   let yA = lowY;
   let yB = lowY;
   let yC = lowY;
@@ -121,17 +110,13 @@ function createRampGeometry(ramp: RampCollider, tileSize = 128): THREE.BufferGeo
   const topU = (uphillDir === '+x' || uphillDir === '-x' ? slopeLenX : w) / tileSize;
   const topV = (uphillDir === '+z' || uphillDir === '-z' ? slopeLenZ : d) / tileSize;
 
-  // Group 0: Top sloped surface (2 triangles = 6 vertices)
   pushTri(A, B, C, [0, 0], [0, topV], [topU, topV]);
   pushTri(A, C, D, [0, 0], [topU, topV], [topU, 0]);
   const topVertexCount = positions.length / 3;
 
-  // Group 1: Bottom & side faces
-  // Bottom (-Y)
   pushTri(A0, D0, C0, [0, 0], [w / tileSize, 0], [w / tileSize, d / tileSize]);
   pushTri(A0, C0, B0, [0, 0], [w / tileSize, d / tileSize], [0, d / tileSize]);
 
-  // Side -X (x = minX)
   if (yA > baseY || yB > baseY) {
     pushTri(
       A0,
@@ -151,7 +136,6 @@ function createRampGeometry(ramp: RampCollider, tileSize = 128): THREE.BufferGeo
     );
   }
 
-  // Side +X (x = maxX)
   if (yC > baseY || yD > baseY) {
     pushTri(
       D0,
@@ -171,7 +155,6 @@ function createRampGeometry(ramp: RampCollider, tileSize = 128): THREE.BufferGeo
     );
   }
 
-  // Side -Z (z = minZ)
   if (yA > baseY || yD > baseY) {
     pushTri(
       A0,
@@ -191,7 +174,6 @@ function createRampGeometry(ramp: RampCollider, tileSize = 128): THREE.BufferGeo
     );
   }
 
-  // Side +Z (z = maxZ)
   if (yB > baseY || yC > baseY) {
     pushTri(
       B0,
@@ -221,10 +203,6 @@ function createRampGeometry(ramp: RampCollider, tileSize = 128): THREE.BufferGeo
   return geo;
 }
 
-/**
- * Extracts a draw-group [start, start+count) of a geometry into its own standalone geometry
- * (shares nothing with the source, safe to transform).
- */
 function extractGeometryGroup(
   geo: THREE.BufferGeometry,
   start: number,
@@ -258,11 +236,6 @@ interface BatchBucket {
   raycast: boolean;
 }
 
-/**
- * STATIC BATCHING: merges every static opaque mesh under `container` into one mesh per
- * (material, castShadow, receiveShadow). Collapses ~200 arena draw calls into a handful.
- * Subtrees flagged `userData.dynamic` are skipped. Returns the newly created merged meshes.
- */
 function batchStaticMeshes(
   container: THREE.Object3D,
   raycastSet: Set<THREE.Object3D>
@@ -312,7 +285,6 @@ function batchStaticMeshes(
 
     for (const piece of pieces) {
       piece.g.applyMatrix4(rel);
-      // Uniform attribute layout so mergeGeometries never fails
       for (const name of Object.keys(piece.g.attributes)) {
         if (name !== 'position' && name !== 'normal' && name !== 'uv') piece.g.deleteAttribute(name);
       }
@@ -356,7 +328,6 @@ function batchStaticMeshes(
     if (bucket.raycast) raycastSet.add(mesh);
   }
 
-  // Remove originals only if their replacements were created
   for (const mesh of consumed) {
     mesh.parent?.remove(mesh);
     mesh.geometry.dispose();
@@ -365,10 +336,8 @@ function batchStaticMeshes(
   return merged;
 }
 
-/** Freeze world transforms of static objects (skips `userData.dynamic` subtrees' roots). */
 function freezeStaticTransforms(obj: THREE.Object3D): void {
   if (obj.userData.dynamic) {
-    // Keep the animated root itself dynamic; its static children can still be frozen.
     for (const child of obj.children) freezeStaticTransforms(child);
     return;
   }
@@ -377,9 +346,7 @@ function freezeStaticTransforms(obj: THREE.Object3D): void {
   for (const child of obj.children) freezeStaticTransforms(child);
 }
 
-/**
- * Create a warm TF2 Badlands/Dustbowl gradient sky dome with soft golden sun glow.
- */function createSkyDome(sunDir: THREE.Vector3): THREE.Mesh {
+function createSkyDome(sunDir: THREE.Vector3): THREE.Mesh {
   const skyGeo = new THREE.SphereGeometry(3600, 32, 20);
   const skyMat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
@@ -387,11 +354,11 @@ function freezeStaticTransforms(obj: THREE.Object3D): void {
     fog: false,
     uniforms: {
       uSunDir: { value: sunDir.clone().normalize() },
-      uZenithColor: { value: new THREE.Color('#6b95b8') },
-      uMidSkyColor: { value: new THREE.Color('#b6cad4') },
-      uHorizonColor: { value: new THREE.Color('#ebd0aa') },
-      uGroundColor: { value: new THREE.Color('#bd9066') },
-      uSunColor: { value: new THREE.Color('#fff2cc') },
+      uZenithColor: { value: new THREE.Color('#6f8596') },
+      uMidSkyColor: { value: new THREE.Color('#a8b1b3') },
+      uHorizonColor: { value: new THREE.Color('#cfc3b2') },
+      uGroundColor: { value: new THREE.Color('#8e7f6f') },
+      uSunColor: { value: new THREE.Color('#f7e8cc') },
     },
     vertexShader: `
       varying vec3 vWorldDir;
@@ -424,8 +391,8 @@ function freezeStaticTransforms(obj: THREE.Object3D): void {
         }
 
         float sunAmt = max(dot(dir, uSunDir), 0.0);
-        col += uSunColor * pow(sunAmt, 24.0) * 0.32;
-        col += uSunColor * smoothstep(0.9965, 0.9992, sunAmt) * 0.85;
+        col += uSunColor * pow(sunAmt, 20.0) * 0.24;
+        col += uSunColor * smoothstep(0.9965, 0.9992, sunAmt) * 0.55;
 
         gl_FragColor = vec4(col, 1.0);
       }
@@ -441,40 +408,34 @@ function freezeStaticTransforms(obj: THREE.Object3D): void {
   return dome;
 }
 
-/**
- * Create an animated TF2 medium medkit visual (white box + red cross on all faces).
- */
 function createMedkitVisual(): THREE.Group {
   const group = new THREE.Group();
 
   const whiteMat = new THREE.MeshStandardMaterial({
-    color: 0xf4f1ea,
-    roughness: 0.35,
+    color: 0xe6e1d7,
+    roughness: 0.48,
     metalness: 0.08,
   });
   const trimMat = new THREE.MeshStandardMaterial({
     color: 0x3b3835,
-    roughness: 0.55,
+    roughness: 0.58,
     metalness: 0.35,
   });
-  const redCrossMat = new THREE.MeshStandardMaterial({
-    color: 0xd92626,
-    emissive: 0x450909,
-    emissiveIntensity: 0.35,
-    roughness: 0.32,
+  const crossMat = new THREE.MeshStandardMaterial({
+    color: 0xb62a24,
+    emissive: 0x350808,
+    emissiveIntensity: 0.25,
+    roughness: 0.42,
     metalness: 0.05,
   });
 
-  // Main white box (30 x 20 x 20 HU)
   const body = new THREE.Mesh(new THREE.BoxGeometry(30, 20, 20), whiteMat);
   body.castShadow = true;
   group.add(body);
 
-  // Mid metal seam band
   const seam = new THREE.Mesh(new THREE.BoxGeometry(30.6, 2.2, 20.6), trimMat);
   group.add(seam);
 
-  // Top carry handle
   const handleBar = new THREE.Mesh(new THREE.BoxGeometry(12, 2.4, 3), trimMat);
   handleBar.position.set(0, 12.6, 0);
   group.add(handleBar);
@@ -485,20 +446,18 @@ function createMedkitVisual(): THREE.Group {
     group.add(post);
   }
 
-  // Front & back (+Z, -Z) red crosses
   for (const sz of [10.3, -10.3]) {
-    const vBar = new THREE.Mesh(new THREE.BoxGeometry(4.2, 12.6, 0.8), redCrossMat);
+    const vBar = new THREE.Mesh(new THREE.BoxGeometry(4.2, 12.6, 0.8), crossMat);
     vBar.position.set(0, 0, sz);
-    const hBar = new THREE.Mesh(new THREE.BoxGeometry(12.6, 4.2, 0.8), redCrossMat);
+    const hBar = new THREE.Mesh(new THREE.BoxGeometry(12.6, 4.2, 0.8), crossMat);
     hBar.position.set(0, 0, sz);
     group.add(vBar, hBar);
   }
 
-  // Side (+X, -X) red crosses
   for (const sx of [15.3, -15.3]) {
-    const vBar = new THREE.Mesh(new THREE.BoxGeometry(0.8, 11.4, 3.8), redCrossMat);
+    const vBar = new THREE.Mesh(new THREE.BoxGeometry(0.8, 11.4, 3.8), crossMat);
     vBar.position.set(sx, 0, 0);
-    const hBar = new THREE.Mesh(new THREE.BoxGeometry(0.8, 3.8, 11.4), redCrossMat);
+    const hBar = new THREE.Mesh(new THREE.BoxGeometry(0.8, 3.8, 11.4), crossMat);
     hBar.position.set(sx, 0, 0);
     group.add(vBar, hBar);
   }
@@ -506,10 +465,6 @@ function createMedkitVisual(): THREE.Group {
   return group;
 }
 
-/**
- * Build the complete playable TF2-inspired 1680 x 1680 HU arena map with exact
- * AABB & Ramp colliders, procedural TF2 textures, warm sunlight, and animated medkits.
- */
 export function buildArenaMap(): ArenaMap {
   const root = new THREE.Group();
   root.name = 'tf2-arena-root';
@@ -519,76 +474,120 @@ export function buildArenaMap(): ArenaMap {
 
   const textures = createArenaTextures();
 
-  // === Shared Materials ===
   const desertMat = new THREE.MeshStandardMaterial({
     map: textures.desertGround,
-    roughness: 0.93,
+    roughness: 0.94,
     metalness: 0.02,
   });
 
   const concreteMat = new THREE.MeshStandardMaterial({
     map: textures.concrete,
-    roughness: 0.85,
+    roughness: 0.88,
+    metalness: 0.04,
+  });
+
+  const concreteWallMat = new THREE.MeshStandardMaterial({
+    map: textures.concreteWall,
+    roughness: 0.86,
     metalness: 0.04,
   });
 
   const concreteRampTopMat = new THREE.MeshStandardMaterial({
     map: textures.concrete,
-    color: 0xeae5dc,
-    roughness: 0.8,
+    color: 0xdcd6cb,
+    roughness: 0.84,
     metalness: 0.05,
   });
 
   const redBarnMat = new THREE.MeshStandardMaterial({
     map: textures.redBarnMetal,
-    roughness: 0.68,
+    roughness: 0.74,
     metalness: 0.16,
   });
 
   const woodMat = new THREE.MeshStandardMaterial({
     map: textures.woodPlanks,
-    roughness: 0.86,
+    roughness: 0.88,
     metalness: 0.03,
   });
 
   const hazardMat = new THREE.MeshStandardMaterial({
     map: textures.hazardStripes,
-    roughness: 0.72,
+    roughness: 0.76,
     metalness: 0.08,
   });
 
   const containerMustardMat = new THREE.MeshStandardMaterial({
     map: textures.containerMustard,
-    roughness: 0.62,
+    roughness: 0.68,
     metalness: 0.22,
   });
 
   const containerSlateMat = new THREE.MeshStandardMaterial({
     map: textures.containerSlate,
-    roughness: 0.64,
+    roughness: 0.68,
     metalness: 0.22,
   });
 
   const darkSteelMat = new THREE.MeshStandardMaterial({
     map: textures.darkSteel,
-    roughness: 0.56,
-    metalness: 0.38,
+    roughness: 0.58,
+    metalness: 0.36,
+  });
+
+  const hvacMat = new THREE.MeshStandardMaterial({
+    map: textures.hvacMetal,
+    roughness: 0.64,
+    metalness: 0.28,
+  });
+
+  const exitSignMat = new THREE.MeshStandardMaterial({
+    map: textures.exitSign,
+    emissive: new THREE.Color('#84e8d2'),
+    emissiveMap: textures.exitSign,
+    emissiveIntensity: 0.75,
+    roughness: 0.35,
+  });
+
+  const lockerFrontMat = new THREE.MeshStandardMaterial({
+    map: textures.resupplyLocker,
+    roughness: 0.62,
+    metalness: 0.22,
+  });
+
+  const lockerBodyMat = new THREE.MeshStandardMaterial({
+    color: 0x7a7770,
+    roughness: 0.68,
+    metalness: 0.2,
+  });
+
+  const coneOrangeMat = new THREE.MeshStandardMaterial({
+    color: 0xc24922,
+    roughness: 0.62,
+    metalness: 0.04,
   });
 
   const spawnInteriorMat = new THREE.MeshStandardMaterial({
-    color: 0x3b3530,
-    roughness: 0.88,
-    metalness: 0.08,
+    map: textures.concreteWall,
+    color: 0x6f6a63,
+    roughness: 0.9,
+    metalness: 0.06,
   });
 
   const warmEmissiveMat = new THREE.MeshStandardMaterial({
-    color: 0xffe2a8,
-    emissive: 0xffb347,
-    emissiveIntensity: 1.35,
-    roughness: 0.3,
+    color: 0xfff0d4,
+    emissive: 0xffd296,
+    emissiveIntensity: 1.5,
+    roughness: 0.25,
   });
 
-  // === Helper: Solid Colliding Box ===
+  const contactAoMat = new THREE.MeshBasicMaterial({
+    map: textures.contactAo,
+    transparent: true,
+    depthWrite: false,
+    opacity: 0.85,
+  });
+
   const addSolidBox = (
     minX: number,
     maxX: number,
@@ -638,7 +637,6 @@ export function buildArenaMap(): ArenaMap {
     return mesh;
   };
 
-  // === Helper: Solid Colliding Ramp ===
   const addSolidRamp = (
     minX: number,
     maxX: number,
@@ -663,8 +661,8 @@ export function buildArenaMap(): ArenaMap {
       tag,
     };
     const geo = createRampGeometry(ramp, 128);
-    const mesh = new THREE.Mesh(geo, [concreteRampTopMat, darkSteelMat]);
-    mesh.castShadow = false; // low ramps: shadow cost >> visual gain
+    const mesh = new THREE.Mesh(geo, [concreteRampTopMat, concreteWallMat]);
+    mesh.castShadow = false;
     mesh.receiveShadow = true;
     if (tag) mesh.name = tag;
 
@@ -674,7 +672,6 @@ export function buildArenaMap(): ArenaMap {
     return mesh;
   };
 
-  // === Helper: Purely Visual Decorative Box (non-colliding, high or flush trim) ===
   const addDecorBox = (
     x: number,
     y: number,
@@ -711,14 +708,88 @@ export function buildArenaMap(): ArenaMap {
     return mesh;
   };
 
-  // =========================================================================
-  // 1. LIGHTING & SKY DOME (Warm Golden-Hour Key + Cool Sky Fill)
-  // =========================================================================
-  const sunPos = new THREE.Vector3(560, 820, 390);
-  const sunLight = new THREE.DirectionalLight(0xfff1d4, 2.25);
+  const aoGeos: THREE.BufferGeometry[] = [];
+  const addFloorAoStrip = (
+    cx: number,
+    y: number,
+    cz: number,
+    length: number,
+    depth: number,
+    rotY: number
+  ): void => {
+    const g = new THREE.PlaneGeometry(length, depth);
+    g.rotateX(-Math.PI / 2);
+    if (rotY !== 0) g.rotateY(rotY);
+    g.translate(cx, y, cz);
+    aoGeos.push(g);
+  };
+
+  const addConduitPair = (x: number, z: number, h: number, facingAxis: 'x' | 'z'): void => {
+    const pipeGeo = new THREE.CylinderGeometry(3.2, 3.2, h, 8);
+    for (const off of [-8, 8]) {
+      const m = new THREE.Mesh(pipeGeo, darkSteelMat);
+      m.position.set(
+        facingAxis === 'z' ? x + off : x,
+        h * 0.5,
+        facingAxis === 'x' ? z + off : z
+      );
+      m.castShadow = false;
+      m.receiveShadow = true;
+      root.add(m);
+    }
+  };
+
+  const addIndustrialLamp = (x: number, y: number, z: number): void => {
+    const stem = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 2.4, 28, 8), darkSteelMat);
+    stem.position.set(x, y + 14, z);
+    root.add(stem);
+
+    const shade = new THREE.Mesh(new THREE.ConeGeometry(22, 14, 12), darkSteelMat);
+    shade.position.set(x, y, z);
+    root.add(shade);
+
+    const bulb = new THREE.Mesh(new THREE.CylinderGeometry(14, 16, 4, 12), warmEmissiveMat);
+    bulb.position.set(x, y - 6, z);
+    root.add(bulb);
+  };
+
+  const addSafetyCone = (x: number, z: number): void => {
+    const base = new THREE.Mesh(new THREE.BoxGeometry(16, 2.5, 16), coneOrangeMat);
+    base.position.set(x, 1.25, z);
+    base.castShadow = true;
+    base.receiveShadow = true;
+    root.add(base);
+
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(6.5, 22, 10), coneOrangeMat);
+    cone.position.set(x, 12.5, z);
+    cone.castShadow = true;
+    cone.receiveShadow = true;
+    root.add(cone);
+  };
+
+  const addResupplyLocker = (x: number, z: number, rotY: number): void => {
+    const lockerMats = [
+      lockerBodyMat,
+      lockerBodyMat,
+      lockerBodyMat,
+      lockerBodyMat,
+      lockerFrontMat,
+      lockerBodyMat,
+    ];
+    const geo = new THREE.BoxGeometry(58, 92, 20);
+    const mesh = new THREE.Mesh(geo, lockerMats);
+    mesh.position.set(x, 46, z);
+    mesh.rotation.y = rotY;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    root.add(mesh);
+  };
+
+  const sunPos = new THREE.Vector3(520, 860, 360);
+  const sunLight = new THREE.DirectionalLight(0xfff0d8, 1.85);
   sunLight.position.copy(sunPos);
   sunLight.castShadow = true;
-  sunLight.shadow.mapSize.set(1024, 1024); // 'balanced' default; setShadowQuality() adjusts live
+  sunLight.shadow.mapSize.set(1024, 1024);
   sunLight.shadow.camera.near = 100;
   sunLight.shadow.camera.far = 2600;
   const shadowExtent = 1060;
@@ -730,52 +801,31 @@ export function buildArenaMap(): ArenaMap {
   sunLight.shadow.normalBias = 2.0;
   root.add(sunLight);
 
-  // Cool sky top fill / warm ochre ground bounce — iconic TF2 lighting separation
-  const hemiLight = new THREE.HemisphereLight(0xb8d7f5, 0xa8764c, 0.95);
+  const hemiLight = new THREE.HemisphereLight(0xc2ccd6, 0x706356, 0.92);
   root.add(hemiLight);
 
-  // Soft opposite rim fill so shaded faces never go pitch black
-  const fillLight = new THREE.DirectionalLight(0xffdfb8, 0.35);
-  fillLight.position.set(-520, 420, -480);
+  const fillLight = new THREE.DirectionalLight(0xd9cdb8, 0.42);
+  fillLight.position.set(-540, 440, -480);
   root.add(fillLight);
 
   root.add(createSkyDome(sunPos));
 
-  // =========================================================================
-  // 2. SOLID GROUND FLOOR & EXTERIOR DESERT APRON
-  // =========================================================================
-  // Exact floor collider covering arena + all 4 recessed spawn bays
   addSolidBox(-984, 984, -64, 0, -984, 984, desertMat, {
     tag: 'arena-ground',
-    tileU: 240,
-    tileV: 240,
+    tileU: 256,
+    tileV: 256,
     castShadow: false,
     receiveShadow: true,
   });
 
-  // Subtle decorative concrete mid courtyard pad flush on ground (visual contrast)
   const midCourtyard = new THREE.Mesh(
-    createWorldMappedBoxGeometry(740, 0.6, 740, 148, 148),
+    createWorldMappedBoxGeometry(1680, 0.6, 1680, 192, 192),
     concreteMat
   );
-  midCourtyard.position.set(0, 0.15, 0);
+  midCourtyard.position.set(0, 0.12, 0);
   midCourtyard.receiveShadow = true;
   root.add(midCourtyard);
 
-  // Subtle concrete lane runners leading East/West to Medkits & North/South to Battlements
-  for (const [x, z, w, d] of [
-    [0, -400, 160, 220],
-    [0, 400, 160, 220],
-    [-490, 0, 280, 140],
-    [490, 0, 280, 140],
-  ] as Array<[number, number, number, number]>) {
-    const runner = new THREE.Mesh(createWorldMappedBoxGeometry(w, 0.6, d, 128, 128), concreteMat);
-    runner.position.set(x, 0.12, z);
-    runner.receiveShadow = true;
-    root.add(runner);
-  }
-
-  // Outer desert skirt extending toward horizon silhouettes
   const outerDesert = new THREE.Mesh(
     createWorldMappedBoxGeometry(5200, 8, 5200, 320, 320),
     desertMat
@@ -785,9 +835,6 @@ export function buildArenaMap(): ArenaMap {
   outerDesert.castShadow = false;
   root.add(outerDesert);
 
-  // =========================================================================
-  // 3. CENTRAL CAPTURE POINT PLATFORM (360 x 360 HU, y = 32 HU) + 4 RAMPS
-  // =========================================================================
   addSolidBox(-180, 180, 0, 32, -180, 180, [
     darkSteelMat,
     darkSteelMat,
@@ -797,11 +844,10 @@ export function buildArenaMap(): ArenaMap {
     darkSteelMat,
   ], {
     tag: 'cp-platform',
-    tileU: 120,
-    tileV: 120,
+    tileU: 140,
+    tileV: 140,
   });
 
-  // Thin hazard corner trim strips flush along the top outer edges of the platform
   for (const sx of [-1, 1]) {
     for (const sz of [-1, 1]) {
       addDecorBox(sx * 130, 32.15, sz * 174, 96, 0.4, 12, hazardMat, {
@@ -815,15 +861,19 @@ export function buildArenaMap(): ArenaMap {
     }
   }
 
-  // Glowing Capture Point Emblem Disc resting cleanly on top of central platform
+  addFloorAoStrip(0, 0.45, -192, 364, 24, Math.PI);
+  addFloorAoStrip(0, 0.45, 192, 364, 24, 0);
+  addFloorAoStrip(-192, 0.45, 0, 364, 24, -Math.PI / 2);
+  addFloorAoStrip(192, 0.45, 0, 364, 24, Math.PI / 2);
+
   const cpEmblemMat = new THREE.MeshStandardMaterial({
     map: textures.capturePointEmblem,
-    emissive: new THREE.Color('#ff8c38'),
+    emissive: new THREE.Color('#c8763e'),
     emissiveMap: textures.capturePointEmblem,
-    emissiveIntensity: 0.45,
+    emissiveIntensity: 0.16,
     transparent: true,
-    roughness: 0.42,
-    metalness: 0.25,
+    roughness: 0.62,
+    metalness: 0.32,
     depthWrite: false,
   });
   const cpDisc = new THREE.Mesh(new THREE.CircleGeometry(108, 48), cpEmblemMat);
@@ -833,48 +883,53 @@ export function buildArenaMap(): ArenaMap {
   cpDisc.receiveShadow = true;
   root.add(cpDisc);
 
-  // 4 Smooth Wide Walkable Ramps (120 HU wide x 128 HU long, lowY=0 -> highY=32)
   addSolidRamp(-60, 60, -308, -180, 0, 0, 32, '+z', 'cp-ramp-north');
   addSolidRamp(-60, 60, 180, 308, 0, 0, 32, '-z', 'cp-ramp-south');
   addSolidRamp(180, 308, -60, 60, 0, 0, 32, '-x', 'cp-ramp-east');
   addSolidRamp(-308, -180, -60, 60, 0, 0, 32, '+x', 'cp-ramp-west');
 
-  // =========================================================================
-  // 4. TWO ELEVATED FLANK BATTLEMENTS (North z=-580 & South z=+580, y=112 HU)
-  // =========================================================================
   const buildBattlement = (side: 'north' | 'south') => {
     const sign = side === 'north' ? -1 : 1;
     const minZ = side === 'north' ? -660 : 500;
     const maxZ = side === 'north' ? -500 : 660;
     const frontFaceZ = side === 'north' ? -500 : 500;
 
-    // Solid elevated concrete & RED-panel bunker deck (420 x 160 HU, y = 0..112)
     addSolidBox(-210, 210, 0, 112, minZ, maxZ, [
-      redBarnMat,
-      redBarnMat,
+      concreteWallMat,
+      concreteWallMat,
       concreteMat,
       concreteMat,
-      redBarnMat,
-      redBarnMat,
+      concreteWallMat,
+      concreteWallMat,
     ], {
       tag: `battlement-${side}`,
-      tileU: 128,
+      tileU: 160,
       tileV: 112,
     });
 
-    // Subtle steel deck fascia lip flush along top edge (visual polish)
-    addDecorBox(0, 108, frontFaceZ + (side === 'north' ? 0.6 : -0.6), 420, 8, 1.5, darkSteelMat, {
+    addDecorBox(0, 108, frontFaceZ + (side === 'north' ? 0.6 : -0.6), 420, 8, 2, darkSteelMat, {
+      tileU: 128,
+      tileV: 32,
+    });
+    addDecorBox(0, 6, frontFaceZ + (side === 'north' ? 0.8 : -0.8), 420, 12, 2, darkSteelMat, {
       tileU: 128,
       tileV: 32,
     });
 
-    // Two wide smooth walkable ramps (120 HU wide x 240 HU long, lowY=0 -> highY=112)
+    addFloorAoStrip(
+      0,
+      0.45,
+      frontFaceZ + (side === 'north' ? 14 : -14),
+      424,
+      28,
+      side === 'north' ? 0 : Math.PI
+    );
+
     const rampMinZ = side === 'north' ? -640 : 520;
     const rampMaxZ = side === 'north' ? -520 : 640;
     addSolidRamp(-450, -210, rampMinZ, rampMaxZ, 0, 0, 112, '+x', `battlement-${side}-ramp-west`);
     addSolidRamp(210, 450, rampMinZ, rampMaxZ, 0, 0, 112, '-x', `battlement-${side}-ramp-east`);
 
-    // Waist-high partial parapet cover (42 HU tall, y = 112..154) with 140 HU open mid sightline
     const parapetMinZ = side === 'north' ? -516 : 500;
     const parapetMaxZ = side === 'north' ? -500 : 516;
     addSolidBox(-210, -70, 112, 154, parapetMinZ, parapetMaxZ, [
@@ -882,8 +937,8 @@ export function buildArenaMap(): ArenaMap {
       darkSteelMat,
       concreteMat,
       concreteMat,
-      concreteMat,
-      concreteMat,
+      concreteWallMat,
+      concreteWallMat,
     ], {
       tag: `battlement-${side}-parapet-west`,
       tileU: 96,
@@ -894,15 +949,14 @@ export function buildArenaMap(): ArenaMap {
       darkSteelMat,
       concreteMat,
       concreteMat,
-      concreteMat,
-      concreteMat,
+      concreteWallMat,
+      concreteWallMat,
     ], {
       tag: `battlement-${side}-parapet-east`,
       tileU: 96,
       tileV: 96,
     });
 
-    // Subtle hazard strip along the top edge of the open central firing embrasure
     addDecorBox(0, 112.15, frontFaceZ - sign * 8, 136, 0.35, 12, hazardMat, {
       tileU: 48,
       tileV: 48,
@@ -912,10 +966,6 @@ export function buildArenaMap(): ArenaMap {
   buildBattlement('north');
   buildBattlement('south');
 
-  // =========================================================================
-  // 5. FOUR MID-RING TACTICAL COVER PROPS (±370, ±250 HU)
-  //    Mustard & Warm Slate Shipping Containers + Weathered Wooden Crates
-  // =========================================================================
   const coverConfigs: Array<{
     id: string;
     sx: -1 | 1;
@@ -929,7 +979,6 @@ export function buildArenaMap(): ArenaMap {
   ];
 
   for (const cfg of coverConfigs) {
-    // Shipping container (150 x 104 x 88 HU) centered at (sx*370, 52, sz*250)
     const cMinX = cfg.sx < 0 ? -445 : 295;
     const cMaxX = cfg.sx < 0 ? -295 : 445;
     const cMinZ = cfg.sz < 0 ? -294 : 206;
@@ -941,7 +990,13 @@ export function buildArenaMap(): ArenaMap {
       tileV: 104,
     });
 
-    // Companion weathered wood crate tucked on outer flank (56 x 56 x 56 HU)
+    const cx = (cMinX + cMaxX) * 0.5;
+    const cz = (cMinZ + cMaxZ) * 0.5;
+    addFloorAoStrip(cx, 0.45, cMinZ - 10, 154, 20, Math.PI);
+    addFloorAoStrip(cx, 0.45, cMaxZ + 10, 154, 20, 0);
+    addFloorAoStrip(cMinX - 10, 0.45, cz, 92, 20, -Math.PI / 2);
+    addFloorAoStrip(cMaxX + 10, 0.45, cz, 92, 20, Math.PI / 2);
+
     const kMinX = cfg.sx < 0 ? -501 : 445;
     const kMaxX = cfg.sx < 0 ? -445 : 501;
     const kMinZ = cfg.sz < 0 ? -290 : 234;
@@ -954,21 +1009,16 @@ export function buildArenaMap(): ArenaMap {
     });
   }
 
-  // =========================================================================
-  // 6. PERIMETER WALLS (height = 360 HU at ±840 HU) & 4 RECESSED SPAWN BAYS
-  // =========================================================================
-  const H = TF2.ARENA_HALF_SIZE; // 840
+  const H = TF2.ARENA_HALF_SIZE;
   const WALL_H = 360;
   const WALL_T = 32;
-  const PLINTH_H = 88;
-  const BAY_HALF_W = 100; // 200 HU wide open doorway
+  const CONCRETE_BAND_H = 224;
+  const BAY_HALF_W = 100;
   const BAY_CENTERS_X = [-560, 560];
   const BAY_H = 192;
-  const BAY_DEPTH = 120; // Recessed from ±840 to ±960
+  const BAY_DEPTH = 120;
 
-  // Helper to build a two-tone TF2 barn wall segment (concrete plinth + RED corrugated steel)
-  // while emitting ONE clean unified AABBCollider for rock-solid collision!
-  const addBarnWallSegment = (
+  const addIndustrialWallSegment = (
     minX: number,
     maxX: number,
     minY: number,
@@ -977,7 +1027,6 @@ export function buildArenaMap(): ArenaMap {
     maxZ: number,
     tag: string
   ) => {
-    // Emit single exact collider for the full segment
     colliders.push({
       kind: 'box',
       minX,
@@ -994,12 +1043,11 @@ export function buildArenaMap(): ArenaMap {
     const cx = (minX + maxX) * 0.5;
     const cz = (minZ + maxZ) * 0.5;
 
-    if (minY < PLINTH_H && maxY > PLINTH_H) {
-      // Lower concrete plinth
-      const lowerH = PLINTH_H - minY;
+    if (minY < CONCRETE_BAND_H && maxY > CONCRETE_BAND_H) {
+      const lowerH = CONCRETE_BAND_H - minY;
       const lowerMesh = new THREE.Mesh(
-        createWorldMappedBoxGeometry(w, lowerH, d, 160, 128),
-        concreteMat
+        createWorldMappedBoxGeometry(w, lowerH, d, 224, 224),
+        concreteWallMat
       );
       lowerMesh.position.set(cx, minY + lowerH * 0.5, cz);
       lowerMesh.castShadow = true;
@@ -1007,13 +1055,12 @@ export function buildArenaMap(): ArenaMap {
       root.add(lowerMesh);
       raycastMeshes.push(lowerMesh);
 
-      // Upper RED corrugated barn steel
-      const upperH = maxY - PLINTH_H;
+      const upperH = maxY - CONCRETE_BAND_H;
       const upperMesh = new THREE.Mesh(
-        createWorldMappedBoxGeometry(w, upperH, d, 160, 160),
+        createWorldMappedBoxGeometry(w, upperH, d, 180, 140),
         redBarnMat
       );
-      upperMesh.position.set(cx, PLINTH_H + upperH * 0.5, cz);
+      upperMesh.position.set(cx, CONCRETE_BAND_H + upperH * 0.5, cz);
       upperMesh.castShadow = true;
       upperMesh.receiveShadow = true;
       root.add(upperMesh);
@@ -1021,8 +1068,8 @@ export function buildArenaMap(): ArenaMap {
     } else {
       const h = maxY - minY;
       const mesh = new THREE.Mesh(
-        createWorldMappedBoxGeometry(w, h, d, 160, 160),
-        minY >= PLINTH_H ? redBarnMat : concreteMat
+        createWorldMappedBoxGeometry(w, h, d, 224, 224),
+        minY >= CONCRETE_BAND_H ? redBarnMat : concreteWallMat
       );
       mesh.position.set(cx, minY + h * 0.5, cz);
       mesh.castShadow = true;
@@ -1032,7 +1079,6 @@ export function buildArenaMap(): ArenaMap {
     }
   };
 
-  // Build North (-Z) and South (+Z) walls with 2 recessed open-front Spawn Bays each
   for (const side of ['north', 'south'] as const) {
     const isNorth = side === 'north';
     const wMinZ = isNorth ? -H - WALL_T : H;
@@ -1040,26 +1086,30 @@ export function buildArenaMap(): ArenaMap {
     const innerFaceZ = isNorth ? -H : H;
     const inwardSign = isNorth ? 1 : -1;
 
-    // 3 full-height wall sections around the two 200-HU bay openings at x = -560 & +560
-    addBarnWallSegment(-H - WALL_T, -660, 0, WALL_H, wMinZ, wMaxZ, `wall-${side}-west`);
-    addBarnWallSegment(-460, 460, 0, WALL_H, wMinZ, wMaxZ, `wall-${side}-mid`);
-    addBarnWallSegment(660, H + WALL_T, 0, WALL_H, wMinZ, wMaxZ, `wall-${side}-east`);
+    addIndustrialWallSegment(-H - WALL_T, -660, 0, WALL_H, wMinZ, wMaxZ, `wall-${side}-west`);
+    addIndustrialWallSegment(-460, 460, 0, WALL_H, wMinZ, wMaxZ, `wall-${side}-mid`);
+    addIndustrialWallSegment(660, H + WALL_T, 0, WALL_H, wMinZ, wMaxZ, `wall-${side}-east`);
 
-    // Headers above the 2 bay openings + airtight recessed bay enclosures
+    addFloorAoStrip(-750, 0.45, innerFaceZ + inwardSign * 18, 180, 36, isNorth ? 0 : Math.PI);
+    addFloorAoStrip(0, 0.45, innerFaceZ + inwardSign * 18, 920, 36, isNorth ? 0 : Math.PI);
+    addFloorAoStrip(750, 0.45, innerFaceZ + inwardSign * 18, 180, 36, isNorth ? 0 : Math.PI);
+
+    addDecorBox(0, CONCRETE_BAND_H, innerFaceZ + inwardSign * 2, H * 2, 10, 6, darkSteelMat, {
+      tileU: 160,
+      tileV: 32,
+    });
+
     for (const bx of BAY_CENTERS_X) {
       const bayTag = `${side}-${bx < 0 ? 'west' : 'east'}`;
       const bMinX = bx - BAY_HALF_W;
       const bMaxX = bx + BAY_HALF_W;
 
-      // Upper wall header above bay doorway
-      addBarnWallSegment(bMinX, bMaxX, BAY_H, WALL_H, wMinZ, wMaxZ, `wall-${bayTag}-header`);
+      addIndustrialWallSegment(bMinX, bMaxX, BAY_H, WALL_H, wMinZ, wMaxZ, `wall-${bayTag}-header`);
 
-      // Recessed bay interior boundaries
       const bayDeepZ = isNorth ? -H - BAY_DEPTH : H + BAY_DEPTH;
       const sideMinZ = isNorth ? bayDeepZ : H + WALL_T;
       const sideMaxZ = isNorth ? -H - WALL_T : bayDeepZ;
 
-      // Left & right bay walls
       addSolidBox(bMinX - 24, bMinX, 0, BAY_H + 24, sideMinZ, sideMaxZ, spawnInteriorMat, {
         tag: `bay-${bayTag}-left`,
       });
@@ -1067,53 +1117,69 @@ export function buildArenaMap(): ArenaMap {
         tag: `bay-${bayTag}-right`,
       });
 
-      // Back wall of recessed bay
       const backMinZ = isNorth ? bayDeepZ - 24 : bayDeepZ;
       const backMaxZ = isNorth ? bayDeepZ : bayDeepZ + 24;
       addSolidBox(bMinX - 24, bMaxX + 24, 0, BAY_H + 24, backMinZ, backMaxZ, spawnInteriorMat, {
         tag: `bay-${bayTag}-back`,
       });
 
-      // Bay ceiling slab
       const roofMinZ = isNorth ? bayDeepZ - 24 : H;
       const roofMaxZ = isNorth ? -H : bayDeepZ + 24;
       addSolidBox(bMinX - 24, bMaxX + 24, BAY_H, BAY_H + 24, roofMinZ, roofMaxZ, darkSteelMat, {
         tag: `bay-${bayTag}-ceiling`,
       });
 
-      // Bold TF2 hazard-striped doorway header & side framing (flush visual accent)
       addDecorBox(
         bx,
-        BAY_H + 10,
-        innerFaceZ + inwardSign * 1.2,
-        BAY_HALF_W * 2 + 28,
-        20,
-        2.5,
-        hazardMat,
-        { tileU: 64, tileV: 64 }
+        BAY_H + 6,
+        innerFaceZ + inwardSign * 2,
+        BAY_HALF_W * 2 + 24,
+        12,
+        4,
+        darkSteelMat,
+        { tileU: 64, tileV: 32 }
       );
       addDecorBox(
-        bMinX - 8,
+        bMinX - 6,
         BAY_H * 0.5,
-        innerFaceZ + inwardSign * 1.2,
-        16,
+        innerFaceZ + inwardSign * 2,
+        12,
         BAY_H,
-        2.5,
-        hazardMat,
-        { tileU: 64, tileV: 64 }
+        4,
+        darkSteelMat,
+        { tileU: 32, tileV: 128 }
       );
       addDecorBox(
-        bMaxX + 8,
+        bMaxX + 6,
         BAY_H * 0.5,
-        innerFaceZ + inwardSign * 1.2,
-        16,
+        innerFaceZ + inwardSign * 2,
+        12,
         BAY_H,
-        2.5,
-        hazardMat,
-        { tileU: 64, tileV: 64 }
+        4,
+        darkSteelMat,
+        { tileU: 32, tileV: 128 }
       );
 
-      // Warm overhead industrial light bar inside bay so emerging BLU enemies are clearly lit
+      const exitMesh = new THREE.Mesh(new THREE.BoxGeometry(72, 24, 4), exitSignMat);
+      exitMesh.position.set(bx, BAY_H + 26, innerFaceZ + inwardSign * 3.5);
+      exitMesh.castShadow = false;
+      exitMesh.receiveShadow = false;
+      root.add(exitMesh);
+
+      addDecorBox(
+        bx,
+        0.35,
+        innerFaceZ + inwardSign * 16,
+        BAY_HALF_W * 2,
+        0.4,
+        14,
+        hazardMat,
+        { tileU: 48, tileV: 48 }
+      );
+
+      addSafetyCone(bMaxX + 24, innerFaceZ + inwardSign * 22);
+      addConduitPair(bMinX - 36, innerFaceZ + inwardSign * 5, CONCRETE_BAND_H, 'z');
+
       addDecorBox(
         bx,
         BAY_H - 6,
@@ -1124,23 +1190,40 @@ export function buildArenaMap(): ArenaMap {
         warmEmissiveMat,
         { castShadow: false, receiveShadow: false }
       );
+
+      addDecorBox(
+        bx,
+        292,
+        innerFaceZ + inwardSign * 44,
+        280,
+        46,
+        52,
+        hvacMat,
+        { tileU: 88, tileV: 48, castShadow: true }
+      );
+      addIndustrialLamp(bx, 258, innerFaceZ + inwardSign * 78);
     }
 
-    // Top steel wall coping & high structural steel beams (above y = 240, non-obstructive)
     addDecorBox(0, WALL_H + 8, (wMinZ + wMaxZ) * 0.5, (H + WALL_T) * 2, 16, WALL_T + 10, darkSteelMat, {
       tileU: 160,
       tileV: 32,
       castShadow: true,
     });
     for (const px of [-760, -340, 0, 340, 760]) {
-      addDecorBox(px, 260, innerFaceZ + inwardSign * 3, 22, 200, 6, darkSteelMat, {
+      addDecorBox(px, 182, innerFaceZ + inwardSign * 4, 22, 356, 8, darkSteelMat, {
         tileU: 48,
         tileV: 128,
       });
     }
+    addDecorBox(0, 304, innerFaceZ + inwardSign * 36, 820, 44, 48, hvacMat, {
+      tileU: 96,
+      tileV: 48,
+      castShadow: true,
+    });
+    addIndustrialLamp(-220, 272, innerFaceZ + inwardSign * 64);
+    addIndustrialLamp(220, 272, innerFaceZ + inwardSign * 64);
   }
 
-  // Build West (-X) and East (+X) solid RED industrial barn walls
   for (const side of ['west', 'east'] as const) {
     const isWest = side === 'west';
     const wMinX = isWest ? -H - WALL_T : H;
@@ -1149,16 +1232,41 @@ export function buildArenaMap(): ArenaMap {
     const inwardSign = isWest ? 1 : -1;
     const midX = (wMinX + wMaxX) * 0.5;
 
-    addBarnWallSegment(wMinX, wMaxX, 0, WALL_H, -H, H, `wall-${side}`);
+    addIndustrialWallSegment(wMinX, wMaxX, 0, WALL_H, -H, H, `wall-${side}`);
+    addFloorAoStrip(
+      innerFaceX + inwardSign * 18,
+      0.45,
+      0,
+      H * 2,
+      36,
+      isWest ? Math.PI / 2 : -Math.PI / 2
+    );
 
-    // Top steel roof beam coping
+    addDecorBox(innerFaceX + inwardSign * 2, CONCRETE_BAND_H, 0, 6, 10, H * 2, darkSteelMat, {
+      tileU: 160,
+      tileV: 32,
+    });
+
     addDecorBox(midX, WALL_H + 8, 0, WALL_T + 10, 16, H * 2, darkSteelMat, {
       tileU: 160,
       tileV: 32,
       castShadow: true,
     });
 
-    // Classic TF2 RED barn pitched gable silhouettes rising above East & West perimeter walls
+    addResupplyLocker(innerFaceX + inwardSign * 11, -180, isWest ? Math.PI / 2 : -Math.PI / 2);
+    addResupplyLocker(innerFaceX + inwardSign * 11, 180, isWest ? Math.PI / 2 : -Math.PI / 2);
+    addConduitPair(innerFaceX + inwardSign * 5, -390, CONCRETE_BAND_H, 'x');
+    addConduitPair(innerFaceX + inwardSign * 5, 390, CONCRETE_BAND_H, 'x');
+
+    addDecorBox(innerFaceX + inwardSign * 36, 304, 0, 48, 44, 1320, hvacMat, {
+      tileU: 96,
+      tileV: 48,
+      castShadow: true,
+    });
+    for (const lz of [-440, 0, 440]) {
+      addIndustrialLamp(innerFaceX + inwardSign * 64, 272, lz);
+    }
+
     const gableShape = new THREE.Shape();
     gableShape.moveTo(-420, 0);
     gableShape.lineTo(0, 150);
@@ -1176,7 +1284,6 @@ export function buildArenaMap(): ArenaMap {
     gableMesh.receiveShadow = true;
     root.add(gableMesh);
 
-    // Pitched dark-steel roof eaves framing each gable
     const eaveLen = Math.hypot(435, 155);
     const eaveAngle = Math.atan2(150, 420);
     addDecorBox(midX, WALL_H + 92, -212, 48, 12, eaveLen, darkSteelMat, {
@@ -1188,9 +1295,8 @@ export function buildArenaMap(): ArenaMap {
       castShadow: true,
     });
 
-    // High steel support ribs & clerestory glowing factory windows (above y = 235)
     for (const pz of [-640, -320, 0, 320, 640]) {
-      addDecorBox(innerFaceX + inwardSign * 3, 260, pz, 6, 200, 22, darkSteelMat, {
+      addDecorBox(innerFaceX + inwardSign * 4, 182, pz, 8, 356, 22, darkSteelMat, {
         tileU: 48,
         tileV: 128,
       });
@@ -1204,31 +1310,38 @@ export function buildArenaMap(): ArenaMap {
     }
   }
 
-  // =========================================================================
-  // 7. DISTANT BADLANDS / FOUNDRY HORIZON SILHOUETTES (Outside Perimeter)
-  // =========================================================================
+  if (aoGeos.length > 0) {
+    const mergedAo = mergeGeometries(aoGeos, false);
+    for (const g of aoGeos) g.dispose();
+    if (mergedAo) {
+      const aoMesh = new THREE.Mesh(mergedAo, contactAoMat);
+      aoMesh.renderOrder = 1;
+      aoMesh.userData.noBatch = true;
+      root.add(aoMesh);
+    }
+  }
+
   const mesaMat = new THREE.MeshStandardMaterial({
-    color: 0xa46b47,
+    color: 0x877463,
     roughness: 0.96,
     metalness: 0.0,
   });
   const farMesaMat = new THREE.MeshStandardMaterial({
-    color: 0xb68a68,
+    color: 0x9b8b7c,
     roughness: 0.98,
     metalness: 0.0,
   });
   const siloMat = new THREE.MeshStandardMaterial({
-    color: 0x7c4134,
-    roughness: 0.78,
-    metalness: 0.12,
+    color: 0x6b5a4e,
+    roughness: 0.8,
+    metalness: 0.14,
   });
   const towerSteelMat = new THREE.MeshStandardMaterial({
-    color: 0x5c554f,
+    color: 0x55524e,
     roughness: 0.75,
-    metalness: 0.2,
+    metalness: 0.22,
   });
 
-  // Distant flat-top Badlands red-rock mesas & cliffs
   const mesas: Array<[number, number, number, number, number, boolean]> = [
     [-1650, -1550, 720, 480, 420, false],
     [1550, -1680, 840, 560, 480, true],
@@ -1244,14 +1357,12 @@ export function buildArenaMap(): ArenaMap {
       castShadow: false,
       receiveShadow: false,
     });
-    // Stepped upper plateau cap
     addDecorBox(mx + 30, mh + mh * 0.14 - 10, mz - 20, mw * 0.68, mh * 0.28, md * 0.68, far ? farMesaMat : mesaMat, {
       castShadow: false,
       receiveShadow: false,
     });
   }
 
-  // Classic TF2 Foundry/Badlands industrial horizon silhouettes (silos, water tower, smokestacks)
   const siloGeo = new THREE.CylinderGeometry(110, 110, 520, 16);
   for (const [sx, sz] of [
     [-1240, -1180],
@@ -1266,7 +1377,6 @@ export function buildArenaMap(): ArenaMap {
     root.add(cap);
   }
 
-  // Industrial smokestacks in the NE distance
   for (const [sx, sz, sh] of [
     [1220, -1160, 680],
     [1340, -1240, 590],
@@ -1276,7 +1386,6 @@ export function buildArenaMap(): ArenaMap {
     root.add(stack);
   }
 
-  // Iconic wooden/steel water tower in the SE distance
   const wtGroup = new THREE.Group();
   wtGroup.position.set(1260, 0, 1180);
   const wtTank = new THREE.Mesh(new THREE.CylinderGeometry(96, 96, 170, 16), woodMat);
@@ -1293,9 +1402,6 @@ export function buildArenaMap(): ArenaMap {
   }
   root.add(wtGroup);
 
-  // =========================================================================
-  // 8. TWO ANIMATED TF2 MEDKIT PICKUPS (East x=+620, West x=-620, z=0)
-  // =========================================================================
   const medkits: MedkitPad[] = [];
 
   const medkitSpecs: Array<{ id: string; x: number; z: number }> = [
@@ -1304,7 +1410,6 @@ export function buildArenaMap(): ArenaMap {
   ];
 
   for (const spec of medkitSpecs) {
-    // Low circular metal pickup pad (purely visual, flush on floor)
     const padBase = new THREE.Mesh(
       new THREE.CylinderGeometry(34, 38, 3, 24),
       darkSteelMat
@@ -1313,11 +1418,10 @@ export function buildArenaMap(): ArenaMap {
     padBase.receiveShadow = true;
     root.add(padBase);
 
-    // Glowing floor cooldown ring
     const ringMat = new THREE.MeshBasicMaterial({
       color: 0x4dff88,
       transparent: true,
-      opacity: 0.78,
+      opacity: 0.72,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
@@ -1327,7 +1431,6 @@ export function buildArenaMap(): ArenaMap {
     ringMesh.position.set(spec.x, 3.35, spec.z);
     root.add(ringMesh);
 
-    // Spinning white medkit box with bright red cross
     const medkitMesh = createMedkitVisual();
     medkitMesh.userData.dynamic = true;
     medkitMesh.position.set(spec.x, 22, spec.z);
@@ -1345,41 +1448,31 @@ export function buildArenaMap(): ArenaMap {
     });
   }
 
-  // =========================================================================
-  // 9. PLAYER SPAWN & 8 WELL-SPACED ENEMY SPAWNS
-  // =========================================================================
   const playerSpawn: SpawnPoint = {
     x: 0,
     y: 32,
     z: 120,
-    facingYaw: 0, // Looking North (-Z) across Capture Point & mid lane
+    facingYaw: 0,
   };
 
-  // Helper: yaw in Three.js convention (0 = -Z) looking from (x, z) toward (0, 0)
   const yawTowardOrigin = (x: number, z: number): number => Math.atan2(x, z);
 
   const enemySpawns: SpawnPoint[] = [
-    // Inside the 4 recessed Spawn Bays (natural emergence into the arena)
-    { x: -560, y: 0, z: -885, facingYaw: yawTowardOrigin(-560, -885) }, // NW bay interior
-    { x: 560, y: 0, z: -885, facingYaw: yawTowardOrigin(560, -885) }, // NE bay interior
-    { x: -560, y: 0, z: 885, facingYaw: yawTowardOrigin(-560, 885) }, // SW bay interior
-    { x: 560, y: 0, z: 885, facingYaw: yawTowardOrigin(560, 885) }, // SE bay interior
-    // Just outside the 4 Spawn Bay exits (spaced well apart from interior spawns & walls)
-    { x: -610, y: 0, z: -745, facingYaw: yawTowardOrigin(-610, -745) }, // NW bay apron
-    { x: 610, y: 0, z: -745, facingYaw: yawTowardOrigin(610, -745) }, // NE bay apron
-    { x: -610, y: 0, z: 745, facingYaw: yawTowardOrigin(-610, 745) }, // SW bay apron
-    { x: 610, y: 0, z: 745, facingYaw: yawTowardOrigin(610, 745) }, // SE bay apron
+    { x: -560, y: 0, z: -885, facingYaw: yawTowardOrigin(-560, -885) },
+    { x: 560, y: 0, z: -885, facingYaw: yawTowardOrigin(560, -885) },
+    { x: -560, y: 0, z: 885, facingYaw: yawTowardOrigin(-560, 885) },
+    { x: 560, y: 0, z: 885, facingYaw: yawTowardOrigin(560, 885) },
+    { x: -610, y: 0, z: -745, facingYaw: yawTowardOrigin(-610, -745) },
+    { x: 610, y: 0, z: -745, facingYaw: yawTowardOrigin(610, -745) },
+    { x: -610, y: 0, z: 745, facingYaw: yawTowardOrigin(-610, 745) },
+    { x: 610, y: 0, z: 745, facingYaw: yawTowardOrigin(610, 745) },
   ];
 
-  // =========================================================================
-  // 10. ANIMATION UPDATE (Medkits spin/bob/cooldown ring + Capture Point pulse)
-  // =========================================================================
   const readyColor = new THREE.Color(0x4dff88);
   const cooldownColor = new THREE.Color(0xe69b3a);
 
   const update = (dt: number, elapsed: number): void => {
-    // Gentle warm glow pulse on central Capture Point emblem
-    cpEmblemMat.emissiveIntensity = 0.42 + 0.14 * Math.sin(elapsed * 2.2);
+    cpEmblemMat.emissiveIntensity = 0.14 + 0.06 * Math.sin(elapsed * 2.2);
 
     for (let i = 0; i < medkits.length; i++) {
       const pad = medkits[i];
@@ -1387,7 +1480,6 @@ export function buildArenaMap(): ArenaMap {
       const phase = i * Math.PI * 0.7;
 
       if (!pad.available) {
-        // Respawn countdown (medkits come back after TF2.MEDKIT_RESPAWN_SEC)
         pad.cooldownRemaining -= dt;
         if (pad.cooldownRemaining <= 0) {
           pad.cooldownRemaining = 0;
@@ -1403,7 +1495,7 @@ export function buildArenaMap(): ArenaMap {
         const pulse = 1 + 0.045 * Math.sin(elapsed * 3.6 + phase);
         pad.ringMesh.scale.set(pulse, pulse, 1);
         ringMat.color.copy(readyColor);
-        ringMat.opacity = 0.74 + 0.12 * Math.sin(elapsed * 3.6 + phase);
+        ringMat.opacity = 0.68 + 0.1 * Math.sin(elapsed * 3.6 + phase);
       } else {
         pad.mesh.visible = false;
         const frac =
@@ -1416,9 +1508,6 @@ export function buildArenaMap(): ArenaMap {
     }
   };
 
-  // =========================================================================
-  // 11. STATIC BATCHING + TRANSFORM FREEZING + SHADOW QUALITY
-  // =========================================================================
   const raycastSet = new Set<THREE.Object3D>(raycastMeshes);
   batchStaticMeshes(root, raycastSet);
   for (const kit of medkits) {
@@ -1427,7 +1516,6 @@ export function buildArenaMap(): ArenaMap {
   raycastMeshes.length = 0;
   for (const obj of raycastSet) raycastMeshes.push(obj);
 
-  // Everything except the spinning/bobbing medkits + pulsing cooldown rings never moves again
   freezeStaticTransforms(root);
   root.updateMatrixWorld(true);
 
