@@ -1,6 +1,7 @@
 import {
   DEFAULT_SETTINGS,
   type EnemyClassId,
+  type EnemyWeaponSlot,
   type GameSettings,
   type MinigunState,
 } from '../types';
@@ -46,10 +47,10 @@ const SAMPLE_FILES = {
 
 type SampleName = keyof typeof SAMPLE_FILES;
 
-/** TF2-class voice pitch multipliers for pain grunts & death yells. */
 const CLASS_VOICE_RATE: Record<EnemyClassId, number> = {
   scout: 1.22,
   pyro: 1.12,
+  medic: 1.06,
   soldier: 0.98,
   demoman: 0.92,
   heavy: 0.74,
@@ -111,6 +112,7 @@ export class SoundEngine {
     pyro: -1000,
     demoman: -1000,
     heavy: -1000,
+    medic: -1000,
   };
   private lastEnemyPainMs = -1000;
   private lastEnemyDeathMs = -1000;
@@ -193,9 +195,9 @@ export class SoundEngine {
   private disposed = false;
   private muted = false;
 
-  // Settings cache (applied immediately when unlock() creates the audio graph)
   private masterVolume = DEFAULT_SETTINGS.masterVolume;
   private minigunVolume = DEFAULT_SETTINGS.minigunVolume;
+  private hitsoundEnabled = DEFAULT_SETTINGS.hitsoundEnabled;
   private hitsoundVolume = DEFAULT_SETTINGS.hitsoundVolume;
 
   // Master bus nodes
@@ -370,19 +372,18 @@ export class SoundEngine {
     return buffer;
   }
 
-  /**
-   * Apply user audio volume sliders smoothly without clicks.
-   */
   public applySettings(settings: GameSettings): void {
     this.masterVolume = clamp(settings.masterVolume, 0, 1);
     this.minigunVolume = clamp(settings.minigunVolume, 0, 1);
+    this.hitsoundEnabled = settings.hitsoundEnabled;
     this.hitsoundVolume = clamp(settings.hitsoundVolume, 0, 1);
 
     if (!this.ctx || this.disposed) return;
     const now = this.ctx.currentTime;
+    const effectiveHitsound = this.hitsoundEnabled ? this.hitsoundVolume * 0.58 : 0.0001;
     this.masterGain?.gain.setTargetAtTime(this.masterVolume, now, 0.025);
     this.minigunBus?.gain.setTargetAtTime(this.minigunVolume * 0.45, now, 0.025);
-    this.hitsoundBus?.gain.setTargetAtTime(this.hitsoundVolume * 0.58, now, 0.025);
+    this.hitsoundBus?.gain.setTargetAtTime(effectiveHitsound, now, 0.025);
   }
 
   /**
@@ -684,6 +685,7 @@ export class SoundEngine {
    * Strictly rate-limited (>= 75ms) so 40 bullets/sec never turns into a buzz.
    */
   public playHitSound(damageInVolley: number): void {
+    if (!this.hitsoundEnabled || this.hitsoundVolume <= 0.001) return;
     if (!this.canPlayOneShot() || !this.hitsoundBus) return;
 
     const nowMs = performance.now();
@@ -750,6 +752,7 @@ export class SoundEngine {
    * Warm resonant two-tone TF2 kill chime (440 Hz + 660 Hz).
    */
   public playKillSound(): void {
+    if (!this.hitsoundEnabled || this.hitsoundVolume <= 0.001) return;
     if (!this.canPlayOneShot() || !this.hitsoundBus) return;
 
     const nowMs = performance.now();
@@ -1126,25 +1129,30 @@ export class SoundEngine {
     return f;
   }
 
-  /**
-   * Enemy weapon fire: shotgun (scout), rocket (soldier), flame (pyro), grenade (demoman),
-   * short heavy burst (heavy). Distance-attenuated and rate-limited so crowds never blast ears.
-   */
-  public playEnemyWeapon(classId: EnemyClassId, distanceHU: number): void {
+  public playEnemyWeapon(
+    classId: EnemyClassId,
+    distanceHU: number,
+    slot: EnemyWeaponSlot = 'primary'
+  ): void {
     if (!this.canPlayOneShot() || !this.enemyBus) return;
     if (distanceHU > 2600) return;
     const atten = this.enemyAttenuation(distanceHU);
     if (atten < 0.04) return;
 
     const nowMs = performance.now();
-    if (nowMs - this.lastEnemyWeaponMs < 55) return; // global crowd limiter
-    if (nowMs - (this.lastEnemyWeaponByClass[classId] ?? -1000) < 130) return; // per-class
-    if (this.activeEnemyVoices >= 6) return; // hard cap on overlapping enemy one-shots
+    if (nowMs - this.lastEnemyWeaponMs < 55) return;
+    if (nowMs - (this.lastEnemyWeaponByClass[classId] ?? -1000) < 120) return;
+    if (this.activeEnemyVoices >= 6) return;
     this.lastEnemyWeaponMs = nowMs;
     this.lastEnemyWeaponByClass[classId] = nowMs;
 
     const ctx = this.ctx!;
-    const filter = this.createDistanceFilter(atten, classId === 'pyro' ? 3200 : 6000);
+    if (slot === 'melee') {
+      this.playProceduralMeleeSwing(ctx, atten);
+      return;
+    }
+
+    const filter = this.createDistanceFilter(atten, classId === 'pyro' && slot === 'primary' ? 3200 : 6000);
     const jitter = 0.97 + Math.random() * 0.06;
     this.activeEnemyVoices++;
     const done = (): void => {
@@ -1152,63 +1160,98 @@ export class SoundEngine {
     };
 
     let ok = false;
-    switch (classId) {
-      case 'scout':
-        ok = this.playSample('shotgun_fire', {
-          bus: this.enemyBus,
-          filter,
-          gain: 0.55 * atten,
-          rate: 1.08 * jitter,
-          duration: 0.7,
-          fadeOut: 0.25,
-          onEnded: done,
-        });
-        break;
-      case 'soldier':
-        ok = this.playSample('rocket_fire', {
-          bus: this.enemyBus,
-          filter,
-          gain: 0.6 * atten,
-          rate: jitter,
-          duration: 1.0,
-          fadeOut: 0.4,
-          onEnded: done,
-        });
-        break;
-      case 'pyro':
-        ok = this.playSample('flame_burst', {
-          bus: this.enemyBus,
-          filter,
-          gain: 0.5 * atten,
-          rate: jitter,
-          duration: 0.8,
-          fadeOut: 0.35,
-          onEnded: done,
-        });
-        break;
-      case 'demoman':
-        ok = this.playSample('grenade_fire', {
-          bus: this.enemyBus,
-          filter,
-          gain: 0.65 * atten,
-          rate: 0.9 * jitter,
-          onEnded: done,
-        });
-        break;
-      case 'heavy': {
-        const fire = this.buf('minigun_fire');
-        const off = fire ? Math.random() * Math.max(0.05, fire.duration - 0.5) : 0;
-        ok = this.playSample('minigun_fire', {
-          bus: this.enemyBus,
-          filter,
-          gain: 0.42 * atten,
-          rate: 0.88 * jitter,
-          offset: off,
-          duration: 0.32,
-          fadeOut: 0.1,
-          onEnded: done,
-        });
-        break;
+    if (slot === 'secondary' && (classId === 'soldier' || classId === 'pyro' || classId === 'heavy')) {
+      ok = this.playSample('shotgun_fire', {
+        bus: this.enemyBus,
+        filter,
+        gain: 0.52 * atten,
+        rate: 0.96 * jitter,
+        duration: 0.65,
+        fadeOut: 0.22,
+        onEnded: done,
+      });
+    } else if (slot === 'secondary' && classId === 'scout') {
+      ok = this.playSample('shotgun_fire', {
+        bus: this.enemyBus,
+        filter,
+        gain: 0.34 * atten,
+        rate: 1.65 * jitter,
+        duration: 0.22,
+        fadeOut: 0.08,
+        onEnded: done,
+      });
+    } else if (slot === 'secondary' && classId === 'demoman') {
+      ok = this.playSample('grenade_fire', {
+        bus: this.enemyBus,
+        filter,
+        gain: 0.55 * atten,
+        rate: 1.18 * jitter,
+        onEnded: done,
+      });
+    } else if (classId === 'medic') {
+      done();
+      filter?.disconnect();
+      this.playProceduralEnemyShot(ctx, 'medic', atten);
+      return;
+    } else {
+      switch (classId) {
+        case 'scout':
+          ok = this.playSample('shotgun_fire', {
+            bus: this.enemyBus,
+            filter,
+            gain: 0.55 * atten,
+            rate: 1.08 * jitter,
+            duration: 0.7,
+            fadeOut: 0.25,
+            onEnded: done,
+          });
+          break;
+        case 'soldier':
+          ok = this.playSample('rocket_fire', {
+            bus: this.enemyBus,
+            filter,
+            gain: 0.6 * atten,
+            rate: jitter,
+            duration: 1.0,
+            fadeOut: 0.4,
+            onEnded: done,
+          });
+          break;
+        case 'pyro':
+          ok = this.playSample('flame_burst', {
+            bus: this.enemyBus,
+            filter,
+            gain: 0.5 * atten,
+            rate: jitter,
+            duration: 0.8,
+            fadeOut: 0.35,
+            onEnded: done,
+          });
+          break;
+        case 'demoman':
+          ok = this.playSample('grenade_fire', {
+            bus: this.enemyBus,
+            filter,
+            gain: 0.65 * atten,
+            rate: 0.9 * jitter,
+            onEnded: done,
+          });
+          break;
+        case 'heavy': {
+          const fire = this.buf('minigun_fire');
+          const off = fire ? Math.random() * Math.max(0.05, fire.duration - 0.5) : 0;
+          ok = this.playSample('minigun_fire', {
+            bus: this.enemyBus,
+            filter,
+            gain: 0.42 * atten,
+            rate: 0.88 * jitter,
+            offset: off,
+            duration: 0.32,
+            fadeOut: 0.1,
+            onEnded: done,
+          });
+          break;
+        }
       }
     }
 
@@ -1219,7 +1262,23 @@ export class SoundEngine {
     }
   }
 
-  /** Procedural fallback enemy shot (warm filtered noise burst + body thump). */
+  private playProceduralMeleeSwing(ctx: AudioContext, atten: number): void {
+    if (!this.enemyBus) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(280, now);
+    osc.frequency.exponentialRampToValueAtTime(95, now + 0.12);
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.linearRampToValueAtTime(Math.max(0.0002, 0.28 * atten), now + 0.015);
+    env.gain.exponentialRampToValueAtTime(0.0008, now + 0.13);
+    osc.connect(env);
+    env.connect(this.enemyBus);
+    osc.start(now);
+    osc.stop(now + 0.14);
+  }
+
   private playProceduralEnemyShot(ctx: AudioContext, classId: EnemyClassId, atten: number): void {
     if (!this.enemyBus) return;
     const now = ctx.currentTime;
@@ -1229,6 +1288,7 @@ export class SoundEngine {
       pyro: { lp: 1400, dur: 0.32, amp: 0.2, f0: 70 },
       demoman: { lp: 700, dur: 0.2, amp: 0.38, f0: 80 },
       heavy: { lp: 1600, dur: 0.07, amp: 0.26, f0: 130 },
+      medic: { lp: 2400, dur: 0.06, amp: 0.22, f0: 420 },
     };
     const c = cfg[classId];
     const peak = c.amp * atten;

@@ -131,12 +131,12 @@ export class HeavyArenaGame {
       this.effects.addExplosion(pos, radius);
       this.sound.playExplosion(distToPlayer);
     },
-    onEnemyFire: (classId, distToPlayer) => {
-      this.sound.playEnemyWeapon(classId, distToPlayer);
+    onEnemyFire: (classId, distToPlayer, slot) => {
+      this.sound.playEnemyWeapon(classId, distToPlayer, slot);
     },
   };
 
-  constructor(canvas: HTMLCanvasElement, hudRoot: HTMLElement) {
+  constructor(canvas: HTMLCanvasElement, hudRoot: HTMLElement, onReturnToLanding?: () => void) {
     this.canvas = canvas;
     this.settings = loadSettings();
 
@@ -210,12 +210,12 @@ export class HeavyArenaGame {
     this.arena.setShadowQuality?.(this.settings.graphicsQuality);
     this.appliedQuality = this.settings.graphicsQuality;
 
-    // Core Subsystems
     this.input = new PlayerInput(
       canvas,
       this.settings.sensitivity,
       (locked) => this.handlePointerLockChange(locked)
     );
+    this.input.setMYaw(this.settings.mYaw);
     this.physics = new PlayerPhysics();
     this.minigun = new MinigunController();
     this.viewmodel = new MinigunViewmodel(aspect, this.settings.viewmodelFov);
@@ -226,21 +226,21 @@ export class HeavyArenaGame {
     this.enemies = new EnemyManager(this.scene);
     this.effects = new CombatEffects(this.scene);
 
-    // HUD & Menus
     this.hud = new HudController(hudRoot, this.settings, {
       onPlay: () => this.startNewRun(),
       onResume: () => this.resumeGame(),
       onRestart: () => this.startNewRun(),
       onSettingsChange: (next) => this.handleSettingsChange(next),
+      onReturnToLanding,
     });
 
     // Reset player at spawn for initial scene
     this.physics.reset(this.arena.playerSpawn);
     this.input.setAngles(this.arena.playerSpawn.facingYaw, 0);
 
-    // Listeners
     window.addEventListener('resize', this.handleResize);
     window.addEventListener('keydown', this.handleGlobalKeyDown);
+    window.addEventListener('beforeunload', this.handleBeforeUnload);
     this.canvas.addEventListener('mousedown', this.handleCanvasMouseDown);
 
     // Eliminate first-shot / first-spawn shader compilation + buffer upload stutter:
@@ -340,6 +340,7 @@ export class HeavyArenaGame {
     this.settings = { ...next };
     saveSettings(this.settings);
     this.input.setSensitivity(this.settings.sensitivity);
+    this.input.setMYaw(this.settings.mYaw);
     this.camera.fov = tf2DesiredFovToVerticalFov(this.settings.fovDesired);
     this.camera.updateProjectionMatrix();
     this.viewmodel.setFov(this.settings.viewmodelFov);
@@ -347,6 +348,10 @@ export class HeavyArenaGame {
     this.hud.applySettings(this.settings);
     this.applyGraphicsQuality(this.settings.graphicsQuality);
   }
+
+  private handleBeforeUnload = (): void => {
+    saveSettings(this.settings);
+  };
 
   /** Applies a graphics preset live (pixel ratio, shadow type/size/enable). */
   private applyGraphicsQuality(quality: GraphicsQuality): void {
@@ -668,7 +673,19 @@ export class HeavyArenaGame {
           if (this.killstreak > this.bestStreak) {
             this.bestStreak = this.killstreak;
           }
-          this.score += Math.round(hit.enemyClass === 'heavy' ? 260 : hit.enemyClass === 'soldier' ? 175 : hit.enemyClass === 'demoman' ? 160 : hit.enemyClass === 'pyro' ? 150 : 100);
+          this.score += Math.round(
+            hit.enemyClass === 'heavy'
+              ? 260
+              : hit.enemyClass === 'medic'
+                ? 185
+                : hit.enemyClass === 'soldier'
+                  ? 175
+                  : hit.enemyClass === 'demoman'
+                    ? 160
+                    : hit.enemyClass === 'pyro'
+                      ? 150
+                      : 100
+          );
 
           // Mini-sandvich heal bonus on kill!
           this.healPlayer(TF2.HEAL_ON_KILL, TF2.MAX_OVERHEAL_HP);
@@ -867,6 +884,7 @@ export class HeavyArenaGame {
     cancelAnimationFrame(this.rafId);
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('keydown', this.handleGlobalKeyDown);
+    window.removeEventListener('beforeunload', this.handleBeforeUnload);
     this.canvas.removeEventListener('mousedown', this.handleCanvasMouseDown);
     this.input.dispose();
     this.viewmodel.dispose();

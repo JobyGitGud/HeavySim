@@ -1,14 +1,14 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import type { EnemyClassId, EnemyClassSpec } from '../types';
+import type { EnemyClassId, EnemyClassSpec, EnemyWeaponSlot } from '../types';
 
 export const ENEMY_SPECS: Record<EnemyClassId, EnemyClassSpec> = {
   scout: {
     id: 'scout',
     displayName: 'BLU SCOUT',
     maxHp: 125,
-    moveSpeed: 355,
-    height: 72,
+    moveSpeed: 390,
+    height: 75,
     radius: 18,
     scoreValue: 100,
     accentColor: 0x56a3ff,
@@ -18,7 +18,7 @@ export const ENEMY_SPECS: Record<EnemyClassId, EnemyClassSpec> = {
     displayName: 'BLU SOLDIER',
     maxHp: 200,
     moveSpeed: 240,
-    height: 78,
+    height: 79,
     radius: 21,
     scoreValue: 175,
     accentColor: 0x3b7dd8,
@@ -27,8 +27,8 @@ export const ENEMY_SPECS: Record<EnemyClassId, EnemyClassSpec> = {
     id: 'pyro',
     displayName: 'BLU PYRO',
     maxHp: 175,
-    moveSpeed: 295,
-    height: 76,
+    moveSpeed: 300,
+    height: 77,
     radius: 20,
     scoreValue: 150,
     accentColor: 0xff8c3b,
@@ -37,8 +37,8 @@ export const ENEMY_SPECS: Record<EnemyClassId, EnemyClassSpec> = {
     id: 'demoman',
     displayName: 'BLU DEMOMAN',
     maxHp: 175,
-    moveSpeed: 275,
-    height: 78,
+    moveSpeed: 280,
+    height: 80,
     radius: 21,
     scoreValue: 160,
     accentColor: 0x6f8cff,
@@ -47,11 +47,21 @@ export const ENEMY_SPECS: Record<EnemyClassId, EnemyClassSpec> = {
     id: 'heavy',
     displayName: 'BLU HEAVY',
     maxHp: 300,
-    moveSpeed: 155,
-    height: 82,
+    moveSpeed: 230,
+    height: 83,
     radius: 24,
     scoreValue: 260,
     accentColor: 0x2a5fb5,
+  },
+  medic: {
+    id: 'medic',
+    displayName: 'BLU MEDIC',
+    maxHp: 150,
+    moveSpeed: 320,
+    height: 81,
+    radius: 19.5,
+    scoreValue: 185,
+    accentColor: 0x62d8ff,
   },
 };
 
@@ -62,6 +72,9 @@ export interface EnemyAnimParts {
   rightArm: THREE.Group;
   torso: THREE.Group;
   weaponPivot: THREE.Group;
+  weaponPrimary: THREE.Group;
+  weaponSecondary: THREE.Group;
+  weaponMelee: THREE.Group;
   muzzleGlow?: THREE.Mesh;
 }
 
@@ -71,6 +84,7 @@ export interface EnemyModelRig {
   animParts: EnemyAnimParts;
   healthBarFill: THREE.Mesh;
   healthBarGroup: THREE.Group;
+  setWeaponSlot: (slot: EnemyWeaponSlot) => void;
 }
 
 /* ============================================================================
@@ -89,7 +103,7 @@ export interface EnemyModelRig {
  * ========================================================================== */
 
 type V3 = [number, number, number];
-type GroupKey = 'torso' | 'leftLeg' | 'rightLeg' | 'leftArm' | 'rightArm' | 'weapon';
+type GroupKey = 'torso' | 'leftLeg' | 'rightLeg' | 'leftArm' | 'rightArm' | 'weapon' | 'weaponSecondary' | 'weaponMelee';
 type MatKey = 'cloth' | 'skin' | 'metal' | 'matte' | 'wood' | 'glass';
 type ColorSpec = number | ((x: number, y: number, z: number) => number);
 type UVRect = [number, number, number, number];
@@ -1477,6 +1491,9 @@ function buildScout(s: Sculptor): ClassLayout {
   s.put(p.torusThin, 'metal', C.darkSteel, [0, -1.15, 0.1], [0.95, 0.95, 1.5], [0, Math.PI / 2, 0]);
   s.ringAligned('metal', C.darkSteel, [0, 0.95, 15.3], [0, 0, 1], 1.6, 0.5);
 
+  buildStockPistol(s, 'weaponSecondary');
+  buildStockBat(s, 'weaponMelee');
+
   return { hipY, legX, shoulderL, shoulderR, weapon: WP };
 }
 
@@ -1569,6 +1586,9 @@ function buildSoldier(s: Sculptor): ClassLayout {
   s.ringAligned('metal', C.darkSteel, [0, 4.9, 12], [0, 0, 1], 0.7, 0.3);
   s.seg(p.cylLo, 'metal', C.darkSteel, [0, 2.7, -5], [0, 4.0, -5], 0.35);
   s.aligned(p.puckLo, 'matte', C.leatherDark, [0, -2.9, -3.0], [0, 1, 0], 'y', [2.2, 0.8, 4.0]);
+
+  buildStockShotgun(s, 'weaponSecondary', [0, -6.5, 4.5]);
+  buildStockShovel(s, 'weaponMelee', [0, -5.5, 5.5]);
 
   return {
     hipY,
@@ -1720,6 +1740,9 @@ function buildPyro(s: Sculptor): ClassLayout {
   s.seg(p.cylLo, 'matte', C.black, [-1.4, 0.8, 5.5], [-4.2, 1.6, 5.5], 0.75);
   s.put(p.ballLo, 'metal', C.brass, [0, -1.5, 15.2], 0.6);
 
+  buildStockShotgun(s, 'weaponSecondary', [0, 0.5, 2.0]);
+  buildStockFireAxe(s, 'weaponMelee', [0, -1.0, 4.0]);
+
   return {
     hipY,
     legX,
@@ -1824,6 +1847,9 @@ function buildDemoman(s: Sculptor): ClassLayout {
   s.ringAligned('metal', C.darkSteel, [0, 1.3, 14.5], [0, 0, 1], 1.5, 0.8);
   s.seg(p.cylLo, 'wood', C.white, [0, -1.2, 6.6], [0, -4.4, 7.2], 0.9);
   s.put(p.torusThin, 'metal', C.darkSteel, [0, -1.3, -1.0], [1.0, 1.0, 1.5], [0, Math.PI / 2, 0]);
+
+  buildStockStickyLauncher(s, 'weaponSecondary');
+  buildStockBottle(s, 'weaponMelee');
 
   return { hipY, legX, shoulderL, shoulderR, weapon: WP };
 }
@@ -1936,6 +1962,8 @@ function buildHeavy(s: Sculptor): ClassLayout {
   s.seg(p.cyl, 'metal', C.bluMetal, [0, 0, 21.2], [0, 0, 22.3], 2.85);
   s.seg(p.cylLo, 'matte', C.black, [0, -1.6, -9.8], [0, -6.0, -10.8], 1.0);
 
+  buildStockShotgun(s, 'weaponSecondary', [0, 1.5, 0.5]);
+
   return {
     hipY,
     legX,
@@ -1946,12 +1974,186 @@ function buildHeavy(s: Sculptor): ClassLayout {
   };
 }
 
+function buildStockPistol(s: Sculptor, group: GroupKey): void {
+  const p = getProtos();
+  s.at(group);
+  s.seg(p.cyl, 'metal', C.darkSteel, [0, 0.9, -1.0], [0, 0.9, 8.2], 0.85, 1.15);
+  s.seg(p.cylLo, 'metal', C.gunmetal, [0, 0.2, -0.8], [0, 0.2, 7.6], 0.68, 0.85);
+  s.seg(p.cylLo, 'matte', C.black, [0, -0.1, -0.3], [0, -4.6, -1.7], 0.85, 1.1);
+  s.put(p.torusThin, 'metal', C.darkSteel, [0, -1.0, 1.6], [0.75, 0.75, 1.2], [0, Math.PI / 2, 0]);
+}
+
+function buildStockShotgun(s: Sculptor, group: GroupKey, offset: V3 = [0, 0, 0]): void {
+  const p = getProtos();
+  const [ox, oy, oz] = offset;
+  s.at(group);
+  s.seg(p.frustum, 'wood', C.white, [ox, oy - 2.1, oz - 8.8], [ox, oy - 0.1, oz - 1.5], 0.95, 1.75);
+  s.seg(p.cyl, 'metal', C.gunmetal, [ox, oy + 0.4, oz - 1.4], [ox, oy + 0.4, oz + 4.4], 1.15, 1.45);
+  s.seg(p.cyl, 'metal', C.darkSteel, [ox, oy + 1.0, oz + 4.2], [ox, oy + 1.0, oz + 16.5], 0.65);
+  s.seg(p.cylLo, 'metal', C.gunmetal, [ox, oy - 0.1, oz + 4.2], [ox, oy - 0.1, oz + 14.5], 0.52);
+  s.seg(p.cyl, 'wood', C.white, [ox, oy - 0.2, oz + 5.2], [ox, oy - 0.2, oz + 11.4], 1.18, 0.95);
+  s.put(p.torusThin, 'metal', C.darkSteel, [ox, oy - 1.0, oz + 0.4], [0.9, 0.9, 1.4], [0, Math.PI / 2, 0]);
+}
+
+function buildStockStickyLauncher(s: Sculptor, group: GroupKey): void {
+  const p = getProtos();
+  s.at(group);
+  s.seg(p.frustum, 'matte', C.black, [0, -1.4, -7.8], [0, 0.1, -1.8], 1.1, 1.9);
+  s.seg(p.cyl, 'metal', C.gunmetal, [0, 0.6, -1.8], [0, 0.6, 5.2], 2.2);
+  s.seg(p.cyl, 'metal', C.darkSteel, [0, 0.8, 5.0], [0, 0.8, 15.8], 1.75);
+  s.seg(p.cyl, 'metal', C.bluMetal, [0, 0.8, 14.2], [0, 0.8, 16.4], 2.15);
+  s.put(p.ball, 'metal', C.bluMetal, [0, -2.8, 3.2], [2.8, 2.8, 3.0]);
+  s.seg(p.cylLo, 'matte', C.black, [0, -1.0, 9.0], [0, -4.4, 9.6], 0.88);
+}
+
+function buildStockBat(s: Sculptor, group: GroupKey): void {
+  const p = getProtos();
+  s.at(group);
+  s.seg(p.cylLo, 'matte', C.black, [0, -2.5, 2.0], [0, 2.2, 3.4], 0.72);
+  s.seg(p.frustum, 'metal', C.steel, [0, 2.0, 3.3], [0, 17.5, 8.2], 0.78, 1.65);
+  s.put(p.ballLo, 'metal', C.steel, [0, 17.8, 8.3], 1.62);
+}
+
+function buildStockShovel(s: Sculptor, group: GroupKey, offset: V3 = [0, 0, 0]): void {
+  const p = getProtos();
+  const [ox, oy, oz] = offset;
+  s.at(group);
+  s.seg(p.cyl, 'wood', C.white, [ox, oy - 3.5, oz - 1.0], [ox, oy + 12.5, oz + 5.0], 0.72);
+  s.aligned(p.puck, 'metal', C.darkSteel, [ox, oy + 14.8, oz + 5.9], [0, 0.35, 0.92], 'y', [3.2, 0.45, 4.4]);
+}
+
+function buildStockFireAxe(s: Sculptor, group: GroupKey, offset: V3 = [0, 0, 0]): void {
+  const p = getProtos();
+  const [ox, oy, oz] = offset;
+  s.at(group);
+  s.seg(p.cyl, 'wood', C.white, [ox, oy - 4.5, oz - 1.2], [ox, oy + 15.5, oz + 5.8], 0.72, 0.92);
+  s.aligned(p.puck, 'metal', C.red, [ox, oy + 14.5, oz + 7.2], [1, 0, 0], 'y', [3.8, 0.65, 2.6]);
+  s.aligned(p.puckLo, 'metal', C.steel, [ox, oy + 14.5, oz + 9.2], [1, 0, 0], 'y', [4.2, 0.32, 1.3]);
+}
+
+function buildStockBottle(s: Sculptor, group: GroupKey): void {
+  const p = getProtos();
+  s.at(group);
+  s.seg(p.cyl, 'glass', 0x3b6e3c, [0, -1.0, 2.0], [0, 4.5, 4.0], 1.7);
+  s.seg(p.frustum, 'glass', 0x3b6e3c, [0, 4.4, 4.0], [0, 7.6, 5.1], 1.7, 0.72);
+  s.seg(p.cylLo, 'glass', 0x4b874d, [0, 7.5, 5.1], [0, 10.2, 6.0], 0.68);
+  s.band('matte', C.khaki, [0, 1.8, 3.0], [0, 0.94, 0.34], 1.78, 2.6);
+}
+
+function buildStockMediGun(s: Sculptor, group: GroupKey): void {
+  const p = getProtos();
+  s.at(group);
+  s.seg(p.cyl, 'metal', C.bluMetal, [0, 0.3, -4.0], [0, 0.3, 6.5], 2.2, 2.5);
+  s.seg(p.cyl, 'metal', C.steel, [0, 0.4, 6.5], [0, 0.4, 15.8], 1.35);
+  s.seg(p.bell, 'metal', C.darkSteel, [0, 0.4, 14.8], [0, 0.4, 18.8], 1.35);
+  s.put(p.ball, 'glass', 0x7ae8ff, [0, 0.4, 18.4], 1.45);
+  s.seg(p.cylLo, 'matte', C.black, [0, -1.6, -2.5], [0, -5.4, -3.5], 0.85);
+  s.seg(p.cylLo, 'matte', C.black, [0, 2.2, 1.0], [0, 3.8, 7.2], 0.58);
+}
+
+function buildStockBonesaw(s: Sculptor, group: GroupKey): void {
+  const p = getProtos();
+  s.at(group);
+  s.seg(p.cylLo, 'wood', C.white, [0, -2.2, 1.5], [0, 1.8, 2.5], 0.85);
+  s.seg(p.cyl, 'metal', C.steel, [0, 1.8, 2.6], [0, 14.8, 7.8], 0.35, 1.45);
+  s.seg(p.cylLo, 'metal', C.darkSteel, [0, 2.2, 4.1], [0, 14.2, 9.0], 0.2, 0.35);
+}
+
+function buildMedic(s: Sculptor): ClassLayout {
+  const p = getProtos();
+  const hipY = 32;
+  const legX = 4.6;
+  const leg: LegCfg = {
+    hipY,
+    thighR: 3.5,
+    calfR: 2.8,
+    kneeZ: 0.8,
+    pants: C.pantsDark,
+    boot: { shaftTop: -17.5, shaftR: 2.85, color: C.boot, sole: C.sole, footLen: 5.4, footW: 2.8, footH: 2.3 },
+  };
+  buildLeg(s, 'leftLeg', leg, -1);
+  buildLeg(s, 'rightLeg', leg, 1);
+
+  buildPelvis(s, C.pantsDark, [7.6, 6.2, 5.4], 0.5);
+  const coatColor = 0xdbe3ec;
+  const coatTrim = 0xbac7d6;
+  const tb = buildTorso(s, 'athletic', 2.2, 30.5, 9.0, 5.8, coatColor);
+  s.put(p.skirt, 'cloth', coatColor, [0, -6.0, 0], [8.2, 18.0, 6.2], [0, 0, 0], { shadow: true });
+  buildBelt(s, 3.2, 8.0, 6.1, 1.5, C.leatherDark);
+  s.ring('cloth', coatTrim, [0, 29.8, 0.2], 3.3, 2.9, 1.0);
+  s.seg(p.cylLo, 'cloth', C.bluCoat, [0, 28.0, 5.0], [0, 18.5, 5.7], 1.05, 0.38);
+
+  torsoStrap(s, tb, 0.5, 0.28, 0.045, 1.06, 'matte', C.leather);
+  s.put(p.puck, 'metal', C.gunmetal, [0, 17.5, -7.2], [5.8, 12.5, 3.6]);
+  s.seg(p.cyl, 'glass', 0x62d8ff, [-2.4, 12.0, -8.8], [-2.4, 22.8, -8.8], 1.45);
+  s.seg(p.cyl, 'metal', C.bluMetal, [2.4, 12.0, -8.8], [2.4, 22.8, -8.8], 1.45);
+  s.put(p.ballLo, 'metal', C.steel, [-2.4, 23.2, -8.8], 1.5);
+  s.put(p.ballLo, 'metal', C.steel, [2.4, 23.2, -8.8], 1.5);
+
+  const face = buildHead(s, {
+    shape: 'std',
+    cy: 38.2,
+    h: 12.4,
+    hx: 3.9,
+    hz: 4.5,
+    nose: [0.68, 1.15, 0.95],
+    ear: [0.46, 1.15, 0.85],
+    neckR: 2.35,
+    neckBase: 28.8,
+  });
+  s.put(p.dome, 'matte', C.black, [0, 42.2, -0.2], [4.15, 3.8, 4.65], [-0.12, 0, 0]);
+  const eyeL = face(0.54, -0.35);
+  const eyeR = face(0.54, 0.35);
+  s.ringAligned('metal', C.darkSteel, [eyeL.x, eyeL.y, eyeL.z + 0.55], [0, 0, 1], 1.15, 0.25);
+  s.ringAligned('metal', C.darkSteel, [eyeR.x, eyeR.y, eyeR.z + 0.55], [0, 0, 1], 1.15, 0.25);
+  s.seg(p.cylLo, 'metal', C.darkSteel, [eyeL.x + 1.0, eyeL.y, eyeL.z + 0.55], [eyeR.x - 1.0, eyeR.y, eyeR.z + 0.55], 0.16);
+
+  const WP: V3 = [3.6, 13.5, 9.2];
+  const shoulderR: V3 = [9.2, 25.4, 0.1];
+  const shoulderL: V3 = [-9.2, 25.4, 0.1];
+  const arm = {
+    upperLen: 10.2,
+    foreLen: 9.4,
+    upperR: 2.5,
+    foreR: 2.2,
+    deltR: 3.0,
+    sleeve: 'full' as const,
+    sleeveColor: coatColor,
+    cuffColor: C.bluSuit,
+    glove: C.bluSuitDark,
+    gauntlet: true,
+    hs: 1.65,
+  };
+  buildArm(s, 'rightArm', { ...arm, shoulder: shoulderR, hand: add3(WP, [0, -1.6, -2.0]) }, 'medic');
+  buildArm(s, 'leftArm', { ...arm, shoulder: shoulderL, hand: add3(WP, [0, 1.8, 4.5]) }, 'medic');
+
+  s.at('weapon');
+  s.seg(p.cyl, 'metal', C.gunmetal, [0, 0.2, -3.5], [0, 0.2, 8.8], 1.55);
+  s.seg(p.cyl, 'metal', C.darkSteel, [0, 0.2, 8.8], [0, 0.2, 14.5], 0.92);
+  s.put(p.puck, 'glass', 0x6ce4ff, [0, 2.3, 3.0], [2.4, 1.5, 2.4]);
+  s.ring('metal', C.steel, [0, 2.3, 3.0], 2.5, 2.5, 0.35);
+  s.seg(p.cylLo, 'matte', C.black, [0, -1.2, -2.0], [0, -5.0, -3.0], 0.82);
+
+  buildStockMediGun(s, 'weaponSecondary');
+  buildStockBonesaw(s, 'weaponMelee');
+
+  return {
+    hipY,
+    legX,
+    shoulderL,
+    shoulderR,
+    weapon: WP,
+    glow: { pos: [0, 0.4, 19.2], scale: [2.2, 2.2, 2.2], color: 0x62d8ff, opacity: 0 },
+  };
+}
+
 const CLASS_BUILDERS: Record<EnemyClassId, (s: Sculptor) => ClassLayout> = {
   scout: buildScout,
   soldier: buildSoldier,
   pyro: buildPyro,
   demoman: buildDemoman,
   heavy: buildHeavy,
+  medic: buildMedic,
 };
 
 const FACE_STYLES: Record<Exclude<EnemyClassId, 'pyro'>, FaceStyle> = {
@@ -2016,6 +2218,20 @@ const FACE_STYLES: Record<Exclude<EnemyClassId, 'pyro'>, FaceStyle> = {
     bald: true,
     chinCleft: true,
   },
+  medic: {
+    seed: 55,
+    skin: '#ecd0bc',
+    shade: '#a97a60',
+    light: '#ffead8',
+    lip: '#c07c6a',
+    blush: '#cf7c6c',
+    brow: '#2d2420',
+    browW: 4.0,
+    iris: '#4a6b8a',
+    lidDrop: 0.25,
+    mouth: 'smirk',
+    hair: { color: '#241d19', line: 0.78, sideburns: true },
+  },
 };
 
 interface ClassTemplate {
@@ -2035,6 +2251,39 @@ function getTemplate(classId: EnemyClassId): ClassTemplate {
   const s = new Sculptor();
   const layout = CLASS_BUILDERS[classId](s);
   const entries = bake(s);
+
+  let measuredTopY = 0;
+  for (const e of entries) {
+    if (e.group !== 'torso') continue;
+    e.geo.computeBoundingBox();
+    const bb = e.geo.boundingBox;
+    if (bb) {
+      const top = layout.hipY + bb.max.y;
+      if (top > measuredTopY) measuredTopY = top;
+    }
+  }
+  const targetHeight = ENEMY_SPECS[classId].height;
+  if (measuredTopY > 10 && Math.abs(measuredTopY - targetHeight) > 0.25) {
+    const k = targetHeight / measuredTopY;
+    for (const e of entries) {
+      e.geo.scale(k, k, k);
+      e.geo.computeBoundingSphere();
+      e.geo.computeBoundingBox();
+    }
+    layout.hipY *= k;
+    layout.legX *= k;
+    layout.shoulderL = [layout.shoulderL[0] * k, layout.shoulderL[1] * k, layout.shoulderL[2] * k];
+    layout.shoulderR = [layout.shoulderR[0] * k, layout.shoulderR[1] * k, layout.shoulderR[2] * k];
+    layout.weapon = [layout.weapon[0] * k, layout.weapon[1] * k, layout.weapon[2] * k];
+    if (layout.glow) {
+      layout.glow = {
+        ...layout.glow,
+        pos: [layout.glow.pos[0] * k, layout.glow.pos[1] * k, layout.glow.pos[2] * k],
+        scale: [layout.glow.scale[0] * k, layout.glow.scale[1] * k, layout.glow.scale[2] * k],
+      };
+    }
+  }
+
   let triangles = 0;
   for (const e of entries) triangles += (e.geo.getIndex()?.count ?? 0) / 3;
 
@@ -2124,6 +2373,12 @@ export function createEnemyModel(classId: EnemyClassId): EnemyModelRig {
   const leftArm = new THREE.Group();
   const rightArm = new THREE.Group();
   const weaponPivot = new THREE.Group();
+  const weaponPrimary = new THREE.Group();
+  const weaponSecondary = new THREE.Group();
+  const weaponMelee = new THREE.Group();
+  weaponSecondary.visible = false;
+  weaponMelee.visible = false;
+  weaponPivot.add(weaponPrimary, weaponSecondary, weaponMelee);
 
   group.add(leftLeg, rightLeg, torso);
   torso.add(leftArm, rightArm, weaponPivot);
@@ -2135,7 +2390,6 @@ export function createEnemyModel(classId: EnemyClassId): EnemyModelRig {
   rightArm.position.set(L.shoulderR[0], L.shoulderR[1], L.shoulderR[2]);
   weaponPivot.position.set(L.weapon[0], L.weapon[1], L.weapon[2]);
 
-  // Only 2 per-enemy materials for hit-flash: uniform cloth + skin/mask.
   const clothMat = cloneUnshared(tpl.cloth);
   const skinMat = cloneUnshared(tpl.skin);
   const groups: Record<GroupKey, THREE.Group> = {
@@ -2144,7 +2398,9 @@ export function createEnemyModel(classId: EnemyClassId): EnemyModelRig {
     rightLeg,
     leftArm,
     rightArm,
-    weapon: weaponPivot,
+    weapon: weaponPrimary,
+    weaponSecondary,
+    weaponMelee,
   };
 
   const hitFlashMeshes: THREE.Mesh[] = [];
@@ -2193,6 +2449,12 @@ export function createEnemyModel(classId: EnemyClassId): EnemyModelRig {
 
   group.add(healthBarGroup);
 
+  const setWeaponSlot = (slot: EnemyWeaponSlot): void => {
+    weaponPrimary.visible = slot === 'primary';
+    weaponSecondary.visible = slot === 'secondary';
+    weaponMelee.visible = slot === 'melee';
+  };
+
   return {
     group,
     hitFlashMeshes,
@@ -2203,10 +2465,14 @@ export function createEnemyModel(classId: EnemyClassId): EnemyModelRig {
       rightArm,
       torso,
       weaponPivot,
+      weaponPrimary,
+      weaponSecondary,
+      weaponMelee,
       muzzleGlow,
     },
     healthBarFill,
     healthBarGroup,
+    setWeaponSlot,
   };
 }
 

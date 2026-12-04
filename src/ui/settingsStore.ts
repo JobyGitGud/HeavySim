@@ -79,12 +79,15 @@ function writeCookie(name: string, value: string): void {
 export function sanitizeSettings(input: Partial<GameSettings> | null | undefined): GameSettings {
   const raw = input && typeof input === 'object' ? input : {};
   return {
-    sensitivity: Math.round(readNumber(raw.sensitivity, DEFAULT_SETTINGS.sensitivity, 0.25, 10.0) * 100) / 100,
+    sensitivity: Math.round(readNumber(raw.sensitivity, DEFAULT_SETTINGS.sensitivity, 0.05, 30.0) * 100) / 100,
+    mYaw: Math.round(readNumber(raw.mYaw, DEFAULT_SETTINGS.mYaw, 0.005, 0.1) * 10000) / 10000,
+    mouseDpi: Math.round(readNumber(raw.mouseDpi, DEFAULT_SETTINGS.mouseDpi, 100, 12800)),
     fovDesired: Math.round(readNumber(raw.fovDesired, DEFAULT_SETTINGS.fovDesired, 70, 90)),
     viewmodelFov: Math.round(readNumber(raw.viewmodelFov, DEFAULT_SETTINGS.viewmodelFov, 54, 90)),
     drawViewmodel: readBoolean(raw.drawViewmodel, DEFAULT_SETTINGS.drawViewmodel),
     masterVolume: Math.round(readNumber(raw.masterVolume, DEFAULT_SETTINGS.masterVolume, 0, 1) * 100) / 100,
     minigunVolume: Math.round(readNumber(raw.minigunVolume, DEFAULT_SETTINGS.minigunVolume, 0, 1) * 100) / 100,
+    hitsoundEnabled: readBoolean(raw.hitsoundEnabled, DEFAULT_SETTINGS.hitsoundEnabled),
     hitsoundVolume: Math.round(readNumber(raw.hitsoundVolume, DEFAULT_SETTINGS.hitsoundVolume, 0, 1) * 100) / 100,
     crosshairStyle: readCrosshairStyle(raw.crosshairStyle, DEFAULT_SETTINGS.crosshairStyle),
     crosshairColor: readCrosshairColor(raw.crosshairColor, DEFAULT_SETTINGS.crosshairColor),

@@ -5,27 +5,33 @@ export type CrosshairStyle = 'cross' | 'dot' | 'circle-dot' | 'tf2-classic';
 export type GraphicsQuality = 'fast' | 'balanced' | 'high';
 
 export interface GameSettings {
-  sensitivity: number; // TF2 sensitivity (default 1.75; 1.5-2.0 recommended)
-  fovDesired: number; // 70..90 (default 90)
-  viewmodelFov: number; // 54..90 (default 70)
+  sensitivity: number;
+  mYaw: number;
+  mouseDpi: number;
+  fovDesired: number;
+  viewmodelFov: number;
   drawViewmodel: boolean;
-  masterVolume: number; // 0..1 (default 0.35, ear-safe)
-  minigunVolume: number; // 0..1 (default 0.35)
-  hitsoundVolume: number; // 0..1 (default 0.45)
+  masterVolume: number;
+  minigunVolume: number;
+  hitsoundEnabled: boolean;
+  hitsoundVolume: number;
   crosshairStyle: CrosshairStyle;
   crosshairColor: string;
-  crosshairSize: number; // 0.6..2.0
+  crosshairSize: number;
   combatTextBatching: boolean;
-  graphicsQuality: GraphicsQuality; // fast | balanced (default) | high
+  graphicsQuality: GraphicsQuality;
 }
 
 export const DEFAULT_SETTINGS: GameSettings = {
   sensitivity: 1.75,
+  mYaw: 0.022,
+  mouseDpi: 800,
   fovDesired: 90,
   viewmodelFov: 70,
   drawViewmodel: true,
   masterVolume: 0.35,
   minigunVolume: 0.35,
+  hitsoundEnabled: true,
   hitsoundVolume: 0.45,
   crosshairStyle: 'tf2-classic',
   crosshairColor: '#5dff7b',
@@ -99,7 +105,9 @@ export interface ArenaMap {
 
 // === Enemies ===
 
-export type EnemyClassId = 'scout' | 'soldier' | 'pyro' | 'demoman' | 'heavy';
+export type EnemyClassId = 'scout' | 'soldier' | 'pyro' | 'demoman' | 'heavy' | 'medic';
+
+export type EnemyWeaponSlot = 'primary' | 'secondary' | 'melee';
 
 export interface EnemyClassSpec {
   id: EnemyClassId;
