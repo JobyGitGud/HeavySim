@@ -2696,23 +2696,40 @@ body.is-arena-active {
   }
 
   .hs-modal-backdrop {
-    padding: 8px;
-    align-items: flex-end;
+    padding: 12px;
+    align-items: center;
   }
 
   .hs-modal-card {
-    max-height: 92vh;
-    padding: 18px 16px;
-    border-radius: 14px 14px 10px 10px;
+    max-height: 86vh;
+    padding: 18px 16px 20px;
+    border-radius: 14px;
   }
 
   .hs-cp-row {
-    grid-template-columns: 1.2fr 1fr 1fr;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px 12px;
+    padding: 10px 12px;
   }
 
+  .hs-cp-row > :first-child {
+    flex: 1 1 auto;
+    white-space: nowrap;
+  }
+
+  .hs-cp-row > :nth-child(2) {
+    color: var(--tf2-muted);
+    white-space: nowrap;
+  }
+
+  .hs-cp-row > :nth-child(3),
   .hs-cp-row > :nth-child(4),
   .hs-cp-row > :nth-child(5) {
-    display: none;
+    font-size: 12px;
+    white-space: nowrap;
   }
 
   .gameover-actions {
