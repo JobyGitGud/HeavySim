@@ -4,6 +4,7 @@ import {
   jsonResponse,
   resolveIdentity,
 } from '../../_lib/auth';
+import { isTurnstileEnabled } from '../../_lib/turnstile';
 import type { PagesHandler } from '../../_lib/types';
 
 interface RecentRunRow {
@@ -21,6 +22,7 @@ interface RecentRunRow {
 export const onRequestGet: PagesHandler = async ({ request, env }) => {
   const identity = await resolveIdentity(request, env.DB);
   const googleEnabled = Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET);
+  const turnstileSiteKey = isTurnstileEnabled(env) ? env.TURNSTILE_SITE_KEY || null : null;
 
   const headers = new Headers();
   if (identity.setGuestCookie) {
@@ -45,6 +47,7 @@ export const onRequestGet: PagesHandler = async ({ request, env }) => {
       {
         authenticated: true,
         googleEnabled,
+        turnstileSiteKey,
         account: {
           id: identity.account.id,
           username: identity.account.username,
@@ -87,6 +90,7 @@ export const onRequestGet: PagesHandler = async ({ request, env }) => {
     {
       authenticated: false,
       googleEnabled,
+      turnstileSiteKey,
       guest: {
         guestId: identity.guestId,
         displayName: formatGuestDisplayName(lastRunRow?.player_name, identity.guestId),

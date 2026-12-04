@@ -2,6 +2,7 @@ import {
   claimGuestRunsForAccount,
   createSessionCookie,
   getCareerStats,
+  hashClientIp,
   jsonResponse,
   normalizeUsername,
   readJsonBody,
@@ -10,16 +11,28 @@ import {
   stripGuestTag,
 } from '../../_lib/auth';
 import { hashPassword } from '../../_lib/crypto';
+import { checkSlidingWindowLimit, recordSecurityEvent } from '../../_lib/security';
+import { verifyTurnstileToken } from '../../_lib/turnstile';
 import type { PagesHandler } from '../../_lib/types';
 
 interface RegisterBody {
   username?: string;
   password?: string;
   displayName?: string;
+  turnstileToken?: string;
 }
 
 export const onRequestPost: PagesHandler = async ({ request, env }) => {
+  const ipHash = await hashClientIp(request, env);
+  if (await checkSlidingWindowLimit(env.DB, 'auth_register', ipHash, 60 * 60 * 1000, 6)) {
+    return jsonResponse({ error: 'Too many account sign-ups. Please try again later.' }, 429);
+  }
+
   const body = await readJsonBody<RegisterBody>(request);
+  const turnstile = await verifyTurnstileToken(body?.turnstileToken, request, env);
+  if (!turnstile.ok) {
+    return jsonResponse({ error: turnstile.error || 'Verification failed.' }, 403);
+  }
   const username = normalizeUsername(body?.username);
   if (!username) {
     return jsonResponse(
@@ -57,6 +70,7 @@ export const onRequestPost: PagesHandler = async ({ request, env }) => {
   )
     .bind(accountId, username, displayName, passwordHash, now, now)
     .run();
+  await recordSecurityEvent(env.DB, 'auth_register', ipHash);
 
   const claimedRuns = await claimGuestRunsForAccount(env.DB, identity.guestId, {
     id: accountId,

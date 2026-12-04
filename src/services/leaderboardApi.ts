@@ -91,6 +91,7 @@ export interface RecentRunItem {
 export interface MeResponse {
   authenticated: boolean;
   googleEnabled?: boolean;
+  turnstileSiteKey?: string | null;
   account?: AccountProfile;
   guest?: {
     guestId: string;
@@ -372,6 +373,7 @@ export async function registerAccount(input: {
   username: string;
   password: string;
   displayName?: string;
+  turnstileToken?: string;
 }): Promise<{ claimedRuns: number; me: MeResponse }> {
   const res = await apiJson<{ claimedRuns: number }>('/api/auth/register', {
     method: 'POST',
@@ -386,6 +388,7 @@ export async function loginAccount(input: {
   username: string;
   password: string;
   claimGuestRuns?: boolean;
+  turnstileToken?: string;
 }): Promise<{ claimedRuns: number; me: MeResponse }> {
   const res = await apiJson<{ claimedRuns: number }>('/api/auth/login', {
     method: 'POST',

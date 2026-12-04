@@ -47,7 +47,6 @@ function enterArena(mode: 'play' | 'settings'): void {
       onViewLeaderboard: landingEl ? () => showLanding(true) : undefined,
       onOpenAccountModal: () => leaderboardUi.openAccountModal(),
     });
-    (window as unknown as { __TF2_GAME__?: HeavyArenaGame }).__TF2_GAME__ = game;
   }
 
   if (mode === 'play') {

@@ -180,15 +180,20 @@ export async function evaluateRunAntiCheat(
     flags.push('server_clock_too_short_for_wave');
   }
 
+  if (sessionContext.serverElapsedSec > 6 * 60 * 60) {
+    flags.push('run_session_expired');
+  }
+
   if (wave > 1 && checkpoints.length < wave - 1) {
     flags.push('missing_wave_checkpoints');
   }
 
   let prevWave = 0;
-  let prevElapsed = -1;
-  let prevKills = -1;
-  let prevDamage = -1;
-  let prevShots = -1;
+  let prevElapsed = 0;
+  let prevKills = 0;
+  let prevDamage = 0;
+  let prevShots = 0;
+  let prevHits = 0;
   for (let i = 0; i < checkpoints.length; i++) {
     const cp = checkpoints[i];
     if (
@@ -197,9 +202,27 @@ export async function evaluateRunAntiCheat(
       cp.kills < prevKills ||
       cp.damage < prevDamage ||
       cp.shotsFired < prevShots ||
+      cp.shotsHit < prevHits ||
       cp.shotsHit > cp.shotsFired
     ) {
       flags.push('checkpoint_order_invalid');
+      break;
+    }
+    const waveDeltaKills = cp.kills - prevKills;
+    const waveDeltaHits = cp.shotsHit - prevHits;
+    const waveDeltaDmg = cp.damage - prevDamage;
+    const waveDeltaTime = cp.elapsedSec - prevElapsed;
+    const expectedWaveEnemies = waveEnemyCount(cp.wave);
+    if (waveDeltaKills > expectedWaveEnemies + 2) {
+      flags.push('checkpoint_wave_kills_exceeded');
+      break;
+    }
+    if (waveDeltaDmg > Math.ceil(waveDeltaHits * 14.5 + 35)) {
+      flags.push('checkpoint_damage_per_hit_exceeded');
+      break;
+    }
+    if (cp.wave > 1 && waveDeltaTime < 1.5) {
+      flags.push('checkpoint_wave_duration_too_short');
       break;
     }
     prevWave = cp.wave;
@@ -207,6 +230,7 @@ export async function evaluateRunAntiCheat(
     prevKills = cp.kills;
     prevDamage = cp.damage;
     prevShots = cp.shotsFired;
+    prevHits = cp.shotsHit;
   }
 
   if (checkpoints.length > 0) {

@@ -28,6 +28,9 @@ export interface Env {
   GOOGLE_CLIENT_SECRET?: string;
   GOOGLE_TOKEN_URL?: string;
   GOOGLE_USERINFO_URL?: string;
+  TURNSTILE_SITE_KEY?: string;
+  TURNSTILE_SECRET_KEY?: string;
+  TURNSTILE_VERIFY_URL?: string;
 }
 
 export interface PagesContext {
