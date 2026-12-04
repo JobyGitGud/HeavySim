@@ -39,6 +39,7 @@ export interface WaveInfo {
 }
 
 type ProjectileKind = 'rocket' | 'pipe' | 'sticky' | 'flame' | 'pellet' | 'bullet' | 'pistol' | 'syringe';
+type AerialMode = 'none' | 'rj_bomb' | 'sticky_jump' | 'scout_air';
 
 interface EnemyEntity {
   id: number;
@@ -70,6 +71,17 @@ interface EnemyEntity {
   jumpCooldown: number;
   doubleJumpPending: boolean;
   doubleJumpDelay: number;
+  aerialMode: AerialMode;
+  airStrafeDir: number;
+  airTime: number;
+  crouchTucked: boolean;
+  bombShotsLeft: number;
+  bombShotCooldown: number;
+  recentHitTime: number;
+  stickyJumpState: 'none' | 'arming';
+  stickyJumpTimer: number;
+  stickyJumpPos: THREE.Vector3;
+  stickyJumpMesh: THREE.Mesh | null;
 
   activeSlot: EnemyWeaponSlot;
   primaryClip: number;
@@ -116,6 +128,13 @@ const WAVE_INTERMISSION_SEC = 3.5;
 const MIN_SPAWN_DIST_FROM_PLAYER = 380;
 const HIT_FLASH_DURATION = 0.08;
 const DEATH_DURATION = 0.65;
+const BOT_AIR_ACCEL = 10.0;
+const BOT_AIR_WISH_CAP = 30.0;
+const BOT_GROUND_JUMP_Z = 283.0;
+const SCOUT_AIRDASH_Z = 268.328;
+const SCOUT_AIRDASH_SPEED = 400.0;
+const STICKY_JUMP_ARM_SEC = 0.7;
+const ROCKET_BOMB_INTERVAL_SEC = 0.8;
 
 // Shared projectile geometries & materials
 const ROCKET_BODY_GEO = new THREE.CylinderGeometry(2.6, 2.2, 16, 8);
@@ -394,7 +413,8 @@ export class EnemyManager {
     playerEyePos: THREE.Vector3,
     colliders: MapCollider[],
     spawnPoints: SpawnPoint[],
-    callbacks: EnemyManagerCallbacks
+    callbacks: EnemyManagerCallbacks,
+    playerAimDir?: THREE.Vector3
   ): void {
     const clampedDt = Math.min(dt, 0.05);
 
@@ -430,7 +450,15 @@ export class EnemyManager {
 
     for (let i = 0; i < livingCount; i++) {
       const enemy = this.livingScratch[i];
-      this.prepareLivingEnemyMotion(enemy, clampedDt, playerFeetPos, playerEyePos, callbacks);
+      this.prepareLivingEnemyMotion(
+        enemy,
+        clampedDt,
+        playerFeetPos,
+        playerEyePos,
+        colliders,
+        callbacks,
+        playerAimDir
+      );
       if (useWasmStep) {
         const o = i * ENEMY_STEP_STRIDE;
         stepBuf[o] = enemy.pos.x;
@@ -585,8 +613,8 @@ export class EnemyManager {
 
     const resolvedDamage = typeof damage === 'function' ? damage(bestT) : damage;
 
-    // Apply damage
     bestEnemy.hp -= resolvedDamage;
+    bestEnemy.recentHitTime = bestEnemy.age;
     bestEnemy.hitFlashTimer = HIT_FLASH_DURATION;
     this.setEnemyHitFlash(bestEnemy, 1.0);
 
@@ -619,6 +647,7 @@ export class EnemyManager {
       if (bestEnemy.healBeamMesh) {
         bestEnemy.healBeamMesh.visible = false;
       }
+      this.clearStickyJumpVisual(bestEnemy);
       if (bestEnemy.rig.animParts.muzzleGlow) {
         (bestEnemy.rig.animParts.muzzleGlow.material as THREE.MeshBasicMaterial).opacity = 0;
       }
@@ -868,12 +897,25 @@ export class EnemyManager {
       attackCooldown: 0.75 + Math.random() * 0.8,
       jumpCooldown:
         classId === 'scout'
-          ? 1.4 + Math.random() * 1.8
+          ? 1.1 + Math.random() * 1.4
           : classId === 'soldier'
-            ? 3.8 + Math.random() * 3.5
-            : 99,
+            ? 2.8 + Math.random() * 2.6
+            : classId === 'demoman'
+              ? 3.8 + Math.random() * 2.8
+              : 99,
       doubleJumpPending: false,
       doubleJumpDelay: 0,
+      aerialMode: 'none',
+      airStrafeDir: Math.random() < 0.5 ? -1 : 1,
+      airTime: 0,
+      crouchTucked: false,
+      bombShotsLeft: 0,
+      bombShotCooldown: 0,
+      recentHitTime: -10,
+      stickyJumpState: 'none',
+      stickyJumpTimer: 0,
+      stickyJumpPos: new THREE.Vector3(),
+      stickyJumpMesh: null,
 
       activeSlot: initialSlot,
       primaryClip: CLASS_PRIMARY_CLIP[classId],
@@ -895,12 +937,130 @@ export class EnemyManager {
     this.enemies.push(enemy);
   }
 
+  private clearStickyJumpVisual(enemy: EnemyEntity): void {
+    if (enemy.stickyJumpMesh) {
+      this.projectileRoot.remove(enemy.stickyJumpMesh);
+      enemy.stickyJumpMesh = null;
+    }
+    enemy.stickyJumpState = 'none';
+    enemy.stickyJumpTimer = 0;
+  }
+
+  private applySourceAirStrafe(
+    enemy: EnemyEntity,
+    strafeDir: number,
+    wishSpeed: number,
+    fallbackX: number,
+    fallbackZ: number,
+    dt: number
+  ): void {
+    const horizSpeed = Math.hypot(enemy.vel.x, enemy.vel.z);
+    let wishX: number;
+    let wishZ: number;
+    if (horizSpeed > 35) {
+      const fwdX = enemy.vel.x / horizSpeed;
+      const fwdZ = enemy.vel.z / horizSpeed;
+      wishX = -fwdZ * strafeDir;
+      wishZ = fwdX * strafeDir;
+    } else {
+      wishX = fallbackX * strafeDir;
+      wishZ = fallbackZ * strafeDir;
+    }
+    const wishLen = Math.hypot(wishX, wishZ);
+    if (wishLen < 1e-4) return;
+    wishX /= wishLen;
+    wishZ /= wishLen;
+
+    const cappedWish = Math.min(wishSpeed, BOT_AIR_WISH_CAP);
+    const currentSpeed = enemy.vel.x * wishX + enemy.vel.z * wishZ;
+    const addSpeed = cappedWish - currentSpeed;
+    if (addSpeed <= 0) return;
+
+    const accelSpeed = Math.min(addSpeed, BOT_AIR_ACCEL * wishSpeed * dt);
+    enemy.vel.x += accelSpeed * wishX;
+    enemy.vel.z += accelSpeed * wishZ;
+  }
+
+  private findNearbyWallNormal(
+    enemy: EnemyEntity,
+    colliders: MapCollider[],
+    outNormal: THREE.Vector3
+  ): boolean {
+    const probe = 86;
+    const px = enemy.pos.x;
+    const py = enemy.pos.y + 32;
+    const pz = enemy.pos.z;
+    const limit = TF2.ARENA_HALF_SIZE - probe;
+
+    if (px > limit) {
+      outNormal.set(-1, 0, 0);
+      return true;
+    }
+    if (px < -limit) {
+      outNormal.set(1, 0, 0);
+      return true;
+    }
+    if (pz > limit) {
+      outNormal.set(0, 0, -1);
+      return true;
+    }
+    if (pz < -limit) {
+      outNormal.set(0, 0, 1);
+      return true;
+    }
+
+    let bestDist = probe;
+    let found = false;
+    for (let i = 0; i < colliders.length; i++) {
+      const c = colliders[i];
+      if (c.kind !== 'box' || c.maxY < py + 24 || c.minY > py) continue;
+      if (pz >= c.minZ - 24 && pz <= c.maxZ + 24) {
+        const dLeft = c.minX - px;
+        if (dLeft > 0 && dLeft < bestDist) {
+          bestDist = dLeft;
+          outNormal.set(-1, 0, 0);
+          found = true;
+        }
+        const dRight = px - c.maxX;
+        if (dRight > 0 && dRight < bestDist) {
+          bestDist = dRight;
+          outNormal.set(1, 0, 0);
+          found = true;
+        }
+      }
+      if (px >= c.minX - 24 && px <= c.maxX + 24) {
+        const dFront = c.minZ - pz;
+        if (dFront > 0 && dFront < bestDist) {
+          bestDist = dFront;
+          outNormal.set(0, 0, -1);
+          found = true;
+        }
+        const dBack = pz - c.maxZ;
+        if (dBack > 0 && dBack < bestDist) {
+          bestDist = dBack;
+          outNormal.set(0, 0, 1);
+          found = true;
+        }
+      }
+    }
+    return found;
+  }
+
+  private applySelfBlastDamage(enemy: EnemyEntity, amount: number): void {
+    const minRemaining = 25;
+    if (enemy.hp <= minRemaining) return;
+    enemy.hp = Math.max(minRemaining, enemy.hp - amount);
+    this.updateHealthBarVisual(enemy);
+  }
+
   private prepareLivingEnemyMotion(
     enemy: EnemyEntity,
     dt: number,
     playerFeetPos: THREE.Vector3,
     playerEyePos: THREE.Vector3,
-    callbacks: EnemyManagerCallbacks
+    colliders: MapCollider[],
+    callbacks: EnemyManagerCallbacks,
+    playerAimDir?: THREE.Vector3
   ): void {
     enemy.age += dt;
     enemy.wasGrounded = enemy.grounded;
@@ -980,10 +1140,30 @@ export class EnemyManager {
         moveStrafe = enemy.strafeDir * 0.95;
       }
     } else if (enemy.classId === 'demoman') {
-      if (horizDist > 540) moveForward = 0.75;
-      else if (horizDist < 240) moveForward = -0.5;
-      else moveForward = 0.08;
-      moveStrafe = enemy.strafeDir * 0.82;
+      if (enemy.stickyJumpState === 'arming') {
+        const sDx = enemy.stickyJumpPos.x - enemy.pos.x;
+        const sDz = enemy.stickyJumpPos.z - enemy.pos.z;
+        const sDist = Math.hypot(sDx, sDz);
+        if (sDist > 36) {
+          const sx = sDx / sDist;
+          const sz = sDz / sDist;
+          moveForward = sx * dirToX + sz * dirToZ;
+          moveStrafe = sx * rightX + sz * rightZ;
+        } else {
+          moveForward = 0.85;
+          moveStrafe = enemy.strafeDir * 0.25;
+        }
+        speedMult = 0.88;
+      } else if (horizDist > 540) {
+        moveForward = 0.75;
+        moveStrafe = enemy.strafeDir * 0.82;
+      } else if (horizDist < 240) {
+        moveForward = -0.5;
+        moveStrafe = enemy.strafeDir * 0.82;
+      } else {
+        moveForward = 0.08;
+        moveStrafe = enemy.strafeDir * 0.82;
+      }
     } else if (enemy.classId === 'medic') {
       const pocket = this.findMedicHealTarget(enemy);
       if (pocket) {
@@ -1053,41 +1233,214 @@ export class EnemyManager {
     }
 
     const targetSpeed = enemy.spec.moveSpeed * speedMult;
-    const accel = enemy.grounded ? 9.5 : 2.8;
-    const blend = Math.min(1, accel * dt);
-    enemy.vel.x += (wishX * targetSpeed - enemy.vel.x) * blend;
-    enemy.vel.z += (wishZ * targetSpeed - enemy.vel.z) * blend;
+    if (enemy.grounded) {
+      const blend = Math.min(1, 9.5 * dt);
+      enemy.vel.x += (wishX * targetSpeed - enemy.vel.x) * blend;
+      enemy.vel.z += (wishZ * targetSpeed - enemy.vel.z) * blend;
+      enemy.airTime = 0;
+    } else {
+      enemy.airTime += dt;
+      if (enemy.aerialMode === 'rj_bomb' || enemy.aerialMode === 'sticky_jump') {
+        const crossToPlayer = enemy.vel.x * dirToZ - enemy.vel.z * dirToX;
+        const steerSign = Math.abs(crossToPlayer) > 35 ? (crossToPlayer > 0 ? 1 : -1) : enemy.airStrafeDir;
+        enemy.airStrafeDir = steerSign;
+        this.applySourceAirStrafe(enemy, enemy.airStrafeDir, enemy.spec.moveSpeed, rightX, rightZ, dt);
+      } else if (enemy.aerialMode === 'scout_air') {
+        this.applySourceAirStrafe(enemy, enemy.airStrafeDir, SCOUT_AIRDASH_SPEED, rightX, rightZ, dt);
+      } else {
+        this.applySourceAirStrafe(enemy, enemy.strafeDir, targetSpeed, wishX, wishZ, dt);
+      }
+    }
 
     if (enemy.classId === 'scout') {
       enemy.jumpCooldown -= dt;
-      if (enemy.grounded && enemy.jumpCooldown <= 0 && horizDist < 720) {
-        enemy.vel.y = 295;
+      if (enemy.grounded && enemy.jumpCooldown <= 0 && horizDist < 760) {
+        const hSpd = Math.hypot(enemy.vel.x, enemy.vel.z);
+        if (hSpd < SCOUT_AIRDASH_SPEED * 0.85) {
+          enemy.vel.x = wishX * SCOUT_AIRDASH_SPEED;
+          enemy.vel.z = wishZ * SCOUT_AIRDASH_SPEED;
+        }
+        enemy.vel.y = BOT_GROUND_JUMP_Z;
         enemy.grounded = false;
+        enemy.aerialMode = 'scout_air';
+        enemy.airStrafeDir = enemy.strafeDir;
+        enemy.airTime = 0;
         enemy.doubleJumpPending = true;
-        enemy.doubleJumpDelay = 0.26 + Math.random() * 0.14;
-        enemy.jumpCooldown = 2.1 + Math.random() * 1.9;
+        enemy.doubleJumpDelay = 0.34 + Math.random() * 0.18;
+        enemy.jumpCooldown = 1.65 + Math.random() * 1.45;
       } else if (!enemy.grounded && enemy.doubleJumpPending) {
         enemy.doubleJumpDelay -= dt;
-        if (enemy.doubleJumpDelay <= 0) {
+        const wasRecentlyHit = enemy.age - enemy.recentHitTime < 0.22 && enemy.airTime > 0.08;
+        let crosshairThreat = false;
+        if (playerAimDir && enemy.airTime > 0.14 && horizDist < 700) {
+          const sx = enemy.pos.x - playerEyePos.x;
+          const sy = enemy.pos.y + enemy.spec.height * 0.55 - playerEyePos.y;
+          const sz = enemy.pos.z - playerEyePos.z;
+          const sLen = Math.hypot(sx, sy, sz);
+          if (sLen > 1) {
+            const aimDot = (sx * playerAimDir.x + sy * playerAimDir.y + sz * playerAimDir.z) / sLen;
+            crosshairThreat = aimDot > 0.968;
+          }
+        }
+        if (wasRecentlyHit || crosshairThreat || enemy.doubleJumpDelay <= 0 || enemy.vel.y < -55) {
           enemy.doubleJumpPending = false;
-          enemy.vel.y = 280;
-          enemy.strafeDir *= -1;
-          enemy.vel.x = (rightX * enemy.strafeDir * 0.85 + dirToX * 0.25) * enemy.spec.moveSpeed;
-          enemy.vel.z = (rightZ * enemy.strafeDir * 0.85 + dirToZ * 0.25) * enemy.spec.moveSpeed;
+          const currentLat = enemy.vel.x * rightX + enemy.vel.z * rightZ;
+          const escapeSign =
+            Math.abs(currentLat) > 40 ? (currentLat > 0 ? -1 : 1) : -enemy.airStrafeDir;
+          enemy.strafeDir = escapeSign;
+          enemy.airStrafeDir = escapeSign;
+          const fwdBias = horizDist > 340 ? 0.34 : horizDist < 190 ? -0.32 : 0.1;
+          let dodgeX = rightX * escapeSign * 0.94 + dirToX * fwdBias;
+          let dodgeZ = rightZ * escapeSign * 0.94 + dirToZ * fwdBias;
+          const dLen = Math.hypot(dodgeX, dodgeZ);
+          if (dLen > 1e-4) {
+            dodgeX /= dLen;
+            dodgeZ /= dLen;
+          }
+          enemy.vel.x = dodgeX * SCOUT_AIRDASH_SPEED;
+          enemy.vel.z = dodgeZ * SCOUT_AIRDASH_SPEED;
+          enemy.vel.y = SCOUT_AIRDASH_Z;
         }
       }
     } else if (enemy.classId === 'soldier') {
       enemy.jumpCooldown -= dt;
-      if (enemy.grounded && enemy.jumpCooldown <= 0 && horizDist > 260 && horizDist < 820) {
-        enemy.vel.y = 435;
-        enemy.grounded = false;
-        enemy.vel.x = (dirToX * 0.55 + rightX * enemy.strafeDir * 0.8) * 320;
-        enemy.vel.z = (dirToZ * 0.55 + rightZ * enemy.strafeDir * 0.8) * 320;
-        enemy.jumpCooldown = 5.5 + Math.random() * 3.2;
+      if (
+        enemy.grounded &&
+        enemy.jumpCooldown <= 0 &&
+        enemy.hp > 75 &&
+        enemy.primaryClip >= 2 &&
+        horizDist > 250 &&
+        horizDist < 960
+      ) {
+        const wallNormal = _vC;
+        const nearWall = this.findNearbyWallNormal(enemy, colliders, wallNormal);
+        const canWallSkip = nearWall && wallNormal.x * dirToX + wallNormal.z * dirToZ > -0.25;
 
-        const blastPos = _vE.set(enemy.pos.x, enemy.pos.y + 8, enemy.pos.z);
+        let launchX: number;
+        let launchZ: number;
+        let horizSpeed: number;
+        let vertSpeed: number;
+        const blastPos = _vE;
+
+        if (canWallSkip) {
+          launchX = wallNormal.x * 0.6 + dirToX * 0.55 + rightX * enemy.strafeDir * 0.35;
+          launchZ = wallNormal.z * 0.6 + dirToZ * 0.55 + rightZ * enemy.strafeDir * 0.35;
+          horizSpeed = 720 + Math.random() * 150;
+          vertSpeed = 355 + Math.random() * 85;
+          blastPos.set(
+            enemy.pos.x - wallNormal.x * 26,
+            enemy.pos.y + 26,
+            enemy.pos.z - wallNormal.z * 26
+          );
+        } else {
+          launchX = dirToX * 0.8 + rightX * enemy.strafeDir * 0.58;
+          launchZ = dirToZ * 0.8 + rightZ * enemy.strafeDir * 0.58;
+          horizSpeed = 590 + Math.random() * 160;
+          vertSpeed = 485 + Math.random() * 110;
+          blastPos.set(
+            enemy.pos.x - launchX * 22,
+            enemy.pos.y + 4,
+            enemy.pos.z - launchZ * 22
+          );
+        }
+
+        const lLen = Math.hypot(launchX, launchZ);
+        if (lLen > 1e-4) {
+          launchX /= lLen;
+          launchZ /= lLen;
+        }
+
+        this.setEnemyWeaponSlot(enemy, 'primary');
+        enemy.primaryClip = Math.max(0, enemy.primaryClip - 1);
+        enemy.weaponKick = 1.0;
+        this.applySelfBlastDamage(enemy, 34);
+
+        enemy.vel.x = launchX * horizSpeed;
+        enemy.vel.z = launchZ * horizSpeed;
+        enemy.vel.y = vertSpeed;
+        enemy.grounded = false;
+        enemy.crouchTucked = true;
+        enemy.aerialMode = 'rj_bomb';
+        enemy.airStrafeDir = enemy.strafeDir;
+        enemy.airTime = 0;
+        enemy.bombShotsLeft = Math.min(2, enemy.primaryClip);
+        enemy.bombShotCooldown = 0.28;
+        enemy.attackCooldown = 0.35;
+        enemy.jumpCooldown = 5.2 + Math.random() * 3.2;
+
         const distToPlayer = blastPos.distanceTo(playerEyePos);
-        callbacks.onExplosion(blastPos, 72, distToPlayer);
+        callbacks.onExplosion(blastPos, 121, distToPlayer);
+        callbacks.onEnemyFire?.('soldier', distToPlayer, 'primary');
+      }
+    } else if (enemy.classId === 'demoman') {
+      enemy.jumpCooldown -= dt;
+      if (enemy.stickyJumpState === 'arming') {
+        enemy.stickyJumpTimer -= dt;
+        const distToSticky = Math.hypot(
+          enemy.pos.x - enemy.stickyJumpPos.x,
+          enemy.pos.z - enemy.stickyJumpPos.z
+        );
+        if (enemy.stickyJumpMesh) {
+          const armFrac = 1 - Math.max(0, enemy.stickyJumpTimer / STICKY_JUMP_ARM_SEC);
+          const flashFreq = armFrac > 0.78 ? 42 : 16;
+          enemy.stickyJumpMesh.scale.setScalar(1.0 + Math.sin(enemy.age * flashFreq) * 0.22);
+        }
+        if (distToSticky > 240 || enemy.hp <= 55) {
+          this.clearStickyJumpVisual(enemy);
+          enemy.jumpCooldown = 2.4;
+        } else if (enemy.stickyJumpTimer <= 0) {
+          const blastPos = _vE.copy(enemy.stickyJumpPos);
+          this.clearStickyJumpVisual(enemy);
+
+          let launchX = dirToX * 0.84 + rightX * enemy.strafeDir * 0.52;
+          let launchZ = dirToZ * 0.84 + rightZ * enemy.strafeDir * 0.52;
+          const lLen = Math.hypot(launchX, launchZ);
+          if (lLen > 1e-4) {
+            launchX /= lLen;
+            launchZ /= lLen;
+          }
+          const horizSpeed = 740 + Math.random() * 170;
+          const vertSpeed = 445 + Math.random() * 105;
+
+          this.applySelfBlastDamage(enemy, 52);
+          enemy.vel.x = launchX * horizSpeed;
+          enemy.vel.z = launchZ * horizSpeed;
+          enemy.vel.y = vertSpeed;
+          enemy.grounded = false;
+          enemy.crouchTucked = true;
+          enemy.aerialMode = 'sticky_jump';
+          enemy.airStrafeDir = enemy.strafeDir;
+          enemy.airTime = 0;
+          enemy.bombShotsLeft = 1;
+          enemy.bombShotCooldown = 0.36;
+          enemy.attackCooldown = 0.42;
+          enemy.jumpCooldown = 6.4 + Math.random() * 3.4;
+
+          const distToPlayer = blastPos.distanceTo(playerEyePos);
+          callbacks.onExplosion(blastPos, 146, distToPlayer);
+        }
+      } else if (
+        enemy.grounded &&
+        enemy.jumpCooldown <= 0 &&
+        enemy.hp > 95 &&
+        horizDist > 320 &&
+        horizDist < 980
+      ) {
+        this.setEnemyWeaponSlot(enemy, 'secondary');
+        enemy.weaponKick = 0.75;
+        enemy.stickyJumpPos.set(
+          enemy.pos.x + dirToX * 110,
+          enemy.pos.y + 4.5,
+          enemy.pos.z + dirToZ * 110
+        );
+        const stickyMesh = new THREE.Mesh(STICKY_GEO, STICKY_MAT);
+        stickyMesh.position.copy(enemy.stickyJumpPos);
+        this.projectileRoot.add(stickyMesh);
+        enemy.stickyJumpMesh = stickyMesh;
+        enemy.stickyJumpState = 'arming';
+        enemy.stickyJumpTimer = STICKY_JUMP_ARM_SEC;
+        enemy.attackCooldown = STICKY_JUMP_ARM_SEC + 0.25;
+        callbacks.onEnemyFire?.('demoman', enemy.pos.distanceTo(playerEyePos), 'secondary');
       }
     }
 
@@ -1110,10 +1463,22 @@ export class EnemyManager {
     colliders: MapCollider[],
     callbacks: EnemyManagerCallbacks
   ): void {
+    if (enemy.grounded && !enemy.wasGrounded) {
+      const wasSoldierBomb = enemy.classId === 'soldier' && enemy.aerialMode === 'rj_bomb';
+      enemy.aerialMode = 'none';
+      enemy.crouchTucked = false;
+      enemy.bombShotsLeft = 0;
+      enemy.bombShotCooldown = 0;
+      if (wasSoldierBomb && enemy.primaryClip <= 1 && horizDist < 460) {
+        enemy.attackCooldown = Math.min(enemy.attackCooldown, 0.32);
+      }
+    }
+
     if (hitWall && enemy.avoidTimer <= 0) {
       enemy.avoidDir = -enemy.strafeDir;
       enemy.avoidTimer = 0.65;
       enemy.strafeDir *= -1;
+      enemy.airStrafeDir *= -1;
     }
 
     enemy.stuckTimer += dt;
@@ -1415,26 +1780,37 @@ export class EnemyManager {
       const weightRoll = enemy.classId === 'heavy' ? phaseSin * 0.065 * speedNorm : 0;
       torso.rotation.z += (targetBank + weightRoll - torso.rotation.z) * Math.min(1, 10 * dt);
     } else if (!enemy.grounded) {
-      if (enemy.classId === 'scout') {
-        leftLeg.rotation.x = 0.72;
-        rightLeg.rotation.x = -0.45;
-        leftArm.rotation.x = -0.35;
-        rightArm.rotation.x = -0.25;
-      } else if (enemy.classId === 'soldier') {
-        leftLeg.rotation.x = 0.58;
-        rightLeg.rotation.x = 0.48;
-        leftArm.rotation.x = -0.22;
+      if (enemy.crouchTucked) {
+        leftLeg.rotation.x = 0.94;
+        rightLeg.rotation.x = 0.84;
+        leftArm.rotation.x = -0.32;
+        rightArm.rotation.x = -0.36;
+        torso.position.y = restY - 4.2;
+        const airBank = enemy.airStrafeDir * 0.22;
+        torso.rotation.x += (0.24 - torso.rotation.x) * Math.min(1, 10 * dt);
+        torso.rotation.y *= 1 - Math.min(1, 8 * dt);
+        torso.rotation.z += (airBank - torso.rotation.z) * Math.min(1, 10 * dt);
+      } else if (enemy.classId === 'scout') {
+        const kickSign = enemy.doubleJumpPending ? 1 : -1;
+        leftLeg.rotation.x = 0.74 * kickSign;
+        rightLeg.rotation.x = -0.52 * kickSign;
+        leftArm.rotation.x = -0.38;
         rightArm.rotation.x = -0.28;
+        torso.position.y = restY + 1.4;
+        const scoutBank = enemy.airStrafeDir * 0.18;
+        torso.rotation.x += (0.14 - torso.rotation.x) * Math.min(1, 10 * dt);
+        torso.rotation.y *= 1 - Math.min(1, 8 * dt);
+        torso.rotation.z += (scoutBank - torso.rotation.z) * Math.min(1, 10 * dt);
       } else {
         leftLeg.rotation.x = 0.42;
         rightLeg.rotation.x = -0.32;
         leftArm.rotation.x = -0.25;
         rightArm.rotation.x = -0.25;
+        torso.position.y = restY + 1.2;
+        torso.rotation.x += (targetLean - torso.rotation.x) * Math.min(1, 8 * dt);
+        torso.rotation.y *= 1 - Math.min(1, 8 * dt);
+        torso.rotation.z += (targetBank - torso.rotation.z) * Math.min(1, 8 * dt);
       }
-      torso.position.y = restY + 1.2;
-      torso.rotation.x += (targetLean - torso.rotation.x) * Math.min(1, 8 * dt);
-      torso.rotation.y *= 1 - Math.min(1, 8 * dt);
-      torso.rotation.z += (targetBank - torso.rotation.z) * Math.min(1, 8 * dt);
     } else {
       const damp = Math.min(1, 10 * dt);
       leftLeg.rotation.x *= 1 - damp;
@@ -1457,7 +1833,8 @@ export class EnemyManager {
       weaponPivot.rotation.x = -swingArc * 1.1;
       weaponPivot.rotation.z = swingArc * 0.45;
     } else {
-      weaponPivot.rotation.x = -enemy.weaponKick * 0.24;
+      const bombPitch = enemy.crouchTucked ? 0.26 : 0;
+      weaponPivot.rotation.x = bombPitch - enemy.weaponKick * 0.24;
       if (enemy.classId === 'heavy' && enemy.activeSlot === 'primary' && enemy.heavyPhase !== 'idle') {
         const vib = enemy.heavyPhase === 'firing' ? 0.8 : 0.35;
         weaponPivot.rotation.z = Math.sin(enemy.age * 45) * 0.06 * vib;
@@ -1651,6 +2028,89 @@ export class EnemyManager {
       }
     }
 
+    if (
+      !enemy.grounded &&
+      enemy.aerialMode === 'rj_bomb' &&
+      enemy.classId === 'soldier' &&
+      enemy.bombShotsLeft > 0 &&
+      enemy.primaryClip > 0
+    ) {
+      enemy.bombShotCooldown -= dt;
+      if (enemy.bombShotCooldown <= 0 && this.hasLineOfSight(muzzlePos, targetPos, colliders)) {
+        this.setEnemyWeaponSlot(enemy, 'primary');
+        enemy.weaponKick = 1.0;
+        enemy.primaryClip--;
+        enemy.bombShotsLeft--;
+        const aimPos = _vC.set(playerFeetPos.x, playerFeetPos.y + 18, playerFeetPos.z);
+        _rayDir.subVectors(aimPos, muzzlePos).normalize();
+        _rayDir.x += (Math.random() - 0.5) * 0.022;
+        _rayDir.y += (Math.random() - 0.5) * 0.018;
+        _rayDir.z += (Math.random() - 0.5) * 0.022;
+        _rayDir.normalize();
+        this.spawnProjectile(
+          'rocket',
+          muzzlePos,
+          _vD.copy(_rayDir).multiplyScalar(1100),
+          0,
+          146,
+          44,
+          38,
+          0,
+          enemy.spec.displayName
+        );
+        callbacks.onEnemyFire?.(enemy.classId, muzzlePos.distanceTo(playerEyePos), 'primary');
+        enemy.bombShotCooldown = ROCKET_BOMB_INTERVAL_SEC;
+        enemy.attackCooldown = ROCKET_BOMB_INTERVAL_SEC;
+        if (enemy.primaryClip <= 0) {
+          enemy.reloadTimer = 2.6;
+        }
+        return;
+      }
+    }
+
+    if (
+      !enemy.grounded &&
+      enemy.aerialMode === 'sticky_jump' &&
+      enemy.classId === 'demoman' &&
+      enemy.bombShotsLeft > 0 &&
+      enemy.primaryClip > 0
+    ) {
+      enemy.bombShotCooldown -= dt;
+      if (enemy.bombShotCooldown <= 0 && this.hasLineOfSight(muzzlePos, targetPos, colliders)) {
+        this.setEnemyWeaponSlot(enemy, 'primary');
+        enemy.weaponKick = 0.95;
+        enemy.primaryClip--;
+        enemy.bombShotsLeft--;
+        const pipeSpeed = 1100;
+        const pipeGravity = TF2.GRAVITY * 0.82;
+        const flightTime = Math.max(0.14, Math.min(0.95, horizDist / pipeSpeed));
+        const vel = _vD.set(
+          (targetPos.x - muzzlePos.x) / flightTime,
+          (targetPos.y - muzzlePos.y + 0.5 * pipeGravity * flightTime * flightTime) / flightTime,
+          (targetPos.z - muzzlePos.z) / flightTime
+        );
+        if (vel.length() > pipeSpeed) vel.setLength(pipeSpeed);
+        this.spawnProjectile(
+          'pipe',
+          muzzlePos,
+          vel,
+          pipeGravity,
+          135,
+          40,
+          34,
+          1,
+          enemy.spec.displayName
+        );
+        callbacks.onEnemyFire?.(enemy.classId, muzzlePos.distanceTo(playerEyePos), 'primary');
+        enemy.bombShotCooldown = 0.7;
+        enemy.attackCooldown = 0.9;
+        if (enemy.primaryClip <= 0) {
+          enemy.reloadTimer = 2.4;
+        }
+        return;
+      }
+    }
+
     enemy.attackCooldown -= dt;
     if (enemy.attackCooldown > 0) return;
 
@@ -1753,9 +2213,9 @@ export class EnemyManager {
         this.spawnProjectile(
           'rocket',
           muzzlePos,
-          _vD.copy(_rayDir).multiplyScalar(950),
+          _vD.copy(_rayDir).multiplyScalar(1100),
           0,
-          140,
+          146,
           40,
           36,
           0,
@@ -2373,6 +2833,7 @@ export class EnemyManager {
   }
 
   private cleanupEnemyModel(enemy: EnemyEntity): void {
+    this.clearStickyJumpVisual(enemy);
     if (enemy.healBeamMesh) {
       this.projectileRoot.remove(enemy.healBeamMesh);
       enemy.healBeamMesh = null;

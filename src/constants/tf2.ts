@@ -19,9 +19,10 @@ export const TF2 = {
   PLAYER_EYE_CROUCH: 48,
   STEP_HEIGHT: 18, // Source sv_stepsize
 
-  SPEED_WALK: 230, // Heavy unrevved forward/strafe (77%)
-  SPEED_REVVED: 110, // Heavy spun-up forward/strafe (37%)
-  SPEED_CROUCH: 76.67, // Heavy crouched speed
+  SPEED_WALK: 230,
+  SPEED_SLOW_WALK: 115,
+  SPEED_REVVED: 110,
+  SPEED_CROUCH: 76.67,
   BACKWARD_MULTIPLIER: 0.9, // Source backwards movement factor
 
   GRAVITY: 800, // sv_gravity

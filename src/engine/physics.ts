@@ -6,7 +6,7 @@ import type { InputState } from './input';
 export type PlayerMoveInput = Pick<
   InputState,
   'forward' | 'right' | 'jumpHeld' | 'jumpPressed' | 'crouch'
->;
+> & { walk?: boolean };
 
 export interface PhysicsStepEvents {
   jumped: boolean;
@@ -134,12 +134,13 @@ export class PlayerPhysics {
       wishZ = 0;
     }
 
-    // Determine Heavy max ground speed (230 unrevved, 110 revved, 76.67 crouched)
     let maxSpeed: number = TF2.SPEED_WALK;
     if (this.isCrouching) {
       maxSpeed = TF2.SPEED_CROUCH;
     } else if (isRevved) {
-      maxSpeed = TF2.SPEED_REVVED;
+      maxSpeed = move.walk ? TF2.SPEED_REVVED * 0.65 : TF2.SPEED_REVVED;
+    } else if (move.walk) {
+      maxSpeed = TF2.SPEED_SLOW_WALK;
     }
 
     // Source Engine 0.9 backward multiplier when backpedaling

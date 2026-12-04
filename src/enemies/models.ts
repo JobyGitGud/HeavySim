@@ -7,7 +7,7 @@ export const ENEMY_SPECS: Record<EnemyClassId, EnemyClassSpec> = {
     id: 'scout',
     displayName: 'BLU SCOUT',
     maxHp: 125,
-    moveSpeed: 390,
+    moveSpeed: 400,
     height: 75,
     radius: 18,
     scoreValue: 100,

@@ -165,18 +165,18 @@ export class MinigunViewmodel {
     );
     this.camera.position.set(0, 0, 0);
 
-    const hemi = new THREE.HemisphereLight(0xdad5cc, 0x453f3a, 1.08);
+    const hemi = new THREE.HemisphereLight(0xd9c8b4, 0x6b452d, 1.02);
     this.scene.add(hemi);
 
-    const overheadWarmKey = new THREE.DirectionalLight(0xffe4c6, 1.35);
-    overheadWarmKey.position.set(0.35, 3.0, 0.85);
+    const overheadWarmKey = new THREE.DirectionalLight(0xffdda6, 1.55);
+    overheadWarmKey.position.set(0.55, 3.0, 0.85);
     this.scene.add(overheadWarmKey);
 
-    const coolSideFill = new THREE.DirectionalLight(0xaec0d6, 0.72);
+    const coolSideFill = new THREE.DirectionalLight(0x8ab8e0, 0.78);
     coolSideFill.position.set(-2.2, 1.0, 1.0);
     this.scene.add(coolSideFill);
 
-    const rimLight = new THREE.DirectionalLight(0xffe8cc, 0.95);
+    const rimLight = new THREE.DirectionalLight(0xffd89c, 1.15);
     rimLight.position.set(1.2, 1.2, -2.5);
     this.scene.add(rimLight);
 

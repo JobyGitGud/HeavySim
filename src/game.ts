@@ -156,26 +156,32 @@ export class HeavyArenaGame {
     // Static scene: the shadow map only needs a refresh when something moves (we always have
     // enemies / player, so keep autoUpdate but it is a single cheap pass over merged batches).
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.02;
+    this.renderer.toneMappingExposure = 1.08;
     this.renderer.autoClear = false;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0xb8afa3);
-    this.scene.fog = new THREE.Fog(0xb8afa3, 1250, 3400);
+    this.scene.background = new THREE.Color(0xd9bc96);
+    this.scene.fog = new THREE.Fog(0xd9bc96, 1450, 3850);
 
     try {
       const envScene = new THREE.Scene();
-      const envGeo = new THREE.SphereGeometry(10, 16, 10);
+      const envGeo = new THREE.SphereGeometry(10, 24, 16);
       const pos = envGeo.getAttribute('position');
       const cols = new Float32Array(pos.count * 3);
-      const top = new THREE.Color(0xc8d0d6);
-      const mid = new THREE.Color(0x9b9286);
-      const bot = new THREE.Color(0x463e36);
+      const top = new THREE.Color(0x4679ad);
+      const mid = new THREE.Color(0xe3be8f);
+      const bot = new THREE.Color(0x875438);
+      const sunCol = new THREE.Color(0xfff1cc);
+      const sunDir = new THREE.Vector3(520, 860, 360).normalize();
+      const dir = new THREE.Vector3();
       const tmp = new THREE.Color();
       for (let i = 0; i < pos.count; i++) {
-        const t = pos.getY(i) / 10;
-        if (t >= 0) tmp.copy(mid).lerp(top, Math.pow(t, 0.75));
-        else tmp.copy(mid).lerp(bot, Math.min(1, -t * 1.4));
+        dir.set(pos.getX(i), pos.getY(i), pos.getZ(i)).normalize();
+        const t = dir.y;
+        if (t >= 0) tmp.copy(mid).lerp(top, Math.pow(t, 0.7));
+        else tmp.copy(mid).lerp(bot, Math.min(1, -t * 1.35));
+        const sunDot = Math.max(0, dir.dot(sunDir));
+        tmp.lerp(sunCol, Math.pow(sunDot, 10) * 0.85);
         cols[i * 3] = tmp.r;
         cols[i * 3 + 1] = tmp.g;
         cols[i * 3 + 2] = tmp.b;
@@ -184,8 +190,8 @@ export class HeavyArenaGame {
       const envMat = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide });
       envScene.add(new THREE.Mesh(envGeo, envMat));
       const pmrem = new THREE.PMREMGenerator(this.renderer);
-      this.scene.environment = pmrem.fromScene(envScene, 0.038).texture;
-      this.scene.environmentIntensity = 0.42;
+      this.scene.environment = pmrem.fromScene(envScene, 0.032).texture;
+      this.scene.environmentIntensity = 0.62;
       pmrem.dispose();
       envGeo.dispose();
       envMat.dispose();
@@ -505,6 +511,7 @@ export class HeavyArenaGame {
         jumpHeld: inputState.jumpHeld,
         jumpPressed: inputState.jumpPressed,
         crouch: inputState.crouch,
+        walk: inputState.walk,
       },
       yaw,
       this.minigun.isRevved(),
@@ -549,14 +556,18 @@ export class HeavyArenaGame {
       this.hp = Math.max(TF2.MAX_HP, this.hp - TF2.OVERHEAL_DECAY_PER_SEC * dt);
     }
 
-    // 7. Update Enemies & Projectiles
+    this.tmpEuler.set(pitch, yaw, 0, 'YXZ');
+    this.tmpQuat.setFromEuler(this.tmpEuler);
+    this.tmpForward.set(0, 0, -1).applyQuaternion(this.tmpQuat).normalize();
+
     this.enemies.update(
       dt,
       this.physics.pos,
       this.tmpEyePos,
       this.arena.colliders,
       this.arena.enemySpawns,
-      this.enemyCallbacks
+      this.enemyCallbacks,
+      this.tmpForward
     );
 
     // 8. Update Visual Effects & Decay UI feedback

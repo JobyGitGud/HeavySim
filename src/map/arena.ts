@@ -10,6 +10,7 @@ import type {
   SpawnPoint,
 } from '../types';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { createArenaTextures } from './textures';
 
 function createWorldMappedBoxGeometry(
@@ -286,7 +287,9 @@ function batchStaticMeshes(
     for (const piece of pieces) {
       piece.g.applyMatrix4(rel);
       for (const name of Object.keys(piece.g.attributes)) {
-        if (name !== 'position' && name !== 'normal' && name !== 'uv') piece.g.deleteAttribute(name);
+        if (name !== 'position' && name !== 'normal' && name !== 'uv' && name !== 'uv1') {
+          piece.g.deleteAttribute(name);
+        }
       }
       const key = `${piece.mat.uuid}|${mesh.castShadow ? 1 : 0}|${mesh.receiveShadow ? 1 : 0}`;
       let bucket = buckets.get(key);
@@ -322,7 +325,7 @@ function batchStaticMeshes(
     const mesh = new THREE.Mesh(geometry, bucket.material);
     mesh.castShadow = bucket.castShadow;
     mesh.receiveShadow = bucket.receiveShadow;
-    mesh.name = 'static-batch';
+    mesh.name = bucket.material.name ? `static-${bucket.material.name}` : 'static-batch';
     container.add(mesh);
     merged.push(mesh);
     if (bucket.raycast) raycastSet.add(mesh);
@@ -354,11 +357,11 @@ function createSkyDome(sunDir: THREE.Vector3): THREE.Mesh {
     fog: false,
     uniforms: {
       uSunDir: { value: sunDir.clone().normalize() },
-      uZenithColor: { value: new THREE.Color('#6f8596') },
-      uMidSkyColor: { value: new THREE.Color('#a8b1b3') },
-      uHorizonColor: { value: new THREE.Color('#cfc3b2') },
-      uGroundColor: { value: new THREE.Color('#8e7f6f') },
-      uSunColor: { value: new THREE.Color('#f7e8cc') },
+      uZenithColor: { value: new THREE.Color('#3e72a6') },
+      uMidSkyColor: { value: new THREE.Color('#8cb4cf') },
+      uHorizonColor: { value: new THREE.Color('#e4c093') },
+      uGroundColor: { value: new THREE.Color('#9c6340') },
+      uSunColor: { value: new THREE.Color('#fff0c8') },
     },
     vertexShader: `
       varying vec3 vWorldDir;
@@ -469,117 +472,178 @@ export function buildArenaMap(): ArenaMap {
   const root = new THREE.Group();
   root.name = 'tf2-arena-root';
 
+  const playableStaticGroup = new THREE.Group();
+  playableStaticGroup.name = 'playable-static';
+  root.add(playableStaticGroup);
+
+  const sceneryGroup = new THREE.Group();
+  sceneryGroup.name = 'distant-scenery';
+  root.add(sceneryGroup);
+
   const colliders: MapCollider[] = [];
   const raycastMeshes: THREE.Object3D[] = [];
+  const lampLights: Array<{ x: number; y: number; z: number; power: number; radius: number }> = [];
 
   const textures = createArenaTextures();
 
   const desertMat = new THREE.MeshStandardMaterial({
+    name: 'desert',
     map: textures.desertGround,
     roughness: 0.94,
     metalness: 0.02,
+    envMapIntensity: 0.16,
   });
 
   const concreteMat = new THREE.MeshStandardMaterial({
+    name: 'concrete',
     map: textures.concrete,
     roughness: 0.88,
     metalness: 0.04,
+    envMapIntensity: 0.18,
   });
 
   const concreteWallMat = new THREE.MeshStandardMaterial({
+    name: 'concreteWall',
     map: textures.concreteWall,
     roughness: 0.86,
     metalness: 0.04,
+    envMapIntensity: 0.18,
   });
 
   const concreteRampTopMat = new THREE.MeshStandardMaterial({
+    name: 'concreteRampTop',
     map: textures.concrete,
-    color: 0xdcd6cb,
+    color: 0xe6dac8,
     roughness: 0.84,
     metalness: 0.05,
+    envMapIntensity: 0.2,
   });
 
   const redBarnMat = new THREE.MeshStandardMaterial({
+    name: 'redBarn',
     map: textures.redBarnMetal,
-    roughness: 0.74,
-    metalness: 0.16,
+    roughness: 0.66,
+    metalness: 0.24,
+    envMapIntensity: 0.56,
   });
 
   const woodMat = new THREE.MeshStandardMaterial({
+    name: 'wood',
     map: textures.woodPlanks,
     roughness: 0.88,
     metalness: 0.03,
+    envMapIntensity: 0.16,
   });
 
   const hazardMat = new THREE.MeshStandardMaterial({
+    name: 'hazard',
     map: textures.hazardStripes,
-    roughness: 0.76,
-    metalness: 0.08,
+    roughness: 0.72,
+    metalness: 0.1,
+    envMapIntensity: 0.26,
   });
 
   const containerMustardMat = new THREE.MeshStandardMaterial({
+    name: 'containerMustard',
     map: textures.containerMustard,
-    roughness: 0.68,
-    metalness: 0.22,
+    roughness: 0.62,
+    metalness: 0.28,
+    envMapIntensity: 0.58,
   });
 
   const containerSlateMat = new THREE.MeshStandardMaterial({
+    name: 'containerSlate',
     map: textures.containerSlate,
-    roughness: 0.68,
-    metalness: 0.22,
+    roughness: 0.62,
+    metalness: 0.28,
+    envMapIntensity: 0.58,
   });
 
   const darkSteelMat = new THREE.MeshStandardMaterial({
+    name: 'darkSteel',
     map: textures.darkSteel,
-    roughness: 0.58,
-    metalness: 0.36,
+    roughness: 0.52,
+    metalness: 0.44,
+    envMapIntensity: 0.72,
   });
 
   const hvacMat = new THREE.MeshStandardMaterial({
+    name: 'hvac',
     map: textures.hvacMetal,
-    roughness: 0.64,
-    metalness: 0.28,
+    roughness: 0.56,
+    metalness: 0.36,
+    envMapIntensity: 0.64,
   });
 
   const exitSignMat = new THREE.MeshStandardMaterial({
+    name: 'exitSign',
     map: textures.exitSign,
     emissive: new THREE.Color('#84e8d2'),
     emissiveMap: textures.exitSign,
-    emissiveIntensity: 0.75,
+    emissiveIntensity: 0.85,
     roughness: 0.35,
   });
 
   const lockerFrontMat = new THREE.MeshStandardMaterial({
+    name: 'lockerFront',
     map: textures.resupplyLocker,
-    roughness: 0.62,
-    metalness: 0.22,
+    roughness: 0.56,
+    metalness: 0.28,
+    envMapIntensity: 0.52,
   });
 
   const lockerBodyMat = new THREE.MeshStandardMaterial({
-    color: 0x7a7770,
-    roughness: 0.68,
-    metalness: 0.2,
+    name: 'lockerBody',
+    color: 0x7e7a72,
+    roughness: 0.62,
+    metalness: 0.26,
+    envMapIntensity: 0.48,
   });
 
   const coneOrangeMat = new THREE.MeshStandardMaterial({
-    color: 0xc24922,
-    roughness: 0.62,
-    metalness: 0.04,
+    name: 'coneOrange',
+    color: 0xd45222,
+    roughness: 0.58,
+    metalness: 0.05,
+    envMapIntensity: 0.22,
   });
 
   const spawnInteriorMat = new THREE.MeshStandardMaterial({
+    name: 'spawnInterior',
     map: textures.concreteWall,
-    color: 0x6f6a63,
+    color: 0x7c7469,
     roughness: 0.9,
     metalness: 0.06,
+    envMapIntensity: 0.14,
   });
 
   const warmEmissiveMat = new THREE.MeshStandardMaterial({
+    name: 'warmEmissive',
     color: 0xfff0d4,
     emissive: 0xffd296,
-    emissiveIntensity: 1.5,
+    emissiveIntensity: 1.75,
     roughness: 0.25,
   });
+
+  const playableMaterialsByName = new Map<string, THREE.MeshStandardMaterial>([
+    ['desert', desertMat],
+    ['concrete', concreteMat],
+    ['concreteWall', concreteWallMat],
+    ['concreteRampTop', concreteRampTopMat],
+    ['redBarn', redBarnMat],
+    ['wood', woodMat],
+    ['hazard', hazardMat],
+    ['containerMustard', containerMustardMat],
+    ['containerSlate', containerSlateMat],
+    ['darkSteel', darkSteelMat],
+    ['hvac', hvacMat],
+    ['exitSign', exitSignMat],
+    ['lockerFront', lockerFrontMat],
+    ['lockerBody', lockerBodyMat],
+    ['coneOrange', coneOrangeMat],
+    ['spawnInterior', spawnInteriorMat],
+    ['warmEmissive', warmEmissiveMat],
+  ]);
 
   const contactAoMat = new THREE.MeshBasicMaterial({
     map: textures.contactAo,
@@ -618,7 +682,7 @@ export function buildArenaMap(): ArenaMap {
     mesh.receiveShadow = options?.receiveShadow ?? true;
     if (options?.tag) mesh.name = options.tag;
 
-    root.add(mesh);
+    playableStaticGroup.add(mesh);
     if (options?.raycast !== false) {
       raycastMeshes.push(mesh);
     }
@@ -666,7 +730,7 @@ export function buildArenaMap(): ArenaMap {
     mesh.receiveShadow = true;
     if (tag) mesh.name = tag;
 
-    root.add(mesh);
+    playableStaticGroup.add(mesh);
     raycastMeshes.push(mesh);
     colliders.push(ramp);
     return mesh;
@@ -688,6 +752,7 @@ export function buildArenaMap(): ArenaMap {
       rotY?: number;
       rotZ?: number;
       rotX?: number;
+      target?: THREE.Group;
     }
   ): THREE.Mesh => {
     const geo = createWorldMappedBoxGeometry(
@@ -704,7 +769,7 @@ export function buildArenaMap(): ArenaMap {
     if (options?.rotZ) mesh.rotation.z = options.rotZ;
     mesh.castShadow = options?.castShadow ?? false;
     mesh.receiveShadow = options?.receiveShadow ?? true;
-    root.add(mesh);
+    (options?.target ?? playableStaticGroup).add(mesh);
     return mesh;
   };
 
@@ -735,22 +800,24 @@ export function buildArenaMap(): ArenaMap {
       );
       m.castShadow = false;
       m.receiveShadow = true;
-      root.add(m);
+      playableStaticGroup.add(m);
     }
   };
 
   const addIndustrialLamp = (x: number, y: number, z: number): void => {
     const stem = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 2.4, 28, 8), darkSteelMat);
     stem.position.set(x, y + 14, z);
-    root.add(stem);
+    playableStaticGroup.add(stem);
 
     const shade = new THREE.Mesh(new THREE.ConeGeometry(22, 14, 12), darkSteelMat);
     shade.position.set(x, y, z);
-    root.add(shade);
+    playableStaticGroup.add(shade);
 
     const bulb = new THREE.Mesh(new THREE.CylinderGeometry(14, 16, 4, 12), warmEmissiveMat);
     bulb.position.set(x, y - 6, z);
-    root.add(bulb);
+    playableStaticGroup.add(bulb);
+
+    lampLights.push({ x, y: y - 18, z, power: 145000, radius: 18 });
   };
 
   const addSafetyCone = (x: number, z: number): void => {
@@ -758,13 +825,13 @@ export function buildArenaMap(): ArenaMap {
     base.position.set(x, 1.25, z);
     base.castShadow = true;
     base.receiveShadow = true;
-    root.add(base);
+    playableStaticGroup.add(base);
 
     const cone = new THREE.Mesh(new THREE.ConeGeometry(6.5, 22, 10), coneOrangeMat);
     cone.position.set(x, 12.5, z);
     cone.castShadow = true;
     cone.receiveShadow = true;
-    root.add(cone);
+    playableStaticGroup.add(cone);
   };
 
   const addResupplyLocker = (x: number, z: number, rotY: number): void => {
@@ -782,11 +849,11 @@ export function buildArenaMap(): ArenaMap {
     mesh.rotation.y = rotY;
     mesh.castShadow = true;
     mesh.receiveShadow = true;
-    root.add(mesh);
+    playableStaticGroup.add(mesh);
   };
 
   const sunPos = new THREE.Vector3(520, 860, 360);
-  const sunLight = new THREE.DirectionalLight(0xfff0d8, 1.85);
+  const sunLight = new THREE.DirectionalLight(0xffe1b2, 2.15);
   sunLight.position.copy(sunPos);
   sunLight.castShadow = true;
   sunLight.shadow.mapSize.set(1024, 1024);
@@ -801,10 +868,10 @@ export function buildArenaMap(): ArenaMap {
   sunLight.shadow.normalBias = 2.0;
   root.add(sunLight);
 
-  const hemiLight = new THREE.HemisphereLight(0xc2ccd6, 0x706356, 0.92);
+  const hemiLight = new THREE.HemisphereLight(0x82b4df, 0xa6623a, 0.82);
   root.add(hemiLight);
 
-  const fillLight = new THREE.DirectionalLight(0xd9cdb8, 0.42);
+  const fillLight = new THREE.DirectionalLight(0x89b4dc, 0.36);
   fillLight.position.set(-540, 440, -480);
   root.add(fillLight);
 
@@ -824,7 +891,7 @@ export function buildArenaMap(): ArenaMap {
   );
   midCourtyard.position.set(0, 0.12, 0);
   midCourtyard.receiveShadow = true;
-  root.add(midCourtyard);
+  playableStaticGroup.add(midCourtyard);
 
   const outerDesert = new THREE.Mesh(
     createWorldMappedBoxGeometry(5200, 8, 5200, 320, 320),
@@ -833,7 +900,7 @@ export function buildArenaMap(): ArenaMap {
   outerDesert.position.set(0, -10, 0);
   outerDesert.receiveShadow = false;
   outerDesert.castShadow = false;
-  root.add(outerDesert);
+  sceneryGroup.add(outerDesert);
 
   addSolidBox(-180, 180, 0, 32, -180, 180, [
     darkSteelMat,
@@ -1052,7 +1119,7 @@ export function buildArenaMap(): ArenaMap {
       lowerMesh.position.set(cx, minY + lowerH * 0.5, cz);
       lowerMesh.castShadow = true;
       lowerMesh.receiveShadow = true;
-      root.add(lowerMesh);
+      playableStaticGroup.add(lowerMesh);
       raycastMeshes.push(lowerMesh);
 
       const upperH = maxY - CONCRETE_BAND_H;
@@ -1063,7 +1130,7 @@ export function buildArenaMap(): ArenaMap {
       upperMesh.position.set(cx, CONCRETE_BAND_H + upperH * 0.5, cz);
       upperMesh.castShadow = true;
       upperMesh.receiveShadow = true;
-      root.add(upperMesh);
+      playableStaticGroup.add(upperMesh);
       raycastMeshes.push(upperMesh);
     } else {
       const h = maxY - minY;
@@ -1074,7 +1141,7 @@ export function buildArenaMap(): ArenaMap {
       mesh.position.set(cx, minY + h * 0.5, cz);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
-      root.add(mesh);
+      playableStaticGroup.add(mesh);
       raycastMeshes.push(mesh);
     }
   };
@@ -1164,7 +1231,7 @@ export function buildArenaMap(): ArenaMap {
       exitMesh.position.set(bx, BAY_H + 26, innerFaceZ + inwardSign * 3.5);
       exitMesh.castShadow = false;
       exitMesh.receiveShadow = false;
-      root.add(exitMesh);
+      playableStaticGroup.add(exitMesh);
 
       addDecorBox(
         bx,
@@ -1180,16 +1247,18 @@ export function buildArenaMap(): ArenaMap {
       addSafetyCone(bMaxX + 24, innerFaceZ + inwardSign * 22);
       addConduitPair(bMinX - 36, innerFaceZ + inwardSign * 5, CONCRETE_BAND_H, 'z');
 
+      const bayLightZ = isNorth ? -H - BAY_DEPTH * 0.5 : H + BAY_DEPTH * 0.5;
       addDecorBox(
         bx,
         BAY_H - 6,
-        isNorth ? -H - BAY_DEPTH * 0.5 : H + BAY_DEPTH * 0.5,
+        bayLightZ,
         110,
         6,
         14,
         warmEmissiveMat,
         { castShadow: false, receiveShadow: false }
       );
+      lampLights.push({ x: bx, y: BAY_H - 18, z: bayLightZ, power: 195000, radius: 22 });
 
       addDecorBox(
         bx,
@@ -1282,7 +1351,7 @@ export function buildArenaMap(): ArenaMap {
     gableMesh.position.set(midX - 13, WALL_H + 14, 0);
     gableMesh.castShadow = true;
     gableMesh.receiveShadow = true;
-    root.add(gableMesh);
+    playableStaticGroup.add(gableMesh);
 
     const eaveLen = Math.hypot(435, 155);
     const eaveAngle = Math.atan2(150, 420);
@@ -1322,24 +1391,32 @@ export function buildArenaMap(): ArenaMap {
   }
 
   const mesaMat = new THREE.MeshStandardMaterial({
-    color: 0x877463,
+    name: 'mesa',
+    color: 0xb06c47,
     roughness: 0.96,
     metalness: 0.0,
+    envMapIntensity: 0.14,
   });
   const farMesaMat = new THREE.MeshStandardMaterial({
-    color: 0x9b8b7c,
+    name: 'farMesa',
+    color: 0xc68e6b,
     roughness: 0.98,
     metalness: 0.0,
+    envMapIntensity: 0.12,
   });
   const siloMat = new THREE.MeshStandardMaterial({
-    color: 0x6b5a4e,
-    roughness: 0.8,
-    metalness: 0.14,
+    name: 'silo',
+    color: 0x826554,
+    roughness: 0.78,
+    metalness: 0.16,
+    envMapIntensity: 0.25,
   });
   const towerSteelMat = new THREE.MeshStandardMaterial({
-    color: 0x55524e,
-    roughness: 0.75,
-    metalness: 0.22,
+    name: 'towerSteel',
+    color: 0x5c5752,
+    roughness: 0.72,
+    metalness: 0.28,
+    envMapIntensity: 0.35,
   });
 
   const mesas: Array<[number, number, number, number, number, boolean]> = [
@@ -1356,10 +1433,12 @@ export function buildArenaMap(): ArenaMap {
     addDecorBox(mx, mh * 0.5 - 10, mz, mw, mh, md, far ? farMesaMat : mesaMat, {
       castShadow: false,
       receiveShadow: false,
+      target: sceneryGroup,
     });
     addDecorBox(mx + 30, mh + mh * 0.14 - 10, mz - 20, mw * 0.68, mh * 0.28, md * 0.68, far ? farMesaMat : mesaMat, {
       castShadow: false,
       receiveShadow: false,
+      target: sceneryGroup,
     });
   }
 
@@ -1370,11 +1449,11 @@ export function buildArenaMap(): ArenaMap {
   ]) {
     const silo = new THREE.Mesh(siloGeo, siloMat);
     silo.position.set(sx, 250, sz);
-    root.add(silo);
+    sceneryGroup.add(silo);
 
     const cap = new THREE.Mesh(new THREE.ConeGeometry(114, 70, 16), towerSteelMat);
     cap.position.set(sx, 545, sz);
-    root.add(cap);
+    sceneryGroup.add(cap);
   }
 
   for (const [sx, sz, sh] of [
@@ -1383,7 +1462,7 @@ export function buildArenaMap(): ArenaMap {
   ]) {
     const stack = new THREE.Mesh(new THREE.CylinderGeometry(28, 42, sh, 12), towerSteelMat);
     stack.position.set(sx, sh * 0.5, sz);
-    root.add(stack);
+    sceneryGroup.add(stack);
   }
 
   const wtGroup = new THREE.Group();
@@ -1400,7 +1479,7 @@ export function buildArenaMap(): ArenaMap {
       wtGroup.add(leg);
     }
   }
-  root.add(wtGroup);
+  sceneryGroup.add(wtGroup);
 
   const medkits: MedkitPad[] = [];
 
@@ -1509,15 +1588,97 @@ export function buildArenaMap(): ArenaMap {
   };
 
   const raycastSet = new Set<THREE.Object3D>(raycastMeshes);
-  batchStaticMeshes(root, raycastSet);
+  batchStaticMeshes(playableStaticGroup, raycastSet);
+  batchStaticMeshes(sceneryGroup, raycastSet);
   for (const kit of medkits) {
     batchStaticMeshes(kit.mesh, raycastSet);
   }
   raycastMeshes.length = 0;
   for (const obj of raycastSet) raycastMeshes.push(obj);
 
+  root.userData.playableStaticGroup = playableStaticGroup;
+  root.userData.lampLights = lampLights;
+  root.userData.sunPos = { x: sunPos.x, y: sunPos.y, z: sunPos.z };
+
   freezeStaticTransforms(root);
   root.updateMatrixWorld(true);
+
+  if (typeof window !== 'undefined' && typeof fetch !== 'undefined') {
+    const texLoader = new THREE.TextureLoader();
+    const gltfLoader = new GLTFLoader();
+    Promise.all([
+      gltfLoader.loadAsync('/models/arena_static.glb'),
+      texLoader.loadAsync('/models/arena_lightmap.webp'),
+      texLoader.loadAsync('/models/arena_ao.webp'),
+    ])
+      .then(([gltf, lightMapTex, aoMapTex]) => {
+        lightMapTex.channel = 1;
+        lightMapTex.flipY = false;
+        lightMapTex.colorSpace = THREE.SRGBColorSpace;
+        lightMapTex.anisotropy = 4;
+        lightMapTex.needsUpdate = true;
+
+        aoMapTex.channel = 1;
+        aoMapTex.flipY = false;
+        aoMapTex.colorSpace = THREE.NoColorSpace;
+        aoMapTex.anisotropy = 4;
+        aoMapTex.needsUpdate = true;
+
+        const bakedGroup = new THREE.Group();
+        bakedGroup.name = 'playable-static-baked';
+
+        gltf.scene.updateMatrixWorld(true);
+        const bakedMeshes: THREE.Mesh[] = [];
+        gltf.scene.traverse((obj) => {
+          if (obj instanceof THREE.Mesh) bakedMeshes.push(obj);
+        });
+
+        for (const srcMesh of bakedMeshes) {
+          const matKey = srcMesh.name.replace(/^static-/, '').replace(/\.\d+$/, '');
+          const rawMatName =
+            !Array.isArray(srcMesh.material) && srcMesh.material?.name
+              ? srcMesh.material.name.replace(/\.\d+$/, '')
+              : '';
+          const baseMat =
+            playableMaterialsByName.get(matKey) ??
+            playableMaterialsByName.get(rawMatName) ??
+            concreteWallMat;
+          const bakedMat = baseMat.clone();
+          if (bakedMat.name !== 'warmEmissive' && bakedMat.name !== 'exitSign') {
+            bakedMat.lightMap = lightMapTex;
+            bakedMat.lightMapIntensity = 1.95;
+            bakedMat.aoMap = aoMapTex;
+            bakedMat.aoMapIntensity = 0.85;
+          }
+          bakedMat.needsUpdate = true;
+
+          const geo = srcMesh.geometry.clone();
+          geo.applyMatrix4(srcMesh.matrixWorld);
+          const mesh = new THREE.Mesh(geo, bakedMat);
+          mesh.name = srcMesh.name;
+          mesh.castShadow = matKey !== 'desert' && matKey !== 'concrete' && matKey !== 'concreteRampTop' && matKey !== 'warmEmissive' && matKey !== 'exitSign';
+          mesh.receiveShadow = matKey !== 'warmEmissive' && matKey !== 'exitSign';
+          mesh.updateMatrix();
+          mesh.matrixAutoUpdate = false;
+          bakedGroup.add(mesh);
+        }
+
+        if (bakedGroup.children.length > 0) {
+          root.remove(playableStaticGroup);
+          playableStaticGroup.traverse((obj) => {
+            if (obj instanceof THREE.Mesh) obj.geometry.dispose();
+          });
+          bakedGroup.updateMatrix();
+          bakedGroup.matrixAutoUpdate = false;
+          root.add(bakedGroup);
+          hemiLight.intensity = 0.28;
+          fillLight.intensity = 0.16;
+          contactAoMat.opacity = 0.35;
+        }
+      })
+      .catch(() => {
+      });
+  }
 
   const setShadowQuality = (quality: GraphicsQuality): void => {
     const wantShadows = quality !== 'fast';
