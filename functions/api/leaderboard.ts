@@ -6,7 +6,6 @@ interface LeaderboardRow {
   account_id: string | null;
   guest_id: string;
   player_name: string;
-  username: string | null;
   is_account: number;
   wave: number;
   kills: number;
@@ -44,16 +43,15 @@ export const onRequestGet: PagesHandler = async ({ request, env }) => {
 
   const query =
     scope === 'all'
-      ? `SELECT r.id, r.account_id, r.guest_id, r.player_name, a.username, r.is_account,
+      ? `SELECT r.id, r.account_id, r.guest_id, r.player_name, r.is_account,
                 r.wave, r.kills, r.score, r.total_damage, r.shots_fired, r.shots_hit,
                 r.accuracy_pct, r.best_streak, r.duration_sec, r.avg_dps, r.created_at
          FROM runs r
-         LEFT JOIN accounts a ON a.id = r.account_id
          WHERE r.trust_status = 'verified'
          ORDER BY ${innerOrderBy}
          LIMIT ?`
       : `WITH ranked AS (
-           SELECT r.id, r.account_id, r.guest_id, r.player_name, a.username, r.is_account,
+           SELECT r.id, r.account_id, r.guest_id, r.player_name, r.is_account,
                   r.wave, r.kills, r.score, r.total_damage, r.shots_fired, r.shots_hit,
                   r.accuracy_pct, r.best_streak, r.duration_sec, r.avg_dps, r.created_at,
                   ROW_NUMBER() OVER (
@@ -61,10 +59,9 @@ export const onRequestGet: PagesHandler = async ({ request, env }) => {
                     ORDER BY ${innerOrderBy}
                   ) AS player_row
            FROM runs r
-           LEFT JOIN accounts a ON a.id = r.account_id
            WHERE r.trust_status = 'verified'
          )
-         SELECT id, account_id, guest_id, player_name, username, is_account,
+         SELECT id, account_id, guest_id, player_name, is_account,
                 wave, kills, score, total_damage, shots_fired, shots_hit,
                 accuracy_pct, best_streak, duration_sec, avg_dps, created_at
          FROM ranked
@@ -98,7 +95,6 @@ export const onRequestGet: PagesHandler = async ({ request, env }) => {
       id: row.id,
       rank: index + 1,
       playerName: row.player_name,
-      username: row.username ?? null,
       isAccount: row.is_account === 1,
       isSelf,
       wave: Number(row.wave),

@@ -89,7 +89,6 @@ export interface PublicRunEntry {
   id: string;
   rank: number;
   playerName: string;
-  username: string | null;
   isAccount: boolean;
   isSelf: boolean;
   wave: number;

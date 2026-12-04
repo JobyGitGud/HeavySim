@@ -11,7 +11,6 @@ export interface LeaderboardEntry {
   id: string;
   rank: number;
   playerName: string;
-  username: string | null;
   isAccount: boolean;
   isSelf: boolean;
   wave: number;
@@ -44,7 +43,6 @@ export interface LeaderboardResponse {
 export interface RunDetail {
   id: string;
   playerName: string;
-  username: string | null;
   isAccount: boolean;
   wave: number;
   kills: number;
@@ -75,7 +73,6 @@ export interface AccountProfile {
   username: string;
   displayName: string;
   hasGoogle?: boolean;
-  email?: string | null;
   createdAt: number;
 }
 
