@@ -1,11 +1,13 @@
 import {
   guestTagForId,
+  hashClientIp,
   jsonResponse,
   readJsonBody,
   resolveIdentity,
   sanitizeDisplayName,
   sanitizeGuestBaseName,
 } from '../../_lib/auth';
+import { checkSlidingWindowLimit, recordSecurityEvent } from '../../_lib/security';
 import type { PagesHandler } from '../../_lib/types';
 
 interface RenameBody {
@@ -13,6 +15,11 @@ interface RenameBody {
 }
 
 export const onRequestPost: PagesHandler = async ({ request, env }) => {
+  const ipHash = await hashClientIp(request, env);
+  if (await checkSlidingWindowLimit(env.DB, 'profile_rename', ipHash, 10 * 60 * 1000, 20)) {
+    return jsonResponse({ error: 'Too many name changes. Wait a moment and try again.' }, 429);
+  }
+  await recordSecurityEvent(env.DB, 'profile_rename', ipHash);
   const body = await readJsonBody<RenameBody>(request);
   const identity = await resolveIdentity(request, env.DB);
   let updatedRuns = 0;

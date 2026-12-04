@@ -2588,6 +2588,14 @@ body.is-arena-active {
   gap: 10px;
 }
 
+.hs-turnstile-slot {
+  width: 100%;
+  min-height: 65px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .hs-text-input {
   flex: 1;
   min-width: 160px;

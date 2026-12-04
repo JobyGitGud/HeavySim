@@ -2,7 +2,7 @@
  * Exact Team Fortress 2 (Source Engine) constants in Hammer Units (HU).
  * Coordinate space: Three.js right-handed Y-up (1 Three.js unit = 1 Hammer Unit).
  */
-export const TF2 = {
+export const TF2 = Object.freeze({
   // === Source Engine Aiming ===
   M_YAW: 0.022, // degrees per mouse count (Source default)
   M_PITCH: 0.022, // degrees per mouse count (Source default)
@@ -59,7 +59,7 @@ export const TF2 = {
 
   // === Arena Scale ===
   ARENA_HALF_SIZE: 840, // 1680 x 1680 HU arena
-} as const;
+} as const);
 
 /**
  * Exact Source Engine Hor+ vertical FOV conversion.
