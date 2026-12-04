@@ -76,14 +76,18 @@
           <span>HEAVYSIM</span>
         </a>
         <nav class="lp-nav-links" aria-label="Primary">
+          <a href="#leaderboard">Leaderboard</a>
           <a href="#features">Features</a>
           <a href="#roster">Enemy Squad</a>
           <a href="#controls">Controls</a>
           <a href="#faq">FAQ</a>
         </nav>
-        <button type="button" class="tf2-btn tf2-btn-primary lp-nav-cta" data-launch-game="play">
-          PLAY NOW
-        </button>
+        <div class="lp-nav-actions">
+          <button type="button" class="lp-account-btn" data-open-account>SIGN IN</button>
+          <button type="button" class="tf2-btn tf2-btn-primary lp-nav-cta" data-launch-game="play">
+            PLAY NOW
+          </button>
+        </div>
       </header>
 
       <main id="top">
@@ -112,12 +116,15 @@
               <button type="button" class="tf2-btn tf2-btn-primary lp-btn-lg" data-launch-game="play">
                 PLAY FREE IN BROWSER
               </button>
+              <a href="#leaderboard" class="tf2-btn tf2-btn-secondary lp-btn-lg lp-btn-link">
+                HIGH SCORES
+              </a>
               <button
                 type="button"
                 class="tf2-btn tf2-btn-secondary lp-btn-lg"
                 data-launch-game="settings"
               >
-                CONFIGURE AIM &amp; AUDIO
+                AIM &amp; AUDIO
               </button>
             </div>
             <ul class="lp-pills" aria-label="Key technical specs">
@@ -128,6 +135,19 @@
               <li>Settings Saved Automatically</li>
             </ul>
           </div>
+        </section>
+
+        <section id="leaderboard" class="lp-section lp-leaderboard-section" aria-label="Global High Scores">
+          <div class="lp-section-head">
+            <span class="lp-kicker">GLOBAL STANDINGS · ANTI-CHEAT VERIFIED</span>
+            <h2>Highest Wave Leaderboard</h2>
+            <p>
+              Every completed run auto-submits to the global board with wave reached, eliminations,
+              tracking accuracy, and total damage. Set a callsign or sign in optionally to claim
+              your name and track career stats.
+            </p>
+          </div>
+          <div id="leaderboard-root" class="lb-root"></div>
         </section>
 
         <section id="features" class="lp-section lp-showcase">
@@ -286,10 +306,11 @@
           </div>
           <div class="lp-faq-grid">
             <article class="lp-faq-item">
-              <h3>Is HeavySim free to play?</h3>
+              <h3>Is HeavySim free to play? Do I need an account?</h3>
               <p>
-                Yes — HeavySim runs 100% free in your browser at playheavysim.com with no account, no
-                install, and no download required.
+                Yes — HeavySim runs 100% free in your browser at playheavysim.com with no install
+                and no login required. Finished runs auto-submit to the global leaderboard; setting
+                a custom callsign or creating an account to save career stats is completely optional.
               </p>
             </article>
             <article class="lp-faq-item">

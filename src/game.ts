@@ -24,6 +24,18 @@ import { EnemyManager, type EnemyManagerCallbacks } from './enemies/enemyManager
 import { CombatEffects } from './combat/effects';
 import { HudController } from './ui/hud';
 import { loadSettings, saveSettings } from './ui/settingsStore';
+import {
+  startRunSession,
+  submitCompletedRun,
+  type RunSessionInfo,
+  type WaveCheckpoint,
+} from './services/leaderboardApi';
+
+export interface HeavyArenaNavigationCallbacks {
+  onReturnToLanding?: () => void;
+  onViewLeaderboard?: () => void;
+  onOpenAccountModal?: () => void;
+}
 
 interface DamageSample {
   time: number;
@@ -102,6 +114,10 @@ export class HeavyArenaGame {
 
   // Timing
   private elapsedSec = 0;
+  private runDurationSec = 0;
+  private runWaveCheckpoints: WaveCheckpoint[] = [];
+  private runSessionPromise: Promise<RunSessionInfo | null> | null = null;
+  private runSubmitted = false;
   private lastFrameMs = 0;
   private rafId = 0;
   private menuOrbitAngle = 0;
@@ -141,6 +157,14 @@ export class HeavyArenaGame {
       this.hud.showWaveBanner(`WAVE ${wave}`, 'DEFEND THE POINT • KEEP TRACKING');
     },
     onWaveClear: (wave) => {
+      this.runWaveCheckpoints.push({
+        wave,
+        elapsedSec: Math.round(this.runDurationSec * 10) / 10,
+        kills: this.kills,
+        damage: Math.round(this.totalDamage),
+        shotsFired: this.shotsFired,
+        shotsHit: this.shotsHit,
+      });
       this.sound.playWaveClear();
       const healed = this.healPlayer(WAVE_CLEAR_HEAL_TARGET, TF2.MAX_HP);
       this.hud.showWaveBanner(
@@ -161,7 +185,13 @@ export class HeavyArenaGame {
     },
   };
 
-  constructor(canvas: HTMLCanvasElement, hudRoot: HTMLElement, onReturnToLanding?: () => void) {
+  constructor(
+    canvas: HTMLCanvasElement,
+    hudRoot: HTMLElement,
+    nav?: HeavyArenaNavigationCallbacks | (() => void)
+  ) {
+    const navCallbacks: HeavyArenaNavigationCallbacks =
+      typeof nav === 'function' ? { onReturnToLanding: nav } : nav || {};
     this.canvas = canvas;
     this.settings = loadSettings();
 
@@ -262,7 +292,9 @@ export class HeavyArenaGame {
       onResume: () => this.resumeGame(),
       onRestart: () => this.startNewRun(),
       onSettingsChange: (next) => this.handleSettingsChange(next),
-      onReturnToLanding,
+      onReturnToLanding: navCallbacks.onReturnToLanding,
+      onViewLeaderboard: navCallbacks.onViewLeaderboard,
+      onOpenAccountModal: navCallbacks.onOpenAccountModal,
     });
 
     // Reset player at spawn for initial scene
@@ -332,7 +364,15 @@ export class HeavyArenaGame {
     this.effects.reset();
 
     this.hasStartedRun = true;
+    this.runDurationSec = 0;
+    this.runWaveCheckpoints = [];
+    this.runSubmitted = false;
+    this.runSessionPromise = startRunSession();
     this.mode = 'playing';
+    this.hud.setGameOverSubmissionState({
+      state: 'idle',
+      message: 'Auto-submitting run to global leaderboard...',
+    });
     this.hud.showWaveBanner('WAVE 1', 'TRACK & ELIMINATE • HEAL ON HIT ACTIVE');
     this.sound.playWaveStart(1);
     this.input.requestLock();
@@ -545,6 +585,7 @@ export class HeavyArenaGame {
   }
 
   private updatePlaying(dt: number): void {
+    this.runDurationSec += dt;
     const inputState = this.input.getState();
     const yaw = this.input.getYaw();
     const pitch = this.input.getPitch();
@@ -880,7 +921,83 @@ export class HeavyArenaGame {
     if (this.input.isLocked()) {
       this.input.exitLock();
     }
-    this.hud.update(this.buildHudSnapshot());
+    const snap = this.buildHudSnapshot();
+    this.hud.update(snap);
+    if (!this.runSubmitted) {
+      this.runSubmitted = true;
+      void this.autoSubmitFinishedRun({
+        wave: snap.wave,
+        kills: snap.kills,
+        score: Math.round(snap.score),
+        totalDamage: Math.round(snap.totalDamage),
+        shotsFired: snap.shotsFired,
+        shotsHit: snap.shotsHit,
+        bestStreak: snap.bestStreak,
+        durationSec: Math.round(this.runDurationSec * 10) / 10,
+        checkpoints: this.runWaveCheckpoints.slice(),
+      });
+    }
+  }
+
+  private async autoSubmitFinishedRun(payload: {
+    wave: number;
+    kills: number;
+    score: number;
+    totalDamage: number;
+    shotsFired: number;
+    shotsHit: number;
+    bestStreak: number;
+    durationSec: number;
+    checkpoints: WaveCheckpoint[];
+  }): Promise<void> {
+    this.hud.setGameOverSubmissionState({
+      state: 'submitting',
+      message: 'Auto-submitting run to global leaderboard...',
+    });
+    try {
+      let session = this.runSessionPromise ? await this.runSessionPromise : null;
+      if (!session) {
+        session = await startRunSession();
+      }
+      if (!session) {
+        this.hud.setGameOverSubmissionState({
+          state: 'error',
+          message: 'Offline — leaderboard service unavailable for this run.',
+        });
+        return;
+      }
+      const res = await submitCompletedRun(session, payload);
+      if (res.trustStatus === 'verified') {
+        const rankText =
+          res.rank && res.totalVerifiedPlayers > 0
+            ? `Ranked #${res.rank} of ${res.totalVerifiedPlayers}`
+            : 'Verified on leaderboard';
+        this.hud.setGameOverSubmissionState({
+          state: 'submitted',
+          message: `Auto-submitted as ${res.playerName} · ${rankText}`,
+          rank: res.rank,
+          totalPlayers: res.totalVerifiedPlayers,
+          isPersonalBest: res.isPersonalBest,
+          playerName: res.playerName,
+          isAccount: res.isAccount,
+        });
+      } else {
+        this.hud.setGameOverSubmissionState({
+          state: 'flagged',
+          message: `Run recorded for review (${res.playerName}).`,
+          playerName: res.playerName,
+          isAccount: res.isAccount,
+        });
+      }
+    } catch (err: unknown) {
+      this.hud.setGameOverSubmissionState({
+        state: 'error',
+        message:
+          err instanceof Error
+            ? `Score could not submit: ${err.message}`
+            : 'Score could not submit right now.',
+      });
+    }
   }
 
   private computeRecentDps(): number {

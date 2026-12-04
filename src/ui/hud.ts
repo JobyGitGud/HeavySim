@@ -11,6 +11,22 @@ import type {
   MinigunState,
 } from '../types';
 import { sanitizeSettings } from './settingsStore';
+import {
+  getCachedMe,
+  loadSavedCallsign,
+  onAuthChanged,
+  updateDisplayName,
+} from '../services/leaderboardApi';
+
+export interface GameOverSubmissionView {
+  state: 'idle' | 'submitting' | 'submitted' | 'flagged' | 'error';
+  message: string;
+  rank?: number | null;
+  totalPlayers?: number;
+  isPersonalBest?: boolean;
+  playerName?: string;
+  isAccount?: boolean;
+}
 
 export interface HudCallbacks {
   onPlay: () => void;
@@ -18,6 +34,8 @@ export interface HudCallbacks {
   onRestart: () => void;
   onSettingsChange: (settings: GameSettings) => void;
   onReturnToLanding?: () => void;
+  onViewLeaderboard?: () => void;
+  onOpenAccountModal?: () => void;
 }
 
 interface KillfeedSlot {
@@ -238,6 +256,15 @@ export class HudController {
   private goDamageEl!: HTMLSpanElement;
   private goStreakEl!: HTMLSpanElement;
   private goScoreEl!: HTMLSpanElement;
+  private goLbBannerEl!: HTMLDivElement;
+  private goLbStatusEl!: HTMLSpanElement;
+  private goLbBadgeEl!: HTMLSpanElement;
+  private goNameFormEl!: HTMLFormElement;
+  private goNameInputEl!: HTMLInputElement;
+  private goNameSaveBtnEl!: HTMLButtonElement;
+  private goNameHintEl!: HTMLDivElement;
+  private btnGoAccountEl!: HTMLButtonElement;
+  private btnGoLeaderboardEl!: HTMLButtonElement;
   private btnPlayAgainEl!: HTMLButtonElement;
 
   // Settings Controls
@@ -650,8 +677,35 @@ export class HudController {
             </div>
           </div>
 
+          <div class="go-lb-banner" data-el="go-lb-banner">
+            <span class="go-lb-status" data-el="go-lb-status">Auto-submitting run to global leaderboard...</span>
+            <span class="go-lb-badge is-hidden" data-el="go-lb-badge">NEW PERSONAL BEST</span>
+          </div>
+
+          <div class="go-identity-box">
+            <form class="go-name-form" data-el="go-name-form">
+              <input
+                type="text"
+                class="hs-text-input go-name-input"
+                maxlength="20"
+                minlength="2"
+                placeholder="Your callsign on the leaderboard"
+                aria-label="Leaderboard callsign"
+                data-el="go-name-input"
+              />
+              <button type="submit" class="tf2-btn tf2-btn-secondary hs-btn-sm" data-el="go-name-save">
+                SET NAME
+              </button>
+              <button type="button" class="tf2-btn tf2-btn-secondary hs-btn-sm" data-el="btn-go-account">
+                SIGN IN
+              </button>
+            </form>
+            <div class="go-name-hint" data-el="go-name-hint">Optional: stamp your callsign or sign in to save career stats.</div>
+          </div>
+
           <div class="gameover-actions">
             <button type="button" class="tf2-btn tf2-btn-primary" data-el="btn-play-again">PLAY AGAIN</button>
+            <button type="button" class="tf2-btn tf2-btn-secondary" data-el="btn-go-leaderboard">VIEW LEADERBOARD</button>
           </div>
         </div>
       </div>
@@ -712,6 +766,15 @@ export class HudController {
     this.goDamageEl = q('go-damage');
     this.goStreakEl = q('go-streak');
     this.goScoreEl = q('go-score');
+    this.goLbBannerEl = q('go-lb-banner');
+    this.goLbStatusEl = q('go-lb-status');
+    this.goLbBadgeEl = q('go-lb-badge');
+    this.goNameFormEl = q('go-name-form');
+    this.goNameInputEl = q('go-name-input');
+    this.goNameSaveBtnEl = q('go-name-save');
+    this.goNameHintEl = q('go-name-hint');
+    this.btnGoAccountEl = q('btn-go-account');
+    this.btnGoLeaderboardEl = q('btn-go-leaderboard');
     this.btnPlayAgainEl = q('btn-play-again');
 
     this.sensSliderEl = q('sens-slider');
@@ -808,6 +871,57 @@ export class HudController {
     this.listen(this.btnRestartEl, 'click', () => this.callbacks.onRestart());
     this.listen(this.btnHomeEl, 'click', () => this.callbacks.onReturnToLanding?.());
     this.listen(this.btnPlayAgainEl, 'click', () => this.callbacks.onRestart());
+    this.listen(this.btnGoLeaderboardEl, 'click', () => {
+      if (this.callbacks.onViewLeaderboard) {
+        this.callbacks.onViewLeaderboard();
+      } else {
+        this.callbacks.onReturnToLanding?.();
+      }
+    });
+    this.listen(this.btnGoAccountEl, 'click', () => this.callbacks.onOpenAccountModal?.());
+    this.listen(this.goNameFormEl, 'submit', (e) => {
+      e.preventDefault();
+      const name = this.goNameInputEl.value.trim();
+      if (name.length < 2) {
+        this.goNameHintEl.textContent = 'Name must be at least 2 characters.';
+        this.goNameHintEl.className = 'go-name-hint is-error';
+        return;
+      }
+      this.goNameSaveBtnEl.disabled = true;
+      this.goNameHintEl.textContent = 'Updating leaderboard name...';
+      this.goNameHintEl.className = 'go-name-hint';
+      void updateDisplayName(name)
+        .then((res) => {
+          this.goNameInputEl.value = res.displayName;
+          this.goNameHintEl.textContent = `Leaderboard updated as ${res.displayName}.`;
+          this.goNameHintEl.className = 'go-name-hint is-ok';
+        })
+        .catch((err: unknown) => {
+          this.goNameHintEl.textContent =
+            err instanceof Error ? err.message : 'Could not update name.';
+          this.goNameHintEl.className = 'go-name-hint is-error';
+        })
+        .finally(() => {
+          this.goNameSaveBtnEl.disabled = false;
+        });
+    });
+
+    const unsubAuth = onAuthChanged((me) => {
+      this.syncGameOverIdentity(me?.authenticated ? me.account?.displayName : undefined, Boolean(me?.authenticated), me?.account?.username);
+    });
+    this.cleanupFns.push(unsubAuth);
+    const currentMe = getCachedMe();
+    this.syncGameOverIdentity(
+      currentMe?.authenticated ? currentMe.account?.displayName : loadSavedCallsign() || currentMe?.guest?.displayName,
+      Boolean(currentMe?.authenticated),
+      currentMe?.account?.username
+    );
+    if (!this.callbacks.onViewLeaderboard && !this.callbacks.onReturnToLanding) {
+      this.btnGoLeaderboardEl.style.display = 'none';
+    }
+    if (!this.callbacks.onOpenAccountModal) {
+      this.btnGoAccountEl.style.display = 'none';
+    }
 
     this.listen(this.sensSliderEl, 'input', () => {
       const val = parseFloat(this.sensSliderEl.value);
@@ -1444,6 +1558,35 @@ export class HudController {
         slot.active = false;
         slot.el.style.display = 'none';
       }
+    }
+  }
+
+  private syncGameOverIdentity(displayName?: string, isAccount?: boolean, username?: string): void {
+    if (displayName && document.activeElement !== this.goNameInputEl) {
+      this.goNameInputEl.value = displayName;
+    }
+    if (isAccount && username) {
+      this.btnGoAccountEl.textContent = `@${username}`;
+      this.btnGoAccountEl.classList.add('is-authed');
+    } else {
+      this.btnGoAccountEl.textContent = 'SIGN IN';
+      this.btnGoAccountEl.classList.remove('is-authed');
+    }
+  }
+
+  public setGameOverSubmissionState(view: GameOverSubmissionView): void {
+    this.goLbStatusEl.textContent = view.message;
+    this.goLbBannerEl.classList.remove('is-ok', 'is-warn', 'is-error');
+    if (view.state === 'submitted') {
+      this.goLbBannerEl.classList.add('is-ok');
+    } else if (view.state === 'flagged') {
+      this.goLbBannerEl.classList.add('is-warn');
+    } else if (view.state === 'error') {
+      this.goLbBannerEl.classList.add('is-error');
+    }
+    this.goLbBadgeEl.classList.toggle('is-hidden', !view.isPersonalBest);
+    if (view.playerName && document.activeElement !== this.goNameInputEl) {
+      this.goNameInputEl.value = view.playerName;
     }
   }
 

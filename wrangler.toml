@@ -1,0 +1,9 @@
+name = "heavysim"
+compatibility_date = "2026-12-01"
+pages_build_output_dir = "dist"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "heavysim-leaderboard"
+database_id = "422829b5-408a-4009-b5b4-cce3adbffccd"
+migrations_dir = "migrations"
