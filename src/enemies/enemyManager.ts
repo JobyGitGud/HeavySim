@@ -65,6 +65,11 @@ interface EnemyEntity {
   avoidDir: number;
   avoidTimer: number;
   stuckTimer: number;
+  stuckStreak: number;
+  noLosTimer: number;
+  navWaypointX: number;
+  navWaypointZ: number;
+  navWaypointTimer: number;
   lastCheckPos: THREE.Vector3;
 
   attackCooldown: number;
@@ -900,6 +905,11 @@ export class EnemyManager {
       avoidDir: Math.random() < 0.5 ? -1 : 1,
       avoidTimer: 0,
       stuckTimer: 0,
+      stuckStreak: 0,
+      noLosTimer: 0,
+      navWaypointX: 0,
+      navWaypointZ: 0,
+      navWaypointTimer: 0,
       lastCheckPos: new THREE.Vector3(sp.x, sp.y, sp.z),
 
       attackCooldown: 0.75 + Math.random() * 0.8,
@@ -1060,6 +1070,110 @@ export class EnemyManager {
     this.updateHealthBarVisual(enemy);
   }
 
+  private probeClearDistance(
+    originX: number,
+    originY: number,
+    originZ: number,
+    dirX: number,
+    dirZ: number,
+    maxDist: number,
+    colliders: MapCollider[]
+  ): number {
+    _vA.set(originX, originY, originZ);
+    _rayDir.set(dirX, 0, dirZ).normalize();
+    const hit = raycastColliders(_vA, _rayDir, maxDist, colliders);
+    return hit ? hit.dist : maxDist;
+  }
+
+  private pickClearNavWaypoint(
+    enemy: EnemyEntity,
+    playerFeetPos: THREE.Vector3,
+    dirToX: number,
+    dirToZ: number,
+    colliders: MapCollider[],
+    forceHub: boolean
+  ): void {
+    const px = enemy.pos.x;
+    const pz = enemy.pos.z;
+
+    if (enemy.pos.y < 48) {
+      if (pz < -615 && Math.abs(px) < 480 && playerFeetPos.z > -540) {
+        const side = px >= 0 ? 1 : -1;
+        enemy.navWaypointX = side * 530;
+        enemy.navWaypointZ = Math.abs(px) < 460 ? -695 : -440;
+        enemy.navWaypointTimer = 2.4;
+        return;
+      }
+      if (pz > 615 && Math.abs(px) < 480 && playerFeetPos.z < 540) {
+        const side = px >= 0 ? 1 : -1;
+        enemy.navWaypointX = side * 530;
+        enemy.navWaypointZ = Math.abs(px) < 460 ? 695 : 440;
+        enemy.navWaypointTimer = 2.4;
+        return;
+      }
+    }
+
+    if (forceHub) {
+      const hubs: ReadonlyArray<[number, number]> = [
+        [-540, -430],
+        [540, -430],
+        [-540, 430],
+        [540, 430],
+        [0, -390],
+        [0, 390],
+      ];
+      let bestX = 0;
+      let bestZ = 0;
+      let bestScore = Infinity;
+      for (let i = 0; i < hubs.length; i++) {
+        const [hx, hz] = hubs[i];
+        const dBot = Math.hypot(hx - px, hz - pz);
+        if (dBot < 90) continue;
+        const dPlayer = Math.hypot(hx - playerFeetPos.x, hz - playerFeetPos.z);
+        const score = dBot + dPlayer * 0.45;
+        if (score < bestScore) {
+          bestScore = score;
+          bestX = hx;
+          bestZ = hz;
+        }
+      }
+      enemy.navWaypointX = bestX;
+      enemy.navWaypointZ = bestZ;
+      enemy.navWaypointTimer = 2.6;
+      return;
+    }
+
+    const probeY = enemy.pos.y + 34;
+    const baseAngle = Math.atan2(dirToZ, dirToX);
+    const angles = [0.95, -0.95, 1.5, -1.5, 2.25, -2.25];
+    let bestDirX = -dirToZ * enemy.avoidDir;
+    let bestDirZ = dirToX * enemy.avoidDir;
+    let bestScore = -1;
+    const lim = TF2.ARENA_HALF_SIZE - 85;
+
+    for (let i = 0; i < angles.length; i++) {
+      const a = baseAngle + angles[i];
+      const cx = Math.cos(a);
+      const cz = Math.sin(a);
+      const clearDist = this.probeClearDistance(px, probeY, pz, cx, cz, 280, colliders);
+      const endX = px + cx * clearDist;
+      const endZ = pz + cz * clearDist;
+      const wallPenalty = Math.abs(endX) > lim || Math.abs(endZ) > lim ? 0.55 : 1.0;
+      const alignBonus = 1.0 + (cx * dirToX + cz * dirToZ) * 0.25;
+      const score = clearDist * wallPenalty * alignBonus;
+      if (score > bestScore) {
+        bestScore = score;
+        bestDirX = cx;
+        bestDirZ = cz;
+      }
+    }
+
+    const step = Math.max(150, Math.min(260, bestScore));
+    enemy.navWaypointX = Math.max(-lim, Math.min(lim, px + bestDirX * step));
+    enemy.navWaypointZ = Math.max(-lim, Math.min(lim, pz + bestDirZ * step));
+    enemy.navWaypointTimer = 1.75;
+  }
+
   private prepareLivingEnemyMotion(
     enemy: EnemyEntity,
     dt: number,
@@ -1208,10 +1322,35 @@ export class EnemyManager {
 
     let wishX = dirToX * moveForward + rightX * moveStrafe;
     let wishZ = dirToZ * moveForward + rightZ * moveStrafe;
-    if (enemy.avoidTimer > 0) {
+
+    if (enemy.grounded && enemy.pos.y < 48) {
+      const behindNorthBattlement =
+        enemy.pos.z < -615 && Math.abs(enemy.pos.x) < 475 && playerFeetPos.z > -540;
+      const behindSouthBattlement =
+        enemy.pos.z > 615 && Math.abs(enemy.pos.x) < 475 && playerFeetPos.z < 540;
+      if ((behindNorthBattlement || behindSouthBattlement) && enemy.navWaypointTimer <= 0) {
+        this.pickClearNavWaypoint(enemy, playerFeetPos, dirToX, dirToZ, colliders, false);
+      }
+    }
+
+    if (enemy.navWaypointTimer > 0) {
+      enemy.navWaypointTimer -= dt;
+      const wx = enemy.navWaypointX - enemy.pos.x;
+      const wz = enemy.navWaypointZ - enemy.pos.z;
+      const wDist = Math.hypot(wx, wz);
+      if (wDist < 68) {
+        enemy.navWaypointTimer = 0;
+      } else {
+        wishX = wx / wDist;
+        wishZ = wz / wDist;
+      }
+    } else if (enemy.avoidTimer > 0) {
       enemy.avoidTimer -= dt;
       wishX += rightX * enemy.avoidDir * 1.35 + dirToX * 0.35;
       wishZ += rightZ * enemy.avoidDir * 1.35 + dirToZ * 0.35;
+    } else if (enemy.noLosTimer > 1.2 && horizDist > 160 && enemy.classId !== 'medic') {
+      wishX = dirToX * 0.92 + rightX * enemy.strafeDir * 0.38;
+      wishZ = dirToZ * 0.92 + rightZ * enemy.strafeDir * 0.38;
     }
 
     let sepX = 0;
@@ -1494,11 +1633,28 @@ export class EnemyManager {
       }
     }
 
-    if (hitWall && enemy.avoidTimer <= 0) {
-      enemy.avoidDir = -enemy.strafeDir;
-      enemy.avoidTimer = 0.65;
-      enemy.strafeDir *= -1;
-      enemy.airStrafeDir *= -1;
+    const hasLos = this.hasLineOfSight(
+      _vA.set(enemy.pos.x, enemy.pos.y + enemy.spec.height * 0.65, enemy.pos.z),
+      _vB.set(playerFeetPos.x, playerFeetPos.y + 44, playerFeetPos.z),
+      colliders
+    );
+    if (hasLos) {
+      enemy.noLosTimer = 0;
+    } else {
+      enemy.noLosTimer += dt;
+    }
+
+    if (hitWall) {
+      if (enemy.navWaypointTimer <= 0) {
+        const invD = horizDist > 1e-4 ? 1 / horizDist : 0;
+        this.pickClearNavWaypoint(enemy, playerFeetPos, toPlayerX * invD, toPlayerZ * invD, colliders, false);
+      }
+      if (enemy.avoidTimer <= 0) {
+        enemy.avoidDir = -enemy.strafeDir;
+        enemy.avoidTimer = 0.65;
+        enemy.strafeDir *= -1;
+        enemy.airStrafeDir *= -1;
+      }
     }
 
     enemy.stuckTimer += dt;
@@ -1510,14 +1666,36 @@ export class EnemyManager {
       enemy.lastCheckPos.copy(enemy.pos);
       enemy.stuckTimer = 0;
 
-      if (movedDist < targetSpeed * 0.12 && horizDist > 160) {
-        enemy.avoidDir *= -1;
-        enemy.avoidTimer = 0.85;
-        enemy.strafeDir *= -1;
-        if (enemy.grounded) {
+      if (movedDist < targetSpeed * 0.2 && horizDist > 140) {
+        enemy.stuckStreak++;
+        const invD = horizDist > 1e-4 ? 1 / horizDist : 0;
+        this.pickClearNavWaypoint(
+          enemy,
+          playerFeetPos,
+          toPlayerX * invD,
+          toPlayerZ * invD,
+          colliders,
+          enemy.stuckStreak >= 3
+        );
+        if (enemy.stuckStreak >= 2) {
+          enemy.avoidDir *= -1;
+          enemy.strafeDir *= -1;
+        }
+        const lowClear = this.probeClearDistance(
+          enemy.pos.x,
+          enemy.pos.y + 52,
+          enemy.pos.z,
+          toPlayerX * invD,
+          toPlayerZ * invD,
+          64,
+          colliders
+        );
+        if (enemy.grounded && lowClear >= 58 && enemy.stuckStreak === 1) {
           enemy.vel.y = 265;
           enemy.grounded = false;
         }
+      } else {
+        enemy.stuckStreak = 0;
       }
     }
 
