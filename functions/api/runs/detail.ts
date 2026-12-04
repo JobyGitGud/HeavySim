@@ -4,7 +4,6 @@ import type { PagesHandler, WaveCheckpoint } from '../../_lib/types';
 interface RunDetailRow {
   id: string;
   player_name: string;
-  username: string | null;
   is_account: number;
   wave: number;
   kills: number;
@@ -28,12 +27,11 @@ export const onRequestGet: PagesHandler = async ({ request, env }) => {
   }
 
   const row = await env.DB.prepare(
-    `SELECT r.id, r.player_name, a.username, r.is_account,
+    `SELECT r.id, r.player_name, r.is_account,
             r.wave, r.kills, r.score, r.total_damage, r.shots_fired, r.shots_hit,
             r.accuracy_pct, r.best_streak, r.duration_sec, r.avg_dps,
             r.checkpoints_json, r.created_at
      FROM runs r
-     LEFT JOIN accounts a ON a.id = r.account_id
      WHERE r.id = ? AND r.trust_status = 'verified'
      LIMIT 1`
   )
@@ -58,7 +56,6 @@ export const onRequestGet: PagesHandler = async ({ request, env }) => {
     run: {
       id: row.id,
       playerName: row.player_name,
-      username: row.username ?? null,
       isAccount: row.is_account === 1,
       wave: Number(row.wave),
       kills: Number(row.kills),

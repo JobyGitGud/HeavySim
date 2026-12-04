@@ -2,7 +2,8 @@ import {
   OAUTH_STATE_COOKIE_NAME,
   claimGuestRunsForAccount,
   createSessionCookie,
-  generateUniqueUsername,
+  defaultGuestName,
+  generateAnonymousUsername,
   resolveIdentity,
   sanitizeDisplayName,
   sanitizeReturnPath,
@@ -202,21 +203,21 @@ export const onRequestGet: PagesHandler = async ({ request, env }) => {
     accountId = bySub.id;
     displayName = bySub.display_name;
     await env.DB.prepare(
-      'UPDATE accounts SET email = ?, avatar_url = ?, last_seen_at = ? WHERE id = ?'
+      'UPDATE accounts SET email = NULL, avatar_url = ?, last_seen_at = ? WHERE id = ?'
     )
-      .bind(email, avatarUrl, now, accountId)
+      .bind(avatarUrl, now, accountId)
       .run();
   } else if (identity.account) {
     accountId = identity.account.id;
     displayName = identity.account.display_name;
     await env.DB.prepare(
-      'UPDATE accounts SET google_sub = ?, email = ?, avatar_url = ?, last_seen_at = ? WHERE id = ?'
+      'UPDATE accounts SET google_sub = ?, email = NULL, avatar_url = ?, last_seen_at = ? WHERE id = ?'
     )
-      .bind(googleSub, email, avatarUrl, now, accountId)
+      .bind(googleSub, avatarUrl, now, accountId)
       .run();
   } else {
     accountId = crypto.randomUUID();
-    const username = await generateUniqueUsername(env.DB, email, profile?.name);
+    const username = await generateAnonymousUsername(env.DB);
 
     const savedGuestNameRow = await env.DB.prepare(
       `SELECT player_name
@@ -233,17 +234,11 @@ export const onRequestGet: PagesHandler = async ({ request, env }) => {
         ? sanitizeDisplayName(savedGuestNameRow.player_name)
         : null;
 
-    const googleNameCandidate =
-      sanitizeDisplayName(profile?.given_name) ||
-      sanitizeDisplayName(profile?.name?.slice(0, 20)) ||
-      sanitizeDisplayName(email.split('@')[0]?.slice(0, 20)) ||
-      username;
-
-    displayName = customGuestName || googleNameCandidate;
+    displayName = customGuestName || defaultGuestName(effectiveGuestId);
 
     await env.DB.prepare(
       `INSERT INTO accounts (id, username, display_name, password_hash, google_sub, email, avatar_url, created_at, last_seen_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?)`
     )
       .bind(
         accountId,
@@ -251,7 +246,6 @@ export const onRequestGet: PagesHandler = async ({ request, env }) => {
         displayName,
         'google_oauth_only',
         googleSub,
-        email,
         avatarUrl,
         now,
         now

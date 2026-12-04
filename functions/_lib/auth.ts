@@ -238,40 +238,16 @@ export function sanitizeReturnPath(input: string | null | undefined): string {
   return trimmed.slice(0, 200);
 }
 
-export function buildUsernameCandidate(email: string, name?: string): string {
-  const local = email.split('@')[0] || '';
-  const source = local || name || 'heavy';
-  const cleaned = source
-    .toLowerCase()
-    .replace(/[^a-z0-9_.-]+/g, '')
-    .replace(/^[._-]+|[._-]+$/g, '')
-    .slice(0, 15);
-  if (cleaned.length >= 3) return cleaned;
-  return `heavy_${cleaned || 'player'}`.slice(0, 15);
-}
-
-export async function generateUniqueUsername(
-  db: D1Database,
-  email: string,
-  name?: string
-): Promise<string> {
-  const base = buildUsernameCandidate(email, name);
-  const first = await db
-    .prepare('SELECT id FROM accounts WHERE username = ? LIMIT 1')
-    .bind(base)
-    .first<{ id: string }>();
-  if (!first) return base;
-
+export async function generateAnonymousUsername(db: D1Database): Promise<string> {
   for (let i = 0; i < 12; i++) {
-    const suffix = String(Math.floor(100 + Math.random() * 8999));
-    const candidate = `${base.slice(0, 20 - suffix.length)}${suffix}`;
+    const candidate = `heavy_${randomTokenHex(4)}`;
     const clash = await db
       .prepare('SELECT id FROM accounts WHERE username = ? LIMIT 1')
       .bind(candidate)
       .first<{ id: string }>();
     if (!clash) return candidate;
   }
-  return `heavy_${randomTokenHex(4)}`.slice(0, 20);
+  return `heavy_${randomTokenHex(6)}`.slice(0, 20);
 }
 
 export async function isRateLimited(

@@ -50,7 +50,6 @@ export const onRequestGet: PagesHandler = async ({ request, env }) => {
           username: identity.account.username,
           displayName: identity.account.display_name,
           hasGoogle: Boolean(identity.account.google_sub),
-          email: identity.account.email ?? null,
           createdAt: Number(identity.account.created_at),
         },
         career,

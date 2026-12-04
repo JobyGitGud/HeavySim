@@ -214,7 +214,7 @@ export class LeaderboardUiController {
 
   private updateNavButtons(me: MeResponse | null): void {
     const label = me?.authenticated && me.account
-      ? `@${me.account.username}`
+      ? me.account.displayName
       : loadSavedCallsign() || me?.guest?.displayName || 'SIGN IN';
     const isAuthed = Boolean(me?.authenticated);
     for (const btn of this.navAccountBtns) {
@@ -300,7 +300,7 @@ export class LeaderboardUiController {
     const identityGroup = createEl('div', 'lb-identity-group');
     const me = getCachedMe();
     const whoText = me?.authenticated && me.account
-      ? `${me.account.displayName} (@${me.account.username})`
+      ? me.account.displayName
       : loadSavedCallsign() || me?.guest?.displayName || 'Guest Heavy';
     const profileBtn = createEl(
       'button',
@@ -504,8 +504,8 @@ export class LeaderboardUiController {
 
     const r = this.activeRunDetail;
     const metaLine = createEl('div', 'hs-run-meta');
-    if (r.isAccount && r.username) {
-      metaLine.appendChild(createEl('span', 'lb-badge-account', `@${r.username}`));
+    if (r.isAccount) {
+      metaLine.appendChild(createEl('span', 'lb-badge-account', 'VERIFIED ACCOUNT'));
     } else {
       metaLine.appendChild(createEl('span', 'lb-badge-guest', 'GUEST RUN'));
     }
@@ -598,8 +598,8 @@ export class LeaderboardUiController {
       );
     }
     const subText = acct.hasGoogle
-      ? `Signed in with Google${acct.email ? ` (${acct.email})` : ''} as @${acct.username}. Your Display Name below is what shows publicly on the leaderboard.`
-      : `Signed in as @${acct.username}. All completed runs auto-submit under your account and sync career stats across devices.`;
+      ? 'Signed in with Google. Your email is never shown or stored publicly — only your Display Name below appears on the leaderboard.'
+      : 'Signed in with your HeavySim account. Only your Display Name below appears publicly on the leaderboard.';
     const sub = createEl('p', 'hs-modal-note', subText);
     dialog.appendChild(sub);
 

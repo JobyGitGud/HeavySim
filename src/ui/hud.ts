@@ -957,14 +957,13 @@ export class HudController {
     });
 
     const unsubAuth = onAuthChanged((me) => {
-      this.syncGameOverIdentity(me?.authenticated ? me.account?.displayName : undefined, Boolean(me?.authenticated), me?.account?.username);
+      this.syncGameOverIdentity(me?.authenticated ? me.account?.displayName : undefined, Boolean(me?.authenticated));
     });
     this.cleanupFns.push(unsubAuth);
     const currentMe = getCachedMe();
     this.syncGameOverIdentity(
       currentMe?.authenticated ? currentMe.account?.displayName : loadSavedCallsign() || currentMe?.guest?.displayName,
-      Boolean(currentMe?.authenticated),
-      currentMe?.account?.username
+      Boolean(currentMe?.authenticated)
     );
     if (!this.callbacks.onViewLeaderboard && !this.callbacks.onReturnToLanding) {
       this.btnGoLeaderboardEl.style.display = 'none';
@@ -1611,15 +1610,15 @@ export class HudController {
     }
   }
 
-  private syncGameOverIdentity(displayName?: string, isAccount?: boolean, username?: string): void {
+  private syncGameOverIdentity(displayName?: string, isAccount?: boolean): void {
     if (displayName && document.activeElement !== this.goNameInputEl) {
       this.goNameInputEl.value = displayName;
     }
     if (displayName && document.activeElement !== this.menuNameInputEl) {
       this.menuNameInputEl.value = displayName;
     }
-    if (isAccount && username) {
-      this.btnGoAccountEl.textContent = `@${username}`;
+    if (isAccount) {
+      this.btnGoAccountEl.textContent = displayName || 'ACCOUNT';
       this.btnGoAccountEl.classList.add('is-authed');
     } else {
       this.btnGoAccountEl.textContent = 'GOOGLE / SIGN IN';
