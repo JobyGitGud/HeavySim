@@ -34,7 +34,7 @@ const KILLFEED_LIFETIME_SEC = 5.5;
 const MAX_KILLFEED_ITEMS = 5;
 const DAMAGE_INDICATOR_LIFETIME_SEC = 0.75;
 const DPS_WINDOW_SEC = 2.5;
-const WAVE_CLEAR_HEAL_BONUS = 40;
+const WAVE_CLEAR_HEAL_TARGET = TF2.MAX_HP;
 const FPS_SAMPLE_INTERVAL_SEC = 0.25;
 const ENEMY_PAIN_SOUND_MIN_GAP_SEC = 0.2;
 const IDLE_RENDER_INTERVAL_MS = 50; // paused / game-over screens render at ~20 FPS
@@ -121,10 +121,10 @@ export class HeavyArenaGame {
     },
     onWaveClear: (wave) => {
       this.sound.playWaveClear();
-      const healed = this.healPlayer(WAVE_CLEAR_HEAL_BONUS, TF2.MAX_HP);
+      const healed = this.healPlayer(WAVE_CLEAR_HEAL_TARGET, TF2.MAX_HP);
       this.hud.showWaveBanner(
         `WAVE ${wave} CLEARED`,
-        healed > 0 ? `+${Math.round(healed)} HP WAVE BONUS` : 'GET READY FOR NEXT WAVE'
+        healed > 0 ? `+${Math.round(healed)} HP • RESTORED TO 300 HP` : 'FULL 300 HP READY FOR NEXT WAVE'
       );
     },
     onExplosion: (pos, radius, distToPlayer) => {
@@ -638,7 +638,7 @@ export class HeavyArenaGame {
         this.tmpBulletDir,
         wallDist,
         (distHU) => computeMinigunBulletDamage(distHU, rampProgress),
-        55
+        28
       );
 
       if (hit) {
