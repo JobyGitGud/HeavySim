@@ -1622,7 +1622,7 @@ export class HudController {
       this.btnGoAccountEl.textContent = `@${username}`;
       this.btnGoAccountEl.classList.add('is-authed');
     } else {
-      this.btnGoAccountEl.textContent = 'SIGN IN';
+      this.btnGoAccountEl.textContent = 'GOOGLE / SIGN IN';
       this.btnGoAccountEl.classList.remove('is-authed');
     }
   }

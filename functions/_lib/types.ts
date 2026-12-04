@@ -24,6 +24,10 @@ export interface D1Database {
 export interface Env {
   DB: D1Database;
   IP_HASH_SALT?: string;
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  GOOGLE_TOKEN_URL?: string;
+  GOOGLE_USERINFO_URL?: string;
 }
 
 export interface PagesContext {
@@ -64,6 +68,9 @@ export interface AccountRecord {
   id: string;
   username: string;
   display_name: string;
+  google_sub: string | null;
+  email: string | null;
+  avatar_url: string | null;
   created_at: number;
   last_seen_at: number;
 }

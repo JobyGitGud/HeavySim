@@ -3,8 +3,10 @@ import type { AccountRecord, CareerStats, D1Database, Env } from './types';
 
 export const SESSION_COOKIE_NAME = 'hs_session';
 export const GUEST_COOKIE_NAME = 'hs_guest';
+export const OAUTH_STATE_COOKIE_NAME = 'hs_oauth_state';
 export const SESSION_MAX_AGE_SEC = 60 * 60 * 24 * 30;
 export const GUEST_MAX_AGE_SEC = 60 * 60 * 24 * 365;
+export const OAUTH_STATE_MAX_AGE_SEC = 60 * 10;
 
 const USERNAME_REGEX = /^[a-z0-9_.-]{3,20}$/;
 
@@ -96,7 +98,7 @@ export async function resolveIdentity(
     const now = Date.now();
     const row = await db
       .prepare(
-        `SELECT a.id, a.username, a.display_name, a.created_at, a.last_seen_at
+        `SELECT a.id, a.username, a.display_name, a.google_sub, a.email, a.avatar_url, a.created_at, a.last_seen_at
          FROM sessions s
          INNER JOIN accounts a ON a.id = s.account_id
          WHERE s.token_hash = ? AND s.expires_at > ?
@@ -226,6 +228,50 @@ export async function claimGuestRunsForAccount(
     .bind(account.id, account.displayName, guestId)
     .run();
   return Number(res.meta?.changes ?? 0);
+}
+
+export function sanitizeReturnPath(input: string | null | undefined): string {
+  if (!input || typeof input !== 'string') return '/#leaderboard';
+  const trimmed = input.trim();
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return '/#leaderboard';
+  if (/[\r\n]/.test(trimmed)) return '/#leaderboard';
+  return trimmed.slice(0, 200);
+}
+
+export function buildUsernameCandidate(email: string, name?: string): string {
+  const local = email.split('@')[0] || '';
+  const source = local || name || 'heavy';
+  const cleaned = source
+    .toLowerCase()
+    .replace(/[^a-z0-9_.-]+/g, '')
+    .replace(/^[._-]+|[._-]+$/g, '')
+    .slice(0, 15);
+  if (cleaned.length >= 3) return cleaned;
+  return `heavy_${cleaned || 'player'}`.slice(0, 15);
+}
+
+export async function generateUniqueUsername(
+  db: D1Database,
+  email: string,
+  name?: string
+): Promise<string> {
+  const base = buildUsernameCandidate(email, name);
+  const first = await db
+    .prepare('SELECT id FROM accounts WHERE username = ? LIMIT 1')
+    .bind(base)
+    .first<{ id: string }>();
+  if (!first) return base;
+
+  for (let i = 0; i < 12; i++) {
+    const suffix = String(Math.floor(100 + Math.random() * 8999));
+    const candidate = `${base.slice(0, 20 - suffix.length)}${suffix}`;
+    const clash = await db
+      .prepare('SELECT id FROM accounts WHERE username = ? LIMIT 1')
+      .bind(candidate)
+      .first<{ id: string }>();
+    if (!clash) return candidate;
+  }
+  return `heavy_${randomTokenHex(4)}`.slice(0, 20);
 }
 
 export async function isRateLimited(

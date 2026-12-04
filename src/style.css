@@ -2509,6 +2509,79 @@ body.is-arena-active {
   gap: 8px;
 }
 
+.hs-google-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  padding: 11px 16px;
+  border-radius: 7px;
+  background: #f8f4ec;
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  color: #1f1b18;
+  font-family: var(--font-ui);
+  font-size: 14px;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color 0.14s ease, transform 0.08s ease, box-shadow 0.14s ease;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+}
+
+.hs-google-btn:hover {
+  background: #ffffff;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.36);
+}
+
+.hs-google-btn:active {
+  transform: translateY(1px);
+}
+
+.hs-google-btn svg {
+  flex-shrink: 0;
+}
+
+.hs-auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--tf2-muted);
+  margin: 2px 0;
+}
+
+.hs-auth-divider::before,
+.hs-auth-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--tf2-border);
+}
+
+.hs-auth-notice {
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.hs-auth-notice.is-ok {
+  background: rgba(93, 255, 123, 0.12);
+  border: 1px solid rgba(93, 255, 123, 0.38);
+  color: #b7ffbf;
+}
+
+.hs-auth-notice.is-error {
+  background: rgba(239, 59, 45, 0.14);
+  border: 1px solid rgba(239, 59, 45, 0.4);
+  color: #ffb8b2;
+}
+
 .hs-auth-form {
   display: flex;
   flex-direction: column;

@@ -3,6 +3,7 @@ import {
   fetchMe,
   fetchRunDetail,
   getCachedMe,
+  getGoogleSignInUrl,
   loadSavedCallsign,
   loginAccount,
   logoutAccount,
@@ -15,6 +16,23 @@ import {
   type MeResponse,
   type RunDetail,
 } from '../services/leaderboardApi';
+
+const GOOGLE_ICON_SVG = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+  <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.3h6.45a5.52 5.52 0 0 1-2.39 3.62v3h3.87c2.26-2.08 3.56-5.15 3.56-8.65z"/>
+  <path fill="#34A853" d="M12 24c3.24 0 5.95-1.07 7.93-2.91l-3.87-3c-1.07.72-2.45 1.15-4.06 1.15-3.12 0-5.77-2.11-6.72-4.95H1.28v3.1A12 12 0 0 0 12 24z"/>
+  <path fill="#FBBC05" d="M5.28 14.29A7.21 7.21 0 0 1 4.9 12c0-.79.14-1.56.38-2.29V6.61H1.28A12 12 0 0 0 0 12c0 1.94.46 3.77 1.28 5.39l4-3.1z"/>
+  <path fill="#EA4335" d="M12 4.76c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.61l4 3.1c.95-2.84 3.6-4.95 6.72-4.95z"/>
+</svg>`;
+
+const AUTH_ERROR_MESSAGES: Record<string, string> = {
+  google_not_configured: 'Google sign-in is not configured yet on this server.',
+  google_cancelled: 'Google sign-in was cancelled.',
+  invalid_state: 'Sign-in session expired. Please try Continue with Google again.',
+  expired_state: 'Sign-in link expired. Please try Continue with Google again.',
+  token_exchange_failed: 'Could not complete Google sign-in. Please try again.',
+  profile_fetch_failed: 'Could not read your Google profile. Please try again.',
+  unverified_email: 'Your Google account must have a verified email address.',
+};
 
 export function formatDuration(seconds: number): string {
   const s = Math.max(0, Math.round(seconds));
@@ -65,6 +83,7 @@ export class LeaderboardUiController {
   private activeRunDetail: RunDetail | null = null;
   private runDetailError: string | null = null;
   private isLoadingRunDetail = false;
+  private authNotice: { kind: 'ok' | 'error'; text: string } | null = null;
 
   constructor(boardRoot: HTMLElement | null, navAccountBtns: HTMLButtonElement[]) {
     this.boardRoot = boardRoot;
@@ -102,9 +121,39 @@ export class LeaderboardUiController {
     void fetchMe().catch(() => {
       this.updateNavButtons(null);
     });
+    this.handleAuthRedirectParams();
     if (this.boardRoot) {
       this.renderBoard();
       void this.refreshLeaderboard();
+    }
+  }
+
+  private handleAuthRedirectParams(): void {
+    try {
+      const url = new URL(window.location.href);
+      const authOk = url.searchParams.get('auth');
+      const authErr = url.searchParams.get('auth_error');
+      if (!authOk && !authErr) return;
+
+      url.searchParams.delete('auth');
+      url.searchParams.delete('auth_error');
+      window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+
+      if (authOk === 'google') {
+        this.authNotice = {
+          kind: 'ok',
+          text: 'Signed in with Google! Your guest runs are linked, and you can edit your Display Name below anytime.',
+        };
+        this.openAccountModal();
+      } else if (authErr) {
+        this.authNotice = {
+          kind: 'error',
+          text: AUTH_ERROR_MESSAGES[authErr] || 'Google sign-in failed. Please try again.',
+        };
+        this.openAccountModal();
+      }
+    } catch {
+      return;
     }
   }
 
@@ -539,12 +588,27 @@ export class LeaderboardUiController {
 
   private buildSignedInAccountBody(dialog: HTMLDivElement, me: MeResponse): void {
     const acct = me.account!;
-    const sub = createEl(
-      'p',
-      'hs-modal-note',
-      `Signed in as @${acct.username}. All completed runs auto-submit under your account and sync career stats across devices.`
-    );
+    if (this.authNotice) {
+      dialog.appendChild(
+        createEl(
+          'div',
+          `hs-auth-notice ${this.authNotice.kind === 'ok' ? 'is-ok' : 'is-error'}`,
+          this.authNotice.text
+        )
+      );
+    }
+    const subText = acct.hasGoogle
+      ? `Signed in with Google${acct.email ? ` (${acct.email})` : ''} as @${acct.username}. Your Display Name below is what shows publicly on the leaderboard.`
+      : `Signed in as @${acct.username}. All completed runs auto-submit under your account and sync career stats across devices.`;
+    const sub = createEl('p', 'hs-modal-note', subText);
     dialog.appendChild(sub);
+
+    if (me.googleEnabled && !acct.hasGoogle) {
+      const linkBtn = createEl('a', 'hs-google-btn') as HTMLAnchorElement;
+      linkBtn.href = getGoogleSignInUrl(this.currentReturnPath());
+      linkBtn.innerHTML = `${GOOGLE_ICON_SVG}<span>Connect Google Account (Gmail)</span>`;
+      dialog.appendChild(linkBtn);
+    }
 
     const nameForm = createEl('form', 'hs-inline-form');
     const nameInput = document.createElement('input');
@@ -636,11 +700,25 @@ export class LeaderboardUiController {
     dialog.appendChild(actions);
   }
 
+  private currentReturnPath(): string {
+    const hash = window.location.hash || '#leaderboard';
+    return `${window.location.pathname || '/'}${hash}`;
+  }
+
   private buildGuestAccountBody(dialog: HTMLDivElement, me: MeResponse | null): void {
+    if (this.authNotice) {
+      dialog.appendChild(
+        createEl(
+          'div',
+          `hs-auth-notice ${this.authNotice.kind === 'ok' ? 'is-ok' : 'is-error'}`,
+          this.authNotice.text
+        )
+      );
+    }
     const intro = createEl(
       'p',
       'hs-modal-note',
-      'Runs already auto-submit as a guest. Set your leaderboard display name below, or create a free optional account to lock in your name and track career stats across devices.'
+      'Runs already auto-submit as a guest. Set your leaderboard display name below, or sign in with Google (Gmail) or a username to lock in your name and track career stats across devices.'
     );
     dialog.appendChild(intro);
 
@@ -686,6 +764,13 @@ export class LeaderboardUiController {
     dialog.appendChild(guestSection);
 
     const authSection = createEl('div', 'hs-panel-block');
+    if (me?.googleEnabled) {
+      const googleBtn = createEl('a', 'hs-google-btn') as HTMLAnchorElement;
+      googleBtn.href = getGoogleSignInUrl(this.currentReturnPath());
+      googleBtn.innerHTML = `${GOOGLE_ICON_SVG}<span>Continue with Google (Gmail)</span>`;
+      authSection.appendChild(googleBtn);
+      authSection.appendChild(createEl('div', 'hs-auth-divider', 'or use username & password'));
+    }
     const tabs = createEl('div', 'hs-auth-tabs');
     const regTabBtn = createEl(
       'button',

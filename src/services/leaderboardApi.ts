@@ -74,6 +74,8 @@ export interface AccountProfile {
   id: string;
   username: string;
   displayName: string;
+  hasGoogle?: boolean;
+  email?: string | null;
   createdAt: number;
 }
 
@@ -91,6 +93,7 @@ export interface RecentRunItem {
 
 export interface MeResponse {
   authenticated: boolean;
+  googleEnabled?: boolean;
   account?: AccountProfile;
   guest?: {
     guestId: string;
@@ -394,6 +397,11 @@ export async function loginAccount(input: {
   const me = await fetchMe();
   notifyLeaderboardUpdated();
   return { claimedRuns: res.claimedRuns || 0, me };
+}
+
+export function getGoogleSignInUrl(returnTo = '/#leaderboard'): string {
+  const safePath = returnTo.startsWith('/') && !returnTo.startsWith('//') ? returnTo : '/#leaderboard';
+  return `/api/auth/google/start?returnTo=${encodeURIComponent(safePath)}`;
 }
 
 export async function logoutAccount(): Promise<MeResponse> {
