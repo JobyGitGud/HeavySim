@@ -7,12 +7,12 @@ const SHELL_POOL_SIZE = 24;
 const SHELL_GRAVITY = 6.8;
 const MUZZLE_WORLD_DISTANCE_HU = 36;
 
-const REST_X = 0.115;
-const REST_Y = -0.245;
-const REST_Z = -0.46;
-const REST_PITCH = 0.085;
-const REST_YAW = 0.175;
-const REST_ROLL = -0.025;
+const REST_X = 0.135;
+const REST_Y = -0.292;
+const REST_Z = -0.44;
+const REST_PITCH = 0.012;
+const REST_YAW = 0.145;
+const REST_ROLL = -0.015;
 
 const MODEL_URL = '/models/minigun_pov.glb';
 
@@ -165,18 +165,18 @@ export class MinigunViewmodel {
     );
     this.camera.position.set(0, 0, 0);
 
-    const hemi = new THREE.HemisphereLight(0xd6d1c8, 0x3b3632, 0.92);
+    const hemi = new THREE.HemisphereLight(0xdad5cc, 0x453f3a, 1.08);
     this.scene.add(hemi);
 
-    const overheadWarmKey = new THREE.DirectionalLight(0xffe0bc, 1.75);
+    const overheadWarmKey = new THREE.DirectionalLight(0xffe4c6, 1.35);
     overheadWarmKey.position.set(0.35, 3.0, 0.85);
     this.scene.add(overheadWarmKey);
 
-    const coolSideFill = new THREE.DirectionalLight(0xa6b7cc, 0.68);
+    const coolSideFill = new THREE.DirectionalLight(0xaec0d6, 0.72);
     coolSideFill.position.set(-2.2, 1.0, 1.0);
     this.scene.add(coolSideFill);
 
-    const rimLight = new THREE.DirectionalLight(0xffe8cc, 1.15);
+    const rimLight = new THREE.DirectionalLight(0xffe8cc, 0.95);
     rimLight.position.set(1.2, 1.2, -2.5);
     this.scene.add(rimLight);
 
@@ -188,7 +188,7 @@ export class MinigunViewmodel {
     this.loadPovModel();
 
     this.muzzleAnchor = new THREE.Object3D();
-    this.muzzleAnchor.position.set(0, 0, -0.60);
+    this.muzzleAnchor.position.set(0, 0, -0.54);
     this.weaponPose.add(this.muzzleAnchor);
 
     this.ejectAnchor = new THREE.Object3D();

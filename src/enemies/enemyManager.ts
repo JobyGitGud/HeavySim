@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import { TF2 } from '../constants/tf2';
 import type {
-  AABBCollider,
   BulletHitResult,
   EnemyClassId,
   EnemyClassSpec,
@@ -10,6 +9,16 @@ import type {
   RampCollider,
   SpawnPoint,
 } from '../types';
+import {
+  ENEMY_CYL_STRIDE,
+  ENEMY_STEP_STRIDE,
+  getEnemyCylBuffer,
+  getEnemyStepBuffer,
+  raycastEnemiesWasm,
+  raycastWorldSim,
+  stepEnemiesBatchWasm,
+  type SimRayHit,
+} from '../engine/simWasm';
 import { createEnemyModel, ENEMY_SPECS, type EnemyModelRig } from './models';
 
 export interface EnemyManagerCallbacks {
@@ -153,14 +162,12 @@ const _vD = new THREE.Vector3();
 const _vE = new THREE.Vector3();
 const _rayDir = new THREE.Vector3();
 
-// Shared (non-allocating) raycast result scratch. Consumers must use immediately.
-const _boxHit = { t: 0, nx: 0, ny: 0, nz: 0 };
 const _colHit: ColliderHit = {
   dist: 0,
   point: new THREE.Vector3(),
   normal: new THREE.Vector3(),
 };
-// Shared bullet result (consumed immediately by game.ts each shot)
+const _simHit: SimRayHit = { dist: 0, nx: 0, ny: 0, nz: 0 };
 const _bulletHit: BulletHitResult = {
   enemyId: 0,
   enemyClass: 'scout',
@@ -171,41 +178,6 @@ const _bulletHit: BulletHitResult = {
   killed: false,
   enemyHeadPos: new THREE.Vector3(),
 };
-
-// Ramp convex-clipping state (module-level so no closure is allocated per ray)
-let _cpMin = 0;
-let _cpMax = 0;
-let _cpNx = 0;
-let _cpNy = 0;
-let _cpNz = 0;
-let _cpOx = 0;
-let _cpOy = 0;
-let _cpOz = 0;
-let _cpDx = 0;
-let _cpDy = 0;
-let _cpDz = 0;
-
-function clipPlane(nx: number, ny: number, nz: number, d: number): boolean {
-  const denom = nx * _cpDx + ny * _cpDy + nz * _cpDz;
-  const dist = d - (nx * _cpOx + ny * _cpOy + nz * _cpOz);
-  if (Math.abs(denom) < 1e-8) {
-    return dist >= 0;
-  }
-  const t = dist / denom;
-  if (denom < 0) {
-    // Entering half-space
-    if (t > _cpMin) {
-      _cpMin = t;
-      _cpNx = nx;
-      _cpNy = ny;
-      _cpNz = nz;
-    }
-  } else if (t < _cpMax) {
-    // Leaving half-space
-    _cpMax = t;
-  }
-  return _cpMin <= _cpMax;
-}
 const _flashColor = new THREE.Color(0xfff4d6);
 const _zeroColor = new THREE.Color(0x000000);
 
@@ -228,231 +200,35 @@ function getRampSurfaceY(ramp: RampCollider, x: number, z: number): number {
   return ramp.lowY + clamped * (ramp.highY - ramp.lowY);
 }
 
-function raycastBox(
-  ox: number,
-  oy: number,
-  oz: number,
-  dx: number,
-  dy: number,
-  dz: number,
-  maxDist: number,
-  box: AABBCollider
-): { t: number; nx: number; ny: number; nz: number } | null {
-  let tMin = 0;
-  let tMax = maxDist;
-  let hitNx = 0;
-  let hitNy = 0;
-  let hitNz = 0;
-
-  // X slab
-  if (Math.abs(dx) < 1e-8) {
-    if (ox < box.minX || ox > box.maxX) return null;
-  } else {
-    const inv = 1 / dx;
-    let t1 = (box.minX - ox) * inv;
-    let t2 = (box.maxX - ox) * inv;
-    let nx = -1;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-      nx = 1;
-    }
-    if (t1 > tMin) {
-      tMin = t1;
-      hitNx = nx;
-      hitNy = 0;
-      hitNz = 0;
-    }
-    if (t2 < tMax) tMax = t2;
-    if (tMin > tMax) return null;
-  }
-
-  // Y slab
-  if (Math.abs(dy) < 1e-8) {
-    if (oy < box.minY || oy > box.maxY) return null;
-  } else {
-    const inv = 1 / dy;
-    let t1 = (box.minY - oy) * inv;
-    let t2 = (box.maxY - oy) * inv;
-    let ny = -1;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-      ny = 1;
-    }
-    if (t1 > tMin) {
-      tMin = t1;
-      hitNx = 0;
-      hitNy = ny;
-      hitNz = 0;
-    }
-    if (t2 < tMax) tMax = t2;
-    if (tMin > tMax) return null;
-  }
-
-  // Z slab
-  if (Math.abs(dz) < 1e-8) {
-    if (oz < box.minZ || oz > box.maxZ) return null;
-  } else {
-    const inv = 1 / dz;
-    let t1 = (box.minZ - oz) * inv;
-    let t2 = (box.maxZ - oz) * inv;
-    let nz = -1;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-      nz = 1;
-    }
-    if (t1 > tMin) {
-      tMin = t1;
-      hitNx = 0;
-      hitNy = 0;
-      hitNz = nz;
-    }
-    if (t2 < tMax) tMax = t2;
-    if (tMin > tMax) return null;
-  }
-
-  if (tMin < 0 || tMin > maxDist) return null;
-  _boxHit.t = tMin;
-  _boxHit.nx = hitNx;
-  _boxHit.ny = hitNy;
-  _boxHit.nz = hitNz;
-  return _boxHit;
-}
-
-function raycastRamp(
-  ox: number,
-  oy: number,
-  oz: number,
-  dx: number,
-  dy: number,
-  dz: number,
-  maxDist: number,
-  ramp: RampCollider
-): { t: number; nx: number; ny: number; nz: number } | null {
-  // Convex 6-plane intersection for the ramp prism (module-level clip state, no closures)
-  _cpMin = 0;
-  _cpMax = maxDist;
-  _cpNx = 0;
-  _cpNy = 1;
-  _cpNz = 0;
-  _cpOx = ox;
-  _cpOy = oy;
-  _cpOz = oz;
-  _cpDx = dx;
-  _cpDy = dy;
-  _cpDz = dz;
-
-  // Axis-aligned side walls & base
-  if (!clipPlane(-1, 0, 0, -ramp.minX)) return null;
-  if (!clipPlane(1, 0, 0, ramp.maxX)) return null;
-  if (!clipPlane(0, 0, -1, -ramp.minZ)) return null;
-  if (!clipPlane(0, 0, 1, ramp.maxZ)) return null;
-  if (!clipPlane(0, -1, 0, -ramp.baseY)) return null;
-
-  // Sloped top plane: n . p <= d
-  const rise = ramp.highY - ramp.lowY;
-  let snx = 0;
-  const sny = 1;
-  let snz = 0;
-  let sd = 0;
-
-  if (ramp.uphillDir === '+x') {
-    const run = Math.max(0.001, ramp.maxX - ramp.minX);
-    const slope = rise / run;
-    const invLen = 1 / Math.hypot(slope, 1);
-    snx = -slope * invLen;
-    const ny = sny * invLen;
-    sd = snx * ramp.minX + ny * ramp.lowY;
-    if (!clipPlane(snx, ny, 0, sd)) return null;
-  } else if (ramp.uphillDir === '-x') {
-    const run = Math.max(0.001, ramp.maxX - ramp.minX);
-    const slope = rise / run;
-    const invLen = 1 / Math.hypot(slope, 1);
-    snx = slope * invLen;
-    const ny = sny * invLen;
-    sd = snx * ramp.maxX + ny * ramp.lowY;
-    if (!clipPlane(snx, ny, 0, sd)) return null;
-  } else if (ramp.uphillDir === '+z') {
-    const run = Math.max(0.001, ramp.maxZ - ramp.minZ);
-    const slope = rise / run;
-    const invLen = 1 / Math.hypot(slope, 1);
-    snz = -slope * invLen;
-    const ny = sny * invLen;
-    sd = snz * ramp.minZ + ny * ramp.lowY;
-    if (!clipPlane(0, ny, snz, sd)) return null;
-  } else {
-    const run = Math.max(0.001, ramp.maxZ - ramp.minZ);
-    const slope = rise / run;
-    const invLen = 1 / Math.hypot(slope, 1);
-    snz = slope * invLen;
-    const ny = sny * invLen;
-    sd = snz * ramp.maxZ + ny * ramp.lowY;
-    if (!clipPlane(0, ny, snz, sd)) return null;
-  }
-
-  if (_cpMin < 0 || _cpMin > maxDist) return null;
-  _boxHit.t = _cpMin;
-  _boxHit.nx = _cpNx;
-  _boxHit.ny = _cpNy;
-  _boxHit.nz = _cpNz;
-  return _boxHit;
-}
-
 function raycastColliders(
   origin: THREE.Vector3,
   dir: THREE.Vector3,
   maxDist: number,
   colliders: MapCollider[]
 ): ColliderHit | null {
-  let bestT = maxDist;
-  let found = false;
-  let bnx = 0;
-  let bny = 0;
-  let bnz = 0;
-
-  const ox = origin.x;
-  const oy = origin.y;
-  const oz = origin.z;
-  const dx = dir.x;
-  const dy = dir.y;
-  const dz = dir.z;
-
-  for (let i = 0; i < colliders.length; i++) {
-    const c = colliders[i];
-    const hit =
-      c.kind === 'box'
-        ? raycastBox(ox, oy, oz, dx, dy, dz, bestT, c)
-        : raycastRamp(ox, oy, oz, dx, dy, dz, bestT, c);
-    if (hit && hit.t < bestT) {
-      bestT = hit.t;
-      bnx = hit.nx;
-      bny = hit.ny;
-      bnz = hit.nz;
-      found = true;
-    }
+  if (
+    !raycastWorldSim(
+      origin.x,
+      origin.y,
+      origin.z,
+      dir.x,
+      dir.y,
+      dir.z,
+      maxDist,
+      colliders,
+      true,
+      _simHit
+    )
+  ) {
+    return null;
   }
-
-  // Also check floor plane y = 0 if pointing downward
-  if (dy < -1e-6 && oy > 0) {
-    const tFloor = -oy / dy;
-    if (tFloor >= 0 && tFloor < bestT) {
-      bestT = tFloor;
-      bnx = 0;
-      bny = 1;
-      bnz = 0;
-      found = true;
-    }
-  }
-
-  if (!found) return null;
-  _colHit.dist = bestT;
-  _colHit.point.set(ox + dx * bestT, oy + dy * bestT, oz + dz * bestT);
-  _colHit.normal.set(bnx, bny, bnz);
+  _colHit.dist = _simHit.dist;
+  _colHit.point.set(
+    origin.x + dir.x * _simHit.dist,
+    origin.y + dir.y * _simHit.dist,
+    origin.z + dir.z * _simHit.dist
+  );
+  _colHit.normal.set(_simHit.nx, _simHit.ny, _simHit.nz);
   return _colHit;
 }
 function shuffleInPlace<T>(arr: T[]): void {
@@ -489,10 +265,15 @@ export class EnemyManager {
     enemiesAlive: 0,
   };
 
-  // Object pools (avoid mesh/rig construction + GC during combat)
   private readonly projectilePool = new Map<ProjectileKind, EnemyProjectile[]>();
   private readonly rigPool = new Map<EnemyClassId, EnemyModelRig[]>();
   private readonly rigTorsoRestY = new WeakMap<EnemyModelRig, number>();
+  private readonly livingScratch: EnemyEntity[] = [];
+  private readonly targetSpeedScratch: number[] = [];
+  private readonly horizDistScratch: number[] = [];
+  private readonly toPlayerXScratch: number[] = [];
+  private readonly toPlayerZScratch: number[] = [];
+  private readonly rayEnemyScratch: EnemyEntity[] = [];
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -570,10 +351,14 @@ export class EnemyManager {
       callbacks.onWaveStart(this.wave);
     }
 
-    // 1. Wave Director & Spawning
     this.updateWaveDirector(clampedDt, playerFeetPos, spawnPoints, callbacks);
 
-    // 2. Update Enemies (AI, Physics, Collision, Animations, Dying tumble)
+    this.livingScratch.length = 0;
+    this.targetSpeedScratch.length = 0;
+    this.horizDistScratch.length = 0;
+    this.toPlayerXScratch.length = 0;
+    this.toPlayerZScratch.length = 0;
+
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const enemy = this.enemies[i];
       if (enemy.state === 'dying') {
@@ -584,10 +369,58 @@ export class EnemyManager {
         }
         continue;
       }
+      this.livingScratch.push(enemy);
+    }
 
-      this.updateLivingEnemy(
+    const livingCount = this.livingScratch.length;
+    const stepBuf = getEnemyStepBuffer();
+    const useWasmStep = stepBuf !== null && livingCount > 0;
+
+    for (let i = 0; i < livingCount; i++) {
+      const enemy = this.livingScratch[i];
+      this.prepareLivingEnemyMotion(enemy, clampedDt, playerFeetPos, playerEyePos, callbacks);
+      if (useWasmStep) {
+        const o = i * ENEMY_STEP_STRIDE;
+        stepBuf[o] = enemy.pos.x;
+        stepBuf[o + 1] = enemy.pos.y;
+        stepBuf[o + 2] = enemy.pos.z;
+        stepBuf[o + 3] = enemy.vel.x;
+        stepBuf[o + 4] = enemy.vel.y;
+        stepBuf[o + 5] = enemy.vel.z;
+        stepBuf[o + 6] = enemy.spec.radius;
+        stepBuf[o + 7] = enemy.spec.height;
+        stepBuf[o + 8] = enemy.grounded ? 1 : 0;
+        stepBuf[o + 9] = 0;
+      }
+    }
+
+    if (useWasmStep) {
+      stepEnemiesBatchWasm(livingCount, clampedDt, TF2.ARENA_HALF_SIZE, TF2.STEP_HEIGHT, TF2.GRAVITY);
+    }
+
+    for (let i = 0; i < livingCount; i++) {
+      const enemy = this.livingScratch[i];
+      let hitWall = false;
+      if (useWasmStep) {
+        const o = i * ENEMY_STEP_STRIDE;
+        enemy.pos.set(stepBuf[o], stepBuf[o + 1], stepBuf[o + 2]);
+        enemy.vel.set(stepBuf[o + 3], stepBuf[o + 4], stepBuf[o + 5]);
+        enemy.grounded = stepBuf[o + 8] > 0.5;
+        if (enemy.grounded) {
+          enemy.doubleJumpPending = false;
+        }
+        hitWall = stepBuf[o + 9] > 0.5;
+      } else {
+        hitWall = this.moveAndCollideEnemy(enemy, clampedDt, colliders);
+      }
+      this.finishLivingEnemyUpdate(
         enemy,
         clampedDt,
+        hitWall,
+        this.targetSpeedScratch[i],
+        this.horizDistScratch[i],
+        this.toPlayerXScratch[i],
+        this.toPlayerZScratch[i],
         playerFeetPos,
         playerEyePos,
         colliders,
@@ -595,7 +428,6 @@ export class EnemyManager {
       );
     }
 
-    // 3. Update Enemy Projectiles
     this.updateProjectiles(clampedDt, playerFeetPos, playerEyePos, colliders, callbacks);
   }
 
@@ -616,60 +448,83 @@ export class EnemyManager {
     const dy = dir.y;
     const dz = dir.z;
 
-    for (let i = 0; i < this.enemies.length; i++) {
-      const enemy = this.enemies[i];
-      if (enemy.state !== 'alive') continue;
-
-      const hitR = enemy.spec.radius + 2; // Generous-authentic TF2 hit volume
-      const minY = enemy.pos.y;
-      const maxY = enemy.pos.y + enemy.spec.height;
-
-      // Analytical ray vs vertical capped cylinder
-      const rx = ox - enemy.pos.x;
-      const rz = oz - enemy.pos.z;
-      const a = dx * dx + dz * dz;
-      const b = 2 * (rx * dx + rz * dz);
-      const c = rx * rx + rz * rz - hitR * hitR;
-
-      let tCylMin = -Infinity;
-      let tCylMax = Infinity;
-
-      if (a > 1e-8) {
-        const disc = b * b - 4 * a * c;
-        if (disc < 0) continue;
-        const sqrtDisc = Math.sqrt(disc);
-        const inv2a = 0.5 / a;
-        tCylMin = (-b - sqrtDisc) * inv2a;
-        tCylMax = (-b + sqrtDisc) * inv2a;
-      } else {
-        if (c > 0) continue;
+    const cylBuf = getEnemyCylBuffer();
+    if (cylBuf) {
+      this.rayEnemyScratch.length = 0;
+      let count = 0;
+      for (let i = 0; i < this.enemies.length; i++) {
+        const enemy = this.enemies[i];
+        if (enemy.state !== 'alive') continue;
+        const o = count * ENEMY_CYL_STRIDE;
+        cylBuf[o] = enemy.pos.x;
+        cylBuf[o + 1] = enemy.pos.y;
+        cylBuf[o + 2] = enemy.pos.z;
+        cylBuf[o + 3] = enemy.spec.radius + 2;
+        cylBuf[o + 4] = enemy.spec.height;
+        this.rayEnemyScratch.push(enemy);
+        count++;
       }
-
-      // Y slab intersection
-      let tYMin = -Infinity;
-      let tYMax = Infinity;
-      if (Math.abs(dy) > 1e-8) {
-        let ty1 = (minY - oy) / dy;
-        let ty2 = (maxY - oy) / dy;
-        if (ty1 > ty2) {
-          const tmp = ty1;
-          ty1 = ty2;
-          ty2 = tmp;
+      if (count > 0) {
+        const hit = raycastEnemiesWasm(ox, oy, oz, dx, dy, dz, maxDist, count);
+        if (hit) {
+          bestT = hit.dist;
+          bestEnemy = this.rayEnemyScratch[hit.index];
         }
-        tYMin = ty1;
-        tYMax = ty2;
-      } else {
-        if (oy < minY || oy > maxY) continue;
       }
+    } else {
+      for (let i = 0; i < this.enemies.length; i++) {
+        const enemy = this.enemies[i];
+        if (enemy.state !== 'alive') continue;
 
-      const tEnter = Math.max(tCylMin, tYMin);
-      const tExit = Math.min(tCylMax, tYMax);
-      if (tEnter > tExit || tExit < 0) continue;
+        const hitR = enemy.spec.radius + 2;
+        const minY = enemy.pos.y;
+        const maxY = enemy.pos.y + enemy.spec.height;
 
-      const tHit = tEnter >= 0 ? tEnter : 0;
-      if (tHit < bestT) {
-        bestT = tHit;
-        bestEnemy = enemy;
+        const rx = ox - enemy.pos.x;
+        const rz = oz - enemy.pos.z;
+        const a = dx * dx + dz * dz;
+        const b = 2 * (rx * dx + rz * dz);
+        const c = rx * rx + rz * rz - hitR * hitR;
+
+        let tCylMin = -Infinity;
+        let tCylMax = Infinity;
+
+        if (a > 1e-8) {
+          const disc = b * b - 4 * a * c;
+          if (disc < 0) continue;
+          const sqrtDisc = Math.sqrt(disc);
+          const inv2a = 0.5 / a;
+          tCylMin = (-b - sqrtDisc) * inv2a;
+          tCylMax = (-b + sqrtDisc) * inv2a;
+        } else {
+          if (c > 0) continue;
+        }
+
+        let tYMin = -Infinity;
+        let tYMax = Infinity;
+        if (Math.abs(dy) > 1e-8) {
+          let ty1 = (minY - oy) / dy;
+          let ty2 = (maxY - oy) / dy;
+          if (ty1 > ty2) {
+            const tmp = ty1;
+            ty1 = ty2;
+            ty2 = tmp;
+          }
+          tYMin = ty1;
+          tYMax = ty2;
+        } else {
+          if (oy < minY || oy > maxY) continue;
+        }
+
+        const tEnter = Math.max(tCylMin, tYMin);
+        const tExit = Math.min(tCylMax, tYMax);
+        if (tEnter > tExit || tExit < 0) continue;
+
+        const tHit = tEnter >= 0 ? tEnter : 0;
+        if (tHit < bestT) {
+          bestT = tHit;
+          bestEnemy = enemy;
+        }
       }
     }
 
@@ -963,17 +818,15 @@ export class EnemyManager {
     this.enemies.push(enemy);
   }
 
-  private updateLivingEnemy(
+  private prepareLivingEnemyMotion(
     enemy: EnemyEntity,
     dt: number,
     playerFeetPos: THREE.Vector3,
     playerEyePos: THREE.Vector3,
-    colliders: MapCollider[],
     callbacks: EnemyManagerCallbacks
   ): void {
     enemy.age += dt;
 
-    // Hit flash decay
     if (enemy.hitFlashTimer > 0) {
       enemy.hitFlashTimer -= dt;
       if (enemy.hitFlashTimer <= 0) {
@@ -984,7 +837,6 @@ export class EnemyManager {
       }
     }
 
-    // Vector toward player in XZ plane
     const toPlayerX = playerFeetPos.x - enemy.pos.x;
     const toPlayerZ = playerFeetPos.z - enemy.pos.z;
     const horizDist = Math.hypot(toPlayerX, toPlayerZ);
@@ -992,11 +844,9 @@ export class EnemyManager {
     const dirToX = toPlayerX * invDist;
     const dirToZ = toPlayerZ * invDist;
 
-    // Perpendicular strafe vector
     const rightX = -dirToZ;
     const rightZ = dirToX;
 
-    // Update strafe timer
     enemy.strafeTimer -= dt;
     if (enemy.strafeTimer <= 0) {
       enemy.strafeDir *= -1;
@@ -1008,25 +858,21 @@ export class EnemyManager {
             : 1.2 + Math.random() * 1.4;
     }
 
-    // Desired movement direction by class
     let moveForward = 0;
     let moveStrafe = 0;
     let speedMult = 1.0;
 
     if (enemy.classId === 'scout') {
-      // Fast weaver that loves mid-close range horizontal strafing
       if (horizDist > 360) moveForward = 0.85;
       else if (horizDist < 170) moveForward = -0.55;
       else moveForward = Math.sin(enemy.age * 2.4) * 0.25;
       moveStrafe = enemy.strafeDir * 1.0;
     } else if (enemy.classId === 'soldier') {
-      // Mid-range strafer
       if (horizDist > 580) moveForward = 0.8;
       else if (horizDist < 240) moveForward = -0.45;
       else moveForward = 0.1;
       moveStrafe = enemy.strafeDir * 0.78;
     } else if (enemy.classId === 'pyro') {
-      // Aggressive zig-zag flanker closing to flame range
       const zigZag = Math.sin(enemy.age * 4.8 + enemy.id) * 0.9;
       if (horizDist > 210) {
         moveForward = 0.95;
@@ -1039,13 +885,11 @@ export class EnemyManager {
         moveStrafe = enemy.strafeDir * 0.95;
       }
     } else if (enemy.classId === 'demoman') {
-      // Mid-range arc specialist
       if (horizDist > 540) moveForward = 0.75;
       else if (horizDist < 240) moveForward = -0.5;
       else moveForward = 0.08;
       moveStrafe = enemy.strafeDir * 0.82;
     } else {
-      // Heavy: steady advance, slower while revved
       const isRevved = enemy.heavyPhase === 'spinup' || enemy.heavyPhase === 'firing';
       speedMult = isRevved ? 0.58 : 1.0;
       if (horizDist > 480) moveForward = 0.9;
@@ -1054,7 +898,6 @@ export class EnemyManager {
       moveStrafe = enemy.strafeDir * 0.42;
     }
 
-    // Apply obstacle avoidance steering if active
     let wishX = dirToX * moveForward + rightX * moveStrafe;
     let wishZ = dirToZ * moveForward + rightZ * moveStrafe;
     if (enemy.avoidTimer > 0) {
@@ -1063,7 +906,6 @@ export class EnemyManager {
       wishZ += rightZ * enemy.avoidDir * 1.35 + dirToZ * 0.35;
     }
 
-    // Soft enemy-enemy separation so silhouettes stay crisp & readable
     let sepX = 0;
     let sepZ = 0;
     for (let j = 0; j < this.enemies.length; j++) {
@@ -1095,7 +937,6 @@ export class EnemyManager {
     enemy.vel.x += (wishX * targetSpeed - enemy.vel.x) * blend;
     enemy.vel.z += (wishZ * targetSpeed - enemy.vel.z) * blend;
 
-    // Class special movement: Scout double-jump & Soldier parabolic rocket-jump
     if (enemy.classId === 'scout') {
       enemy.jumpCooldown -= dt;
       if (enemy.grounded && enemy.jumpCooldown <= 0 && horizDist < 720) {
@@ -1109,7 +950,6 @@ export class EnemyManager {
         if (enemy.doubleJumpDelay <= 0) {
           enemy.doubleJumpPending = false;
           enemy.vel.y = 280;
-          // Crisp TF2 Scout air direction change!
           enemy.strafeDir *= -1;
           enemy.vel.x = (rightX * enemy.strafeDir * 0.85 + dirToX * 0.25) * enemy.spec.moveSpeed;
           enemy.vel.z = (rightZ * enemy.strafeDir * 0.85 + dirToZ * 0.25) * enemy.spec.moveSpeed;
@@ -1118,24 +958,37 @@ export class EnemyManager {
     } else if (enemy.classId === 'soldier') {
       enemy.jumpCooldown -= dt;
       if (enemy.grounded && enemy.jumpCooldown <= 0 && horizDist > 260 && horizDist < 820) {
-        // Parabolic rocket-jump arc for awesome air-tracking!
         enemy.vel.y = 435;
         enemy.grounded = false;
         enemy.vel.x = (dirToX * 0.55 + rightX * enemy.strafeDir * 0.8) * 320;
         enemy.vel.z = (dirToZ * 0.55 + rightZ * enemy.strafeDir * 0.8) * 320;
         enemy.jumpCooldown = 5.5 + Math.random() * 3.2;
 
-        // Visual mini rocket-jump blast at feet
         const blastPos = _vE.set(enemy.pos.x, enemy.pos.y + 8, enemy.pos.z);
         const distToPlayer = blastPos.distanceTo(playerEyePos);
         callbacks.onExplosion(blastPos, 72, distToPlayer);
       }
     }
 
-    // Gravity & map collision
-    const hitWall = this.moveAndCollideEnemy(enemy, dt, colliders);
+    this.targetSpeedScratch.push(targetSpeed);
+    this.horizDistScratch.push(horizDist);
+    this.toPlayerXScratch.push(toPlayerX);
+    this.toPlayerZScratch.push(toPlayerZ);
+  }
 
-    // Unstuck detection & avoidance
+  private finishLivingEnemyUpdate(
+    enemy: EnemyEntity,
+    dt: number,
+    hitWall: boolean,
+    targetSpeed: number,
+    horizDist: number,
+    toPlayerX: number,
+    toPlayerZ: number,
+    playerFeetPos: THREE.Vector3,
+    playerEyePos: THREE.Vector3,
+    colliders: MapCollider[],
+    callbacks: EnemyManagerCallbacks
+  ): void {
     if (hitWall && enemy.avoidTimer <= 0) {
       enemy.avoidDir = -enemy.strafeDir;
       enemy.avoidTimer = 0.65;
@@ -1162,24 +1015,20 @@ export class EnemyManager {
       }
     }
 
-    // Face smoothly toward player
     const desiredYaw = Math.atan2(toPlayerX, toPlayerZ);
     let yawDiff = desiredYaw - enemy.yaw;
     while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
     while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
     enemy.yaw += yawDiff * Math.min(1, 10 * dt);
 
-    // Sync mesh transform & procedural walk/idle animation
     enemy.rig.group.position.copy(enemy.pos);
     enemy.rig.group.rotation.set(0, enemy.yaw, 0);
     this.animateEnemyRig(enemy, dt);
 
-    // Billboard health bar toward player eye if visible
     if (enemy.rig.healthBarGroup.visible) {
       enemy.rig.healthBarGroup.lookAt(playerEyePos);
     }
 
-    // Class attack logic (always respects Line-of-Sight against colliders!)
     this.updateEnemyCombat(enemy, dt, playerFeetPos, playerEyePos, horizDist, colliders, callbacks);
   }
 

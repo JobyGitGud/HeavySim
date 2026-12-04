@@ -2152,7 +2152,8 @@ export function createEnemyModel(classId: EnemyClassId): EnemyModelRig {
     const e = tpl.entries[i];
     const mat: THREE.Material = e.mat === 'cloth' ? clothMat : e.mat === 'skin' ? skinMat : shared[e.mat];
     const mesh = new THREE.Mesh(e.geo, mat);
-    mesh.castShadow = e.shadow;
+    mesh.castShadow =
+      e.shadow && e.mat === 'cloth' && (e.group === 'torso' || e.group === 'leftLeg' || e.group === 'rightLeg');
     mesh.receiveShadow = false;
     mesh.matrixAutoUpdate = false;
     groups[e.group].add(mesh);
