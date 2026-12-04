@@ -1,12 +1,11 @@
 import { evaluateRunAntiCheat } from '../../_lib/anticheat';
 import {
-  defaultGuestName,
+  formatGuestDisplayName,
   hashClientIp,
   isRateLimited,
   jsonResponse,
   readJsonBody,
   resolveIdentity,
-  sanitizeDisplayName,
 } from '../../_lib/auth';
 import { sha256Hex } from '../../_lib/crypto';
 import type { PagesHandler, RunSubmissionPayload } from '../../_lib/types';
@@ -65,10 +64,9 @@ export const onRequestPost: PagesHandler = async ({ request, env }) => {
   });
 
   const effectiveGuestId = identity.guestId || session.guest_id;
-  const chosenGuestName = sanitizeDisplayName(body.playerName);
   const playerName = identity.account
     ? identity.account.display_name
-    : chosenGuestName || defaultGuestName(effectiveGuestId);
+    : formatGuestDisplayName(body.playerName, effectiveGuestId);
   const isAccount = identity.account ? 1 : 0;
 
   let prevBestWave = 0;

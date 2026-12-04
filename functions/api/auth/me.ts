@@ -1,5 +1,5 @@
 import {
-  defaultGuestName,
+  formatGuestDisplayName,
   getCareerStats,
   jsonResponse,
   resolveIdentity,
@@ -89,7 +89,7 @@ export const onRequestGet: PagesHandler = async ({ request, env }) => {
       googleEnabled,
       guest: {
         guestId: identity.guestId,
-        displayName: lastRunRow?.player_name || defaultGuestName(identity.guestId),
+        displayName: formatGuestDisplayName(lastRunRow?.player_name, identity.guestId),
       },
       career,
       recentRuns: [],

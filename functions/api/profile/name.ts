@@ -1,8 +1,10 @@
 import {
+  guestTagForId,
   jsonResponse,
   readJsonBody,
   resolveIdentity,
   sanitizeDisplayName,
+  sanitizeGuestBaseName,
 } from '../../_lib/auth';
 import type { PagesHandler } from '../../_lib/types';
 
@@ -12,30 +14,39 @@ interface RenameBody {
 
 export const onRequestPost: PagesHandler = async ({ request, env }) => {
   const body = await readJsonBody<RenameBody>(request);
-  const displayName = sanitizeDisplayName(body?.displayName);
-  if (!displayName) {
-    return jsonResponse(
-      { error: 'Display name must be 2–20 characters without control characters or < >.' },
-      400
-    );
-  }
-
   const identity = await resolveIdentity(request, env.DB);
   let updatedRuns = 0;
+  let finalDisplayName = '';
 
   if (identity.account) {
+    const clean = sanitizeDisplayName(body?.displayName);
+    if (!clean) {
+      return jsonResponse(
+        { error: 'Display name must be 2–20 characters without control characters or < >.' },
+        400
+      );
+    }
+    finalDisplayName = clean;
     await env.DB.prepare('UPDATE accounts SET display_name = ?, last_seen_at = ? WHERE id = ?')
-      .bind(displayName, Date.now(), identity.account.id)
+      .bind(finalDisplayName, Date.now(), identity.account.id)
       .run();
     const res = await env.DB.prepare('UPDATE runs SET player_name = ? WHERE account_id = ?')
-      .bind(displayName, identity.account.id)
+      .bind(finalDisplayName, identity.account.id)
       .run();
     updatedRuns = Number(res.meta?.changes ?? 0);
   } else {
+    const base = sanitizeGuestBaseName(body?.displayName);
+    if (!base) {
+      return jsonResponse(
+        { error: 'Guest display name must be 2–15 characters without control characters or < >.' },
+        400
+      );
+    }
+    finalDisplayName = `${base}#${guestTagForId(identity.guestId)}`;
     const res = await env.DB.prepare(
       'UPDATE runs SET player_name = ? WHERE guest_id = ? AND account_id IS NULL'
     )
-      .bind(displayName, identity.guestId)
+      .bind(finalDisplayName, identity.guestId)
       .run();
     updatedRuns = Number(res.meta?.changes ?? 0);
   }
@@ -47,7 +58,7 @@ export const onRequestPost: PagesHandler = async ({ request, env }) => {
 
   return jsonResponse(
     {
-      displayName,
+      displayName: finalDisplayName,
       isAccount: Boolean(identity.account),
       updatedRuns,
     },
