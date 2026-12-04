@@ -17,6 +17,7 @@ export interface HudCallbacks {
   onResume: () => void;
   onRestart: () => void;
   onSettingsChange: (settings: GameSettings) => void;
+  onReturnToLanding?: () => void;
 }
 
 interface KillfeedSlot {
@@ -43,7 +44,8 @@ interface DamageArcSlot {
   lastTransform: string;
 }
 
-const SENS_PRESETS = [1.5, 1.75, 2.0] as const;
+const SENS_PRESETS = [1.0, 1.5, 1.75, 2.0] as const;
+const DPI_PRESETS = [400, 800, 1600, 3200] as const;
 
 const GRAPHICS_QUALITY_OPTIONS: ReadonlyArray<{ id: GraphicsQuality; label: string; hint: string }> = [
   { id: 'fast', label: 'Fast', hint: 'Max FPS: native res, shadows off' },
@@ -140,10 +142,12 @@ function getCrosshairSvg(style: CrosshairStyle): string {
   }
 }
 
-function computeCmPer360At800Dpi(sensitivity: number): number {
+function computeCmPer360(sensitivity: number, mYaw: number, dpi: number): number {
   const safeSens = Math.max(0.01, sensitivity);
-  const countsPer360 = 360 / (safeSens * TF2.M_YAW);
-  return (countsPer360 / 800) * 2.54;
+  const safeYaw = Math.max(0.001, mYaw);
+  const safeDpi = Math.max(100, dpi);
+  const countsPer360 = 360 / (safeSens * safeYaw);
+  return (countsPer360 / safeDpi) * 2.54;
 }
 
 function computeHorizontalFov16x9(verticalFovDeg: number): number {
@@ -225,6 +229,7 @@ export class HudController {
   private btnPlayEl!: HTMLButtonElement;
   private btnResumeEl!: HTMLButtonElement;
   private btnRestartEl!: HTMLButtonElement;
+  private btnHomeEl!: HTMLButtonElement;
 
   private gameoverOverlayEl!: HTMLDivElement;
   private goWaveEl!: HTMLSpanElement;
@@ -239,7 +244,11 @@ export class HudController {
   private sensSliderEl!: HTMLInputElement;
   private sensInputEl!: HTMLInputElement;
   private sensPresetBtns: HTMLButtonElement[] = [];
+  private mYawInputEl!: HTMLInputElement;
+  private mYawResetBtn!: HTMLButtonElement;
+  private dpiPresetBtns: HTMLButtonElement[] = [];
   private aimCm360El!: HTMLElement;
+  private aimDpiLabelEl!: HTMLElement;
   private menuRawBadgeEl!: HTMLSpanElement;
 
   private fovSliderEl!: HTMLInputElement;
@@ -259,6 +268,7 @@ export class HudController {
   private masterVolReadoutEl!: HTMLSpanElement;
   private minigunVolSliderEl!: HTMLInputElement;
   private minigunVolReadoutEl!: HTMLSpanElement;
+  private hitsoundToggleEl!: HTMLInputElement;
   private hitsoundVolSliderEl!: HTMLInputElement;
   private hitsoundVolReadoutEl!: HTMLSpanElement;
 
@@ -308,6 +318,10 @@ export class HudController {
     const presetButtonsHtml = SENS_PRESETS.map(
       (val) =>
         `<button type="button" class="preset-btn" data-sens-preset="${val}">${val.toFixed(val % 0.5 === 0 ? 1 : 2)}</button>`
+    ).join('');
+
+    const dpiButtonsHtml = DPI_PRESETS.map(
+      (val) => `<button type="button" class="preset-btn" data-dpi-preset="${val}">${val}</button>`
     ).join('');
 
     const styleButtonsHtml = CROSSHAIR_STYLES.map(
@@ -453,6 +467,7 @@ export class HudController {
               <button type="button" class="tf2-btn tf2-btn-primary" data-el="btn-play">PLAY</button>
               <button type="button" class="tf2-btn tf2-btn-primary" data-el="btn-resume" style="display:none">RESUME</button>
               <button type="button" class="tf2-btn tf2-btn-secondary" data-el="btn-restart" style="display:none">RESTART</button>
+              <button type="button" class="tf2-btn tf2-btn-secondary" data-el="btn-home" style="display:none">HOME</button>
             </div>
           </div>
 
@@ -467,18 +482,24 @@ export class HudController {
                   <div class="setting-label-line">
                     <label for="tf2-sens-input">Sensitivity</label>
                     <div class="preset-row">
-                      <span class="preset-label">Presets:</span>
                       ${presetButtonsHtml}
                     </div>
                   </div>
                   <div class="sens-controls">
-                    <input id="tf2-sens-slider" class="tf2-range" type="range" min="0.25" max="10" step="0.05" data-el="sens-slider" />
-                    <input id="tf2-sens-input" class="tf2-num-input" type="number" min="0.25" max="10" step="0.05" data-el="sens-input" />
+                    <input id="tf2-sens-slider" class="tf2-range" type="range" min="0.1" max="12" step="0.01" data-el="sens-slider" />
+                    <input id="tf2-sens-input" class="tf2-num-input" type="number" min="0.05" max="30" step="0.01" data-el="sens-input" />
+                  </div>
+                  <div class="setting-label-line" style="margin-top:4px">
+                    <label for="tf2-myaw-input">m_yaw / DPI</label>
+                    <div class="preset-row" style="flex-wrap:nowrap">
+                      <input id="tf2-myaw-input" class="tf2-num-input tf2-myaw-input" type="number" min="0.005" max="0.1" step="0.001" data-el="myaw-input" />
+                      <button type="button" class="preset-btn" data-el="myaw-reset" title="Reset m_yaw to Source default 0.022">0.022</button>
+                      ${dpiButtonsHtml}
+                    </div>
                   </div>
                   <div class="aim-math-box">
                     <div class="aim-math-metrics">
-                      <span>m_yaw = <strong>0.022&deg;/cnt</strong></span>
-                      <span><strong data-el="aim-cm360">29.7 cm/360&deg;</strong> @ 800 DPI</span>
+                      <span><strong data-el="aim-cm360">29.7 cm/360&deg;</strong> @ <span data-el="aim-dpi-label">800</span> DPI</span>
                     </div>
                     <span class="raw-badge" data-el="menu-raw-badge">RAW INPUT (unadjustedMovement)</span>
                   </div>
@@ -574,7 +595,10 @@ export class HudController {
 
                 <div class="setting-row">
                   <div class="setting-label-line">
-                    <label for="tf2-hitsound-vol">Hitsound / Killsound</label>
+                    <label class="tf2-toggle tf2-inline-toggle">
+                      <input type="checkbox" data-el="hitsound-toggle" />
+                      <span>Hit Sound (Ping)</span>
+                    </label>
                     <span class="setting-value-readout" data-el="hitsound-vol-readout">45%</span>
                   </div>
                   <input id="tf2-hitsound-vol" class="tf2-range" type="range" min="0" max="1" step="0.01" data-el="hitsound-vol-slider" />
@@ -674,6 +698,7 @@ export class HudController {
     this.btnPlayEl = q('btn-play');
     this.btnResumeEl = q('btn-resume');
     this.btnRestartEl = q('btn-restart');
+    this.btnHomeEl = q('btn-home');
 
     this.gameoverOverlayEl = q('gameover-overlay');
     this.goWaveEl = q('go-wave');
@@ -687,7 +712,11 @@ export class HudController {
     this.sensSliderEl = q('sens-slider');
     this.sensInputEl = q('sens-input');
     this.sensPresetBtns = Array.from(this.root.querySelectorAll<HTMLButtonElement>('[data-sens-preset]'));
+    this.mYawInputEl = q('myaw-input');
+    this.mYawResetBtn = q('myaw-reset');
+    this.dpiPresetBtns = Array.from(this.root.querySelectorAll<HTMLButtonElement>('[data-dpi-preset]'));
     this.aimCm360El = q('aim-cm360');
+    this.aimDpiLabelEl = q('aim-dpi-label');
     this.menuRawBadgeEl = q('menu-raw-badge');
 
     this.fovSliderEl = q('fov-slider');
@@ -707,6 +736,7 @@ export class HudController {
     this.masterVolReadoutEl = q('master-vol-readout');
     this.minigunVolSliderEl = q('minigun-vol-slider');
     this.minigunVolReadoutEl = q('minigun-vol-readout');
+    this.hitsoundToggleEl = q('hitsound-toggle');
     this.hitsoundVolSliderEl = q('hitsound-vol-slider');
     this.hitsoundVolReadoutEl = q('hitsound-vol-readout');
 
@@ -770,6 +800,7 @@ export class HudController {
     this.listen(this.btnPlayEl, 'click', () => this.callbacks.onPlay());
     this.listen(this.btnResumeEl, 'click', () => this.callbacks.onResume());
     this.listen(this.btnRestartEl, 'click', () => this.callbacks.onRestart());
+    this.listen(this.btnHomeEl, 'click', () => this.callbacks.onReturnToLanding?.());
     this.listen(this.btnPlayAgainEl, 'click', () => this.callbacks.onRestart());
 
     this.listen(this.sensSliderEl, 'input', () => {
@@ -793,6 +824,28 @@ export class HudController {
         const val = parseFloat(btn.dataset.sensPreset ?? '');
         if (Number.isFinite(val)) {
           this.emitSettingsUpdate({ sensitivity: val });
+        }
+      });
+    }
+
+    this.listen(this.mYawInputEl, 'change', () => {
+      const val = parseFloat(this.mYawInputEl.value);
+      if (Number.isFinite(val)) {
+        this.emitSettingsUpdate({ mYaw: val });
+      } else {
+        this.mYawInputEl.value = this.settings.mYaw.toFixed(4);
+      }
+    });
+
+    this.listen(this.mYawResetBtn, 'click', () => {
+      this.emitSettingsUpdate({ mYaw: TF2.M_YAW });
+    });
+
+    for (const btn of this.dpiPresetBtns) {
+      this.listen(btn, 'click', () => {
+        const val = parseInt(btn.dataset.dpiPreset ?? '', 10);
+        if (Number.isFinite(val)) {
+          this.emitSettingsUpdate({ mouseDpi: val });
         }
       });
     }
@@ -867,10 +920,17 @@ export class HudController {
       }
     });
 
+    this.listen(this.hitsoundToggleEl, 'change', () => {
+      this.emitSettingsUpdate({ hitsoundEnabled: this.hitsoundToggleEl.checked });
+    });
+
     this.listen(this.hitsoundVolSliderEl, 'input', () => {
       const val = parseFloat(this.hitsoundVolSliderEl.value);
       if (Number.isFinite(val)) {
-        this.emitSettingsUpdate({ hitsoundVolume: val });
+        this.emitSettingsUpdate({
+          hitsoundVolume: val,
+          hitsoundEnabled: val > 0 ? true : this.settings.hitsoundEnabled,
+        });
       }
     });
   }
@@ -893,14 +953,22 @@ export class HudController {
     this.chPreviewEl.style.setProperty('--ch-color', clean.crosshairColor);
     this.chPreviewEl.style.setProperty('--ch-size', Math.min(1.35, clean.crosshairSize).toFixed(2));
 
-    // Sync Sensitivity controls & cm/360° readout
     const sensFixed = clean.sensitivity.toFixed(2);
-    this.sensSliderEl.value = sensFixed;
+    this.sensSliderEl.value = Math.min(12, Math.max(0.1, clean.sensitivity)).toFixed(2);
     if (document.activeElement !== this.sensInputEl) {
       this.sensInputEl.value = sensFixed;
     }
-    const cm360 = computeCmPer360At800Dpi(clean.sensitivity);
+    if (document.activeElement !== this.mYawInputEl) {
+      this.mYawInputEl.value = clean.mYaw.toFixed(3);
+    }
+    this.mYawResetBtn.classList.toggle('is-active', Math.abs(clean.mYaw - TF2.M_YAW) < 0.0005);
+    for (const btn of this.dpiPresetBtns) {
+      const dpiVal = parseInt(btn.dataset.dpiPreset ?? '', 10);
+      btn.classList.toggle('is-active', dpiVal === clean.mouseDpi);
+    }
+    const cm360 = computeCmPer360(clean.sensitivity, clean.mYaw, clean.mouseDpi);
     this.aimCm360El.textContent = `${cm360.toFixed(1)} cm/360°`;
+    this.aimDpiLabelEl.textContent = String(clean.mouseDpi);
 
     for (const btn of this.sensPresetBtns) {
       const preset = parseFloat(btn.dataset.sensPreset ?? '');
@@ -942,8 +1010,12 @@ export class HudController {
     this.masterVolReadoutEl.textContent = `${Math.round(clean.masterVolume * 100)}%`;
     this.minigunVolSliderEl.value = clean.minigunVolume.toFixed(2);
     this.minigunVolReadoutEl.textContent = `${Math.round(clean.minigunVolume * 100)}%`;
+    this.hitsoundToggleEl.checked = clean.hitsoundEnabled;
     this.hitsoundVolSliderEl.value = clean.hitsoundVolume.toFixed(2);
-    this.hitsoundVolReadoutEl.textContent = `${Math.round(clean.hitsoundVolume * 100)}%`;
+    this.hitsoundVolSliderEl.disabled = !clean.hitsoundEnabled;
+    this.hitsoundVolReadoutEl.textContent = clean.hitsoundEnabled
+      ? `${Math.round(clean.hitsoundVolume * 100)}%`
+      : 'OFF';
   }
 
   public update(snapshot: HudSnapshot): void {
@@ -962,6 +1034,7 @@ export class HudController {
       this.btnPlayEl.style.display = isMenu ? '' : 'none';
       this.btnResumeEl.style.display = isPaused ? '' : 'none';
       this.btnRestartEl.style.display = isPaused ? '' : 'none';
+      this.btnHomeEl.style.display = this.callbacks.onReturnToLanding ? '' : 'none';
       this.menuKickerEl.textContent = isPaused
         ? 'GAME PAUSED — SETTINGS LIVE'
         : 'SOURCE ENGINE 1:1 TRACKING ARENA';

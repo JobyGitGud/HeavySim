@@ -38,6 +38,7 @@ const PREVENT_DEFAULT_CODES = new Set<string>([
 export class PlayerInput {
   private readonly canvas: HTMLCanvasElement;
   private sensitivity: number;
+  private mYaw: number = TF2.M_YAW;
   private onLockChange: ((locked: boolean) => void) | null;
 
   private yaw = 0;
@@ -76,6 +77,12 @@ export class PlayerInput {
   public setSensitivity(sensitivity: number): void {
     if (Number.isFinite(sensitivity) && sensitivity > 0) {
       this.sensitivity = sensitivity;
+    }
+  }
+
+  public setMYaw(mYaw: number): void {
+    if (Number.isFinite(mYaw) && mYaw > 0) {
+      this.mYaw = mYaw;
     }
   }
 
@@ -254,8 +261,7 @@ export class PlayerInput {
       return;
     }
 
-    // Exact Source Engine 1:1 mouse formula: zero smoothing, zero accel, zero interpolation
-    this.yaw = PlayerInput.wrapYaw(this.yaw - dx * this.sensitivity * TF2.M_YAW * DEG_TO_RAD);
+    this.yaw = PlayerInput.wrapYaw(this.yaw - dx * this.sensitivity * this.mYaw * DEG_TO_RAD);
     const nextPitch = this.pitch - dy * this.sensitivity * TF2.M_PITCH * DEG_TO_RAD;
     this.pitch = Math.max(-MAX_PITCH_RAD, Math.min(MAX_PITCH_RAD, nextPitch));
   };

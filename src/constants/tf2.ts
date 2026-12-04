@@ -32,12 +32,11 @@ export const TF2 = {
   FRICTION: 4, // sv_friction
   STOP_SPEED: 100, // sv_stopspeed
 
-  // === Heavy Health & Sustain ===
   MAX_HP: 300,
-  MAX_OVERHEAL_HP: 325,
-  OVERHEAL_DECAY_PER_SEC: 4,
-  HEAL_ON_HIT_PER_BULLET: 0.85, // Smooth reward for tracking accuracy (~12-28 HP/s on target)
-  HEAL_ON_KILL: 18, // Mini-sandvich reward on kill
+  MAX_OVERHEAL_HP: 450,
+  OVERHEAL_DECAY_PER_SEC: 10,
+  HEAL_ON_HIT_PER_BULLET: 1.25,
+  HEAL_ON_KILL: 24,
   MEDKIT_HEAL: 150, // Medium medkit (50% max HP)
   MEDKIT_RESPAWN_SEC: 15,
 

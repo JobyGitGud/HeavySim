@@ -3,15 +3,326 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>HeavySim — Free 3D Heavy Minigun Tracking Arena in Your Browser</title>
+    <meta
+      name="description"
+      content="Play HeavySim free in your browser: a fast 3D Heavy Minigun tracking arena with 1:1 TF2-style sensitivity and raw mouse input, 450 HP overheal sustain, full stock-loadout enemy squads with Medics, and a Rust/WebAssembly physics engine."
+    />
+    <meta
+      name="keywords"
+      content="HeavySim, heavy minigun trainer, TF2 tracking trainer, browser FPS aim trainer, minigun arena, Source engine sensitivity, raw input aim practice, 3D browser shooter"
+    />
+    <meta name="theme-color" content="#1a1410" />
+    <link rel="canonical" href="https://playheavysim.com/" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="HeavySim" />
+    <meta property="og:url" content="https://playheavysim.com/" />
+    <meta property="og:title" content="HeavySim — Free 3D Heavy Minigun Tracking Arena" />
+    <meta
+      property="og:description"
+      content="Spin up Sasha in your browser. Exact Source-style movement, 1:1 m_yaw raw input, 450 HP overheal sustain, Medics, and full stock-loadout bot squads."
+    />
+    <meta property="og:image" content="https://playheavysim.com/images/og-card.jpg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="HeavySim painterly key art of a heavy gunner firing a rotary minigun across an industrial desert arena against blue squad classes and a field medic"
+    />
+
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="HeavySim — Free 3D Heavy Minigun Tracking Arena" />
+    <meta
+      name="twitter:description"
+      content="1:1 Source-style Heavy minigun tracking arena in your browser. Zero download, raw mouse input, 450 HP overheal, and Rust/WASM physics."
+    />
+    <meta name="twitter:image" content="https://playheavysim.com/images/og-card.jpg" />
+
+    <link rel="preload" as="image" href="/images/hero-art.webp" type="image/webp" />
     <link
       rel="icon"
       type="image/svg+xml"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%23c84b31' stroke='%23f2c14e' stroke-width='4'/%3E%3Ccircle cx='32' cy='32' r='10' fill='%231e1b18'/%3E%3Cpath d='M32 6v14M32 44v14M6 32h14M44 32h14' stroke='%23ece3d2' stroke-width='6'/%3E%3C/svg%3E"
     />
-    <title>TF2 Heavy Minigun Arena</title>
+
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "VideoGame",
+        "name": "HeavySim",
+        "url": "https://playheavysim.com/",
+        "image": "https://playheavysim.com/images/og-card.jpg",
+        "description": "Free 3D browser Heavy Minigun tracking arena featuring Source-engine style movement, 1:1 m_yaw raw mouse input, 450 HP overheal sustain, 6-class stock-loadout enemy squads with Medics, and a Rust/WebAssembly simulation engine.",
+        "genre": ["First-Person Shooter", "Aim Trainer", "Arena Shooter"],
+        "playMode": "SinglePlayer",
+        "applicationCategory": "Game",
+        "operatingSystem": "Web Browser (Desktop)",
+        "gamePlatform": "Web Browser",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD",
+          "availability": "https://schema.org/InStock"
+        }
+      }
+    </script>
   </head>
   <body>
-    <div id="app">
+    <div id="landing-page" class="landing-page">
+      <header class="lp-nav">
+        <a href="#top" class="lp-brand">
+          <span class="lp-brand-mark" aria-hidden="true"></span>
+          <span>HEAVYSIM</span>
+        </a>
+        <nav class="lp-nav-links" aria-label="Primary">
+          <a href="#features">Features</a>
+          <a href="#roster">Enemy Squad</a>
+          <a href="#controls">Controls</a>
+          <a href="#faq">FAQ</a>
+        </nav>
+        <button type="button" class="tf2-btn tf2-btn-primary lp-nav-cta" data-launch-game="play">
+          PLAY NOW
+        </button>
+      </header>
+
+      <main id="top">
+        <section class="lp-hero" aria-label="HeavySim hero showcase">
+          <div class="lp-hero-media">
+            <img
+              src="/images/hero-art.webp"
+              alt="Painterly illustration of a red heavy gunner firing a spinning six-barrel minigun across a desert industrial courtyard while a blue medic beams healing energy to advancing squadmates"
+              width="1200"
+              height="630"
+              fetchpriority="high"
+            />
+            <div class="lp-hero-scrim"></div>
+          </div>
+
+          <div class="lp-hero-content">
+            <span class="lp-eyebrow">FREE 3D BROWSER TRACKING ARENA · ZERO DOWNLOAD</span>
+            <h1 class="lp-title">SPIN UP.<br />HOLD THE POINT.<br />SHRED THE WAVE.</h1>
+            <p class="lp-lead">
+              <strong>HeavySim</strong> is a dedicated 3D minigun tracking simulator built for desktop
+              browsers. Train real 1:1 Source-style aim with raw mouse input, jump-rev physics,
+              <strong>450 HP</strong> heal-on-hit overheal, and relentless 6-class enemy squads backed
+              by pocket Medics.
+            </p>
+            <div class="lp-hero-actions">
+              <button type="button" class="tf2-btn tf2-btn-primary lp-btn-lg" data-launch-game="play">
+                PLAY FREE IN BROWSER
+              </button>
+              <button
+                type="button"
+                class="tf2-btn tf2-btn-secondary lp-btn-lg"
+                data-launch-game="settings"
+              >
+                CONFIGURE AIM &amp; AUDIO
+              </button>
+            </div>
+            <ul class="lp-pills" aria-label="Key technical specs">
+              <li>1:1 m_yaw Raw Input</li>
+              <li>450 HP Medic-Cap Overheal</li>
+              <li>Exact HU Class Sizes</li>
+              <li>Rust / WebAssembly Sim</li>
+              <li>Settings Saved Automatically</li>
+            </ul>
+          </div>
+        </section>
+
+        <section id="features" class="lp-section lp-showcase">
+          <div class="lp-showcase-media">
+            <img
+              src="/images/arena-art.webp"
+              alt="Industrial desert control point battle with a heavy gunner bracing a rotary minigun against a rocket-jumping soldier, flamethrower trooper, scout, and blue combat medic"
+              width="1600"
+              height="900"
+              loading="lazy"
+            />
+          </div>
+          <div class="lp-showcase-copy">
+            <span class="lp-kicker">BUILT FOR REAL TRACKING PRACTICE</span>
+            <h2>Source-Engine Feel Without Launching a 25 GB Client</h2>
+            <p>
+              HeavySim reproduces the exact Heavy hull, 0.87s Sasha spin-up, Love &amp; War ramp-up,
+              and unsmoothed raw mouse counts so your muscle memory transfers directly.
+            </p>
+            <div class="lp-feature-list">
+              <article class="lp-feature-card">
+                <h3>1:1 TF2 Sensitivity &amp; Persistent Settings</h3>
+                <p>
+                  Dial in sensitivity from <strong>0.05 to 30.00</strong>, customize
+                  <code>m_yaw</code>, pick your mouse DPI for instant <code>cm/360°</code> math, and
+                  toggle or lower the hit sound ping. Every setting saves automatically between visits.
+                </p>
+              </article>
+              <article class="lp-feature-card">
+                <h3>450 HP Lifesteal Overheal Sustain</h3>
+                <p>
+                  Stay locked onto fast strafers and airborne jumpers to build overheal all the way up
+                  to Heavy's full <strong>450 HP</strong> Medic-pocket cap, with authentic 10 HP/s
+                  overheal decay.
+                </p>
+              </article>
+              <article class="lp-feature-card">
+                <h3>Rust / WebAssembly Physics &amp; Hitscan</h3>
+                <p>
+                  World raycasts, bullet hit detection, and batched enemy ramp collisions run inside a
+                  5 KB compiled Rust WebAssembly kernel for crisp high-refresh play.
+                </p>
+              </article>
+            </div>
+          </div>
+        </section>
+
+        <section id="roster" class="lp-section">
+          <div class="lp-section-head">
+            <span class="lp-kicker">6-CLASS ENEMY FLEET · FULL STOCK LOADOUTS</span>
+            <h2>Exact Hammer-Unit Proportions &amp; Smart Weapon Switching</h2>
+            <p>
+              Every class matches its exact TF2-scale height and movement speed, fights with primary
+              and stock secondary weapons, and pulls stock melee in rare close-quarters scrambles.
+            </p>
+          </div>
+          <div class="lp-roster-grid">
+            <article class="lp-class-card">
+              <div class="lp-class-top">
+                <h3>Scout</h3>
+                <span class="lp-class-tag">125 HP · 75 HU · 390 HU/s</span>
+              </div>
+              <p>Double-jumping flanker weaving tight arcs around the control point.</p>
+              <span class="lp-loadout">Scattergun · Pistol · Bat</span>
+            </article>
+            <article class="lp-class-card">
+              <div class="lp-class-top">
+                <h3>Soldier</h3>
+                <span class="lp-class-tag">200 HP · 79 HU · 240 HU/s</span>
+              </div>
+              <p>Parabolic rocket-jumper built for vertical air-tracking drills.</p>
+              <span class="lp-loadout">Rocket Launcher · Shotgun · Shovel</span>
+            </article>
+            <article class="lp-class-card">
+              <div class="lp-class-top">
+                <h3>Pyro</h3>
+                <span class="lp-class-tag">175 HP · 77 HU · 300 HU/s</span>
+              </div>
+              <p>Zig-zag rusher pressuring close with flames and poking mid-range with Shotgun.</p>
+              <span class="lp-loadout">Flamethrower · Shotgun · Fire Axe</span>
+            </article>
+            <article class="lp-class-card">
+              <div class="lp-class-top">
+                <h3>Demoman</h3>
+                <span class="lp-class-tag">175 HP · 80 HU · 280 HU/s</span>
+              </div>
+              <p>Arcing grenade bombardier laying armed blue stickies on ramps and cover.</p>
+              <span class="lp-loadout">Grenade Launcher · Stickybomb · Bottle</span>
+            </article>
+            <article class="lp-class-card">
+              <div class="lp-class-top">
+                <h3>Heavy</h3>
+                <span class="lp-class-tag">300 HP · 83 HU · 230 HU/s</span>
+              </div>
+              <p>High-HP bruiser firing Shotgun while advancing and revving Minigun on sight.</p>
+              <span class="lp-loadout">Minigun · Shotgun · Fists</span>
+            </article>
+            <article class="lp-class-card lp-class-medic">
+              <div class="lp-class-top">
+                <h3>Medic</h3>
+                <span class="lp-class-tag">150 HP · 81 HU · 320 HU/s</span>
+              </div>
+              <p>Priority support pocketing teammates up to 150% overheal with a live heal beam.</p>
+              <span class="lp-loadout">Syringe Gun · Medi Gun · Bonesaw</span>
+            </article>
+          </div>
+        </section>
+
+        <section id="controls" class="lp-section lp-controls-band">
+          <div class="lp-controls-grid">
+            <div>
+              <span class="lp-kicker">CONTROLS &amp; MECHANICS</span>
+              <h2>Jump Right In</h2>
+              <p>
+                HeavySim runs in any modern desktop browser with Pointer Lock and WebGL. Press
+                <strong>ESC</strong> anytime mid-run to live-tune sensitivity, FOV, crosshair,
+                graphics quality, or hit sound volume.
+              </p>
+              <button type="button" class="tf2-btn tf2-btn-primary" data-launch-game="play">
+                LAUNCH ARENA
+              </button>
+            </div>
+            <dl class="lp-keybinds">
+              <div>
+                <dt>Left Click (LMB)</dt>
+                <dd>Spin up &amp; fire Sasha (40 hitscan bullets/sec)</dd>
+              </div>
+              <div>
+                <dt>Right Click (RMB)</dt>
+                <dd>Pre-rev barrels &amp; jump-rev around corners</dd>
+              </div>
+              <div>
+                <dt>W A S D + Space</dt>
+                <dd>Source-style air-strafe &amp; jump movement</dd>
+              </div>
+              <div>
+                <dt>Ctrl / Shift</dt>
+                <dd>Crouch (62 HU hull &amp; 48 HU eye height)</dd>
+              </div>
+              <div>
+                <dt>Esc</dt>
+                <dd>Pause &amp; live-edit aim, FOV, crosshair, and audio</dd>
+              </div>
+            </dl>
+          </div>
+        </section>
+
+        <section id="faq" class="lp-section lp-faq">
+          <div class="lp-section-head">
+            <span class="lp-kicker">FREQUENTLY ASKED QUESTIONS</span>
+            <h2>About HeavySim</h2>
+          </div>
+          <div class="lp-faq-grid">
+            <article class="lp-faq-item">
+              <h3>Is HeavySim free to play?</h3>
+              <p>
+                Yes — HeavySim runs 100% free in your browser at playheavysim.com with no account, no
+                install, and no download required.
+              </p>
+            </article>
+            <article class="lp-faq-item">
+              <h3>Does HeavySim match my TF2 mouse sensitivity?</h3>
+              <p>
+                Yes. HeavySim uses Chromium's unadjusted raw mouse input and the exact Source formula
+                (<code>counts × sensitivity × m_yaw</code>) with 4:3 Hor+ <code>fov_desired</code> so
+                your <code>cm/360°</code> matches 1:1.
+              </p>
+            </article>
+            <article class="lp-faq-item">
+              <h3>Are my settings saved automatically?</h3>
+              <p>
+                Yes. Your sensitivity, <code>m_yaw</code>, DPI, FOV, crosshair, graphics quality, and
+                audio/hit sound toggle persist automatically in browser cookies and local storage.
+              </p>
+            </article>
+            <article class="lp-faq-item">
+              <h3>Can I turn off or lower the hit sound ping?</h3>
+              <p>
+                Yes. Open Settings (or press ESC in-game) and uncheck <strong>Hit Sound (Ping)</strong>
+                or drag the volume slider anywhere from 0% to 100%.
+              </p>
+            </article>
+          </div>
+        </section>
+      </main>
+
+      <footer class="lp-footer">
+        <div class="lp-footer-inner">
+          <span><strong>HEAVYSIM</strong> · playheavysim.com</span>
+          <span>Original fan-inspired 3D browser tracking arena. Not affiliated with Valve Corporation.</span>
+        </div>
+      </footer>
+    </div>
+
+    <div id="app" class="app-hidden">
       <canvas id="game-canvas"></canvas>
       <div id="hud-root"></div>
     </div>
