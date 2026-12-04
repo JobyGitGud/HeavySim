@@ -5,7 +5,6 @@ import {
   tf2DesiredFovToVerticalFov,
 } from './constants/tf2';
 import type {
-  AABBCollider,
   ArenaMap,
   DamageIndicator,
   GameModeState,
@@ -13,11 +12,10 @@ import type {
   GraphicsQuality,
   HudSnapshot,
   KillfeedEntry,
-  MapCollider,
-  RampCollider,
 } from './types';
 import { PlayerInput } from './engine/input';
 import { PlayerPhysics } from './engine/physics';
+import { initSimWasm, raycastWorldDist, syncWorldColliders } from './engine/simWasm';
 import { MinigunController, sampleSpreadDirection } from './weapons/minigun';
 import { MinigunViewmodel } from './weapons/viewmodel';
 import { buildArenaMap } from './map/arena';
@@ -46,201 +44,6 @@ function qualityPixelRatio(quality: GraphicsQuality): number {
   if (quality === 'fast') return 1;
   if (quality === 'balanced') return Math.min(dpr, 1.25);
   return Math.min(dpr, 1.5);
-}
-
-/**
- * Fast analytical ray vs AABB intersection (slab method).
- * Returns hit distance along `dir` (unit length) or `Infinity` if no hit.
- */
-function rayIntersectAABB(
-  origin: THREE.Vector3,
-  dir: THREE.Vector3,
-  box: AABBCollider,
-  maxDist: number
-): number {
-  let tmin = 0;
-  let tmax = maxDist;
-
-  // X slab
-  if (Math.abs(dir.x) < 1e-8) {
-    if (origin.x < box.minX || origin.x > box.maxX) return Infinity;
-  } else {
-    const inv = 1 / dir.x;
-    let t1 = (box.minX - origin.x) * inv;
-    let t2 = (box.maxX - origin.x) * inv;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-    }
-    tmin = Math.max(tmin, t1);
-    tmax = Math.min(tmax, t2);
-    if (tmin > tmax) return Infinity;
-  }
-
-  // Y slab
-  if (Math.abs(dir.y) < 1e-8) {
-    if (origin.y < box.minY || origin.y > box.maxY) return Infinity;
-  } else {
-    const inv = 1 / dir.y;
-    let t1 = (box.minY - origin.y) * inv;
-    let t2 = (box.maxY - origin.y) * inv;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-    }
-    tmin = Math.max(tmin, t1);
-    tmax = Math.min(tmax, t2);
-    if (tmin > tmax) return Infinity;
-  }
-
-  // Z slab
-  if (Math.abs(dir.z) < 1e-8) {
-    if (origin.z < box.minZ || origin.z > box.maxZ) return Infinity;
-  } else {
-    const inv = 1 / dir.z;
-    let t1 = (box.minZ - origin.z) * inv;
-    let t2 = (box.maxZ - origin.z) * inv;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-    }
-    tmin = Math.max(tmin, t1);
-    tmax = Math.min(tmax, t2);
-    if (tmin > tmax) return Infinity;
-  }
-
-  return tmin >= 0 ? tmin : Infinity;
-}
-
-function getRampSurfaceY(ramp: RampCollider, x: number, z: number): number {
-  let t = 0;
-  switch (ramp.uphillDir) {
-    case '+x':
-      t = (x - ramp.minX) / Math.max(1e-4, ramp.maxX - ramp.minX);
-      break;
-    case '-x':
-      t = (ramp.maxX - x) / Math.max(1e-4, ramp.maxX - ramp.minX);
-      break;
-    case '+z':
-      t = (z - ramp.minZ) / Math.max(1e-4, ramp.maxZ - ramp.minZ);
-      break;
-    case '-z':
-      t = (ramp.maxZ - z) / Math.max(1e-4, ramp.maxZ - ramp.minZ);
-      break;
-  }
-  const clamped = Math.max(0, Math.min(1, t));
-  return ramp.lowY + (ramp.highY - ramp.lowY) * clamped;
-}
-
-// Reused scratch AABB so ramp raycasts allocate nothing per bullet
-const _rampBounds: AABBCollider = {
-  kind: 'box',
-  minX: 0,
-  maxX: 0,
-  minY: 0,
-  maxY: 0,
-  minZ: 0,
-  maxZ: 0,
-};
-
-/**
- * Ray vs solid RampCollider wedge (bounding box + sloped top plane).
- */
-function rayIntersectRamp(
-  origin: THREE.Vector3,
-  dir: THREE.Vector3,
-  ramp: RampCollider,
-  maxDist: number
-): number {
-  const bounds = _rampBounds;
-  bounds.minX = ramp.minX;
-  bounds.maxX = ramp.maxX;
-  bounds.minY = ramp.baseY;
-  bounds.maxY = ramp.highY;
-  bounds.minZ = ramp.minZ;
-  bounds.maxZ = ramp.maxZ;
-  const boxEntry = rayIntersectAABB(origin, dir, bounds, maxDist);
-  if (!Number.isFinite(boxEntry)) return Infinity;
-
-  // Check if entry point is already below the ramp slope (hit side/back wall of ramp)
-  const ex = origin.x + dir.x * boxEntry;
-  const ey = origin.y + dir.y * boxEntry;
-  const ez = origin.z + dir.z * boxEntry;
-  if (ey <= getRampSurfaceY(ramp, ex, ez) + 0.25) {
-    return boxEntry;
-  }
-
-  // Intersect ray with the sloped top plane: y = a*x + b*z + c
-  let ax = 0;
-  let az = 0;
-  let c = ramp.lowY;
-  const dy = ramp.highY - ramp.lowY;
-  switch (ramp.uphillDir) {
-    case '+x': {
-      const len = Math.max(1e-4, ramp.maxX - ramp.minX);
-      ax = dy / len;
-      c = ramp.lowY - ax * ramp.minX;
-      break;
-    }
-    case '-x': {
-      const len = Math.max(1e-4, ramp.maxX - ramp.minX);
-      ax = -dy / len;
-      c = ramp.lowY - ax * ramp.maxX;
-      break;
-    }
-    case '+z': {
-      const len = Math.max(1e-4, ramp.maxZ - ramp.minZ);
-      az = dy / len;
-      c = ramp.lowY - az * ramp.minZ;
-      break;
-    }
-    case '-z': {
-      const len = Math.max(1e-4, ramp.maxZ - ramp.minZ);
-      az = -dy / len;
-      c = ramp.lowY - az * ramp.maxZ;
-      break;
-    }
-  }
-
-  const denom = dir.y - ax * dir.x - az * dir.z;
-  if (Math.abs(denom) < 1e-6) return Infinity;
-  const tPlane = (ax * origin.x + az * origin.z + c - origin.y) / denom;
-  if (tPlane < boxEntry || tPlane > maxDist) return Infinity;
-
-  const px = origin.x + dir.x * tPlane;
-  const pz = origin.z + dir.z * tPlane;
-  if (
-    px >= ramp.minX - 0.1 &&
-    px <= ramp.maxX + 0.1 &&
-    pz >= ramp.minZ - 0.1 &&
-    pz <= ramp.maxZ + 0.1
-  ) {
-    return tPlane;
-  }
-  return Infinity;
-}
-
-function raycastColliders(
-  origin: THREE.Vector3,
-  dir: THREE.Vector3,
-  colliders: MapCollider[],
-  maxDist: number
-): number {
-  let closest = maxDist;
-  for (let i = 0; i < colliders.length; i++) {
-    const col = colliders[i];
-    const dist =
-      col.kind === 'box'
-        ? rayIntersectAABB(origin, dir, col, closest)
-        : rayIntersectRamp(origin, dir, col, closest);
-    if (dist < closest) {
-      closest = dist;
-    }
-  }
-  return closest;
 }
 
 export class HeavyArenaGame {
@@ -400,8 +203,9 @@ export class HeavyArenaGame {
     );
     this.camera.rotation.order = 'YXZ';
 
-    // Build Arena Map
     this.arena = buildArenaMap();
+    syncWorldColliders(this.arena.colliders);
+    void initSimWasm();
     this.scene.add(this.arena.root);
     this.arena.setShadowQuality?.(this.settings.graphicsQuality);
     this.appliedQuality = this.settings.graphicsQuality;
@@ -802,10 +606,13 @@ export class HeavyArenaGame {
         this.tmpBulletDir
       );
 
-      // First check wall/map collider hit distance so bullets never pierce cover
-      const wallDist = raycastColliders(
-        this.tmpEyePos,
-        this.tmpBulletDir,
+      const wallDist = raycastWorldDist(
+        this.tmpEyePos.x,
+        this.tmpEyePos.y,
+        this.tmpEyePos.z,
+        this.tmpBulletDir.x,
+        this.tmpBulletDir.y,
+        this.tmpBulletDir.z,
         this.arena.colliders,
         TF2.MINIGUN_MAX_RANGE
       );
