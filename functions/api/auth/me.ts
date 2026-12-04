@@ -20,6 +20,7 @@ interface RecentRunRow {
 
 export const onRequestGet: PagesHandler = async ({ request, env }) => {
   const identity = await resolveIdentity(request, env.DB);
+  const googleEnabled = Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET);
 
   const headers = new Headers();
   if (identity.setGuestCookie) {
@@ -43,10 +44,13 @@ export const onRequestGet: PagesHandler = async ({ request, env }) => {
     return jsonResponse(
       {
         authenticated: true,
+        googleEnabled,
         account: {
           id: identity.account.id,
           username: identity.account.username,
           displayName: identity.account.display_name,
+          hasGoogle: Boolean(identity.account.google_sub),
+          email: identity.account.email ?? null,
           createdAt: Number(identity.account.created_at),
         },
         career,
@@ -83,6 +87,7 @@ export const onRequestGet: PagesHandler = async ({ request, env }) => {
   return jsonResponse(
     {
       authenticated: false,
+      googleEnabled,
       guest: {
         guestId: identity.guestId,
         displayName: lastRunRow?.player_name || defaultGuestName(identity.guestId),
