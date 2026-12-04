@@ -2558,6 +2558,23 @@ body.is-arena-active {
   border-top: 1px solid var(--tf2-border);
 }
 
+.menu-name-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.menu-name-input {
+  padding: 6px 10px;
+  font-size: 13px;
+  min-width: 0;
+}
+
+.menu-name-save {
+  padding: 7px 14px;
+  flex-shrink: 0;
+}
+
 .go-lb-banner {
   margin: 0 0 14px 0;
   padding: 10px 14px;

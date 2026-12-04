@@ -244,6 +244,10 @@ export class HudController {
   // Overlays
   private menuOverlayEl!: HTMLDivElement;
   private menuKickerEl!: HTMLSpanElement;
+  private menuNameFormEl!: HTMLFormElement;
+  private menuNameInputEl!: HTMLInputElement;
+  private menuNameSaveBtnEl!: HTMLButtonElement;
+  private menuNameHintEl!: HTMLSpanElement;
   private btnPlayEl!: HTMLButtonElement;
   private btnResumeEl!: HTMLButtonElement;
   private btnRestartEl!: HTMLButtonElement;
@@ -566,6 +570,25 @@ export class HudController {
 
                 <div class="setting-row">
                   <div class="setting-label-line">
+                    <label for="tf2-display-name-input">Leaderboard Display Name</label>
+                    <span class="setting-value-readout" data-el="menu-name-hint">Auto-submits on run end</span>
+                  </div>
+                  <form class="menu-name-form" data-el="menu-name-form">
+                    <input
+                      id="tf2-display-name-input"
+                      type="text"
+                      class="hs-text-input menu-name-input"
+                      maxlength="20"
+                      minlength="2"
+                      placeholder="Set display name (2–20 chars)"
+                      data-el="menu-name-input"
+                    />
+                    <button type="submit" class="preset-btn menu-name-save" data-el="menu-name-save">Save</button>
+                  </form>
+                </div>
+
+                <div class="setting-row">
+                  <div class="setting-label-line">
                     <label>Graphics Quality</label>
                   </div>
                   <div class="gfx-quality-grid">
@@ -689,8 +712,8 @@ export class HudController {
                 class="hs-text-input go-name-input"
                 maxlength="20"
                 minlength="2"
-                placeholder="Your callsign on the leaderboard"
-                aria-label="Leaderboard callsign"
+                placeholder="Display name on leaderboard"
+                aria-label="Leaderboard display name"
                 data-el="go-name-input"
               />
               <button type="submit" class="tf2-btn tf2-btn-secondary hs-btn-sm" data-el="go-name-save">
@@ -700,7 +723,7 @@ export class HudController {
                 SIGN IN
               </button>
             </form>
-            <div class="go-name-hint" data-el="go-name-hint">Optional: stamp your callsign or sign in to save career stats.</div>
+            <div class="go-name-hint" data-el="go-name-hint">Optional: set your display name or sign in to save career stats.</div>
           </div>
 
           <div class="gameover-actions">
@@ -754,6 +777,10 @@ export class HudController {
 
     this.menuOverlayEl = q('menu-overlay');
     this.menuKickerEl = q('menu-kicker');
+    this.menuNameFormEl = q('menu-name-form');
+    this.menuNameInputEl = q('menu-name-input');
+    this.menuNameSaveBtnEl = q('menu-name-save');
+    this.menuNameHintEl = q('menu-name-hint');
     this.btnPlayEl = q('btn-play');
     this.btnResumeEl = q('btn-resume');
     this.btnRestartEl = q('btn-restart');
@@ -879,6 +906,29 @@ export class HudController {
       }
     });
     this.listen(this.btnGoAccountEl, 'click', () => this.callbacks.onOpenAccountModal?.());
+    this.listen(this.menuNameFormEl, 'submit', (e) => {
+      e.preventDefault();
+      const name = this.menuNameInputEl.value.trim();
+      if (name.length < 2) {
+        this.menuNameHintEl.textContent = 'Min 2 characters';
+        return;
+      }
+      this.menuNameSaveBtnEl.disabled = true;
+      this.menuNameHintEl.textContent = 'Saving...';
+      void updateDisplayName(name)
+        .then((res) => {
+          this.menuNameInputEl.value = res.displayName;
+          this.goNameInputEl.value = res.displayName;
+          this.menuNameHintEl.textContent = `Saved: ${res.displayName}`;
+        })
+        .catch((err: unknown) => {
+          this.menuNameHintEl.textContent = err instanceof Error ? err.message : 'Save failed';
+        })
+        .finally(() => {
+          this.menuNameSaveBtnEl.disabled = false;
+        });
+    });
+
     this.listen(this.goNameFormEl, 'submit', (e) => {
       e.preventDefault();
       const name = this.goNameInputEl.value.trim();
@@ -1564,6 +1614,9 @@ export class HudController {
   private syncGameOverIdentity(displayName?: string, isAccount?: boolean, username?: string): void {
     if (displayName && document.activeElement !== this.goNameInputEl) {
       this.goNameInputEl.value = displayName;
+    }
+    if (displayName && document.activeElement !== this.menuNameInputEl) {
+      this.menuNameInputEl.value = displayName;
     }
     if (isAccount && username) {
       this.btnGoAccountEl.textContent = `@${username}`;
