@@ -449,7 +449,7 @@ export class HudController {
             </div>
           </div>
           <div class="keybind-pill">
-            <kbd>LMB</kbd> Fire &middot; <kbd>RMB</kbd> Spin &middot; <kbd>WASD</kbd> Move &middot; <kbd>Ctrl</kbd> Crouch &middot; <kbd>Esc</kbd> Menu
+            <kbd>LMB</kbd> Fire &middot; <kbd>RMB</kbd> Spin &middot; <kbd>WASD</kbd> Move &middot; <kbd>Shift</kbd> Walk &middot; <kbd>Ctrl</kbd> Crouch &middot; <kbd>Esc</kbd> Menu
           </div>
         </div>
       </div>

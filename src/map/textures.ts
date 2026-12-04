@@ -79,7 +79,7 @@ export function createDesertGroundTexture(): THREE.CanvasTexture {
   const { canvas, ctx } = makeCanvas(size);
   const rand = createRng(104729);
 
-  ctx.fillStyle = '#8d8172';
+  ctx.fillStyle = '#b47f56';
   ctx.fillRect(0, 0, size, size);
 
   for (let i = 0; i < 64; i++) {
@@ -90,10 +90,10 @@ export function createDesertGroundTexture(): THREE.CanvasTexture {
     const tone = rand();
     const color =
       tone < 0.35
-        ? 'rgba(164, 152, 134, 0.16)'
+        ? 'rgba(214, 165, 118, 0.2)'
         : tone < 0.72
-          ? 'rgba(92, 82, 70, 0.18)'
-          : 'rgba(128, 108, 86, 0.14)';
+          ? 'rgba(128, 76, 48, 0.2)'
+          : 'rgba(178, 118, 76, 0.16)';
 
     for (const ox of [-size, 0, size]) {
       for (const oy of [-size, 0, size]) {
@@ -102,7 +102,7 @@ export function createDesertGroundTexture(): THREE.CanvasTexture {
         if (px + rx < 0 || px - rx > size || py + ry < 0 || py - ry > size) continue;
         const grad = ctx.createRadialGradient(px, py, 2, px, py, rx);
         grad.addColorStop(0, color);
-        grad.addColorStop(1, 'rgba(141, 129, 114, 0)');
+        grad.addColorStop(1, 'rgba(180, 127, 86, 0)');
         ctx.fillStyle = grad;
         ctx.beginPath();
         ctx.ellipse(px, py, rx, ry, rand() * Math.PI, 0, Math.PI * 2);
@@ -141,7 +141,7 @@ export function createConcreteTexture(): THREE.CanvasTexture {
   const { canvas, ctx } = makeCanvas(size);
   const rand = createRng(22931);
 
-  ctx.fillStyle = '#8b8479';
+  ctx.fillStyle = '#a49581';
   ctx.fillRect(0, 0, size, size);
 
   for (let i = 0; i < 110; i++) {
@@ -229,7 +229,7 @@ export function createConcreteWallTexture(): THREE.CanvasTexture {
   const { canvas, ctx } = makeCanvas(size);
   const rand = createRng(61803);
 
-  ctx.fillStyle = '#8f897e';
+  ctx.fillStyle = '#a89c89';
   ctx.fillRect(0, 0, size, size);
 
   for (let i = 0; i < 95; i++) {
@@ -310,12 +310,12 @@ export function createRedBarnMetalTexture(): THREE.CanvasTexture {
   for (let i = 0; i < ribCount; i++) {
     const x0 = i * ribW;
     const grad = ctx.createLinearGradient(x0, 0, x0 + ribW, 0);
-    grad.addColorStop(0.0, '#5a2d25');
-    grad.addColorStop(0.2, '#6e382e');
-    grad.addColorStop(0.46, '#82463a');
-    grad.addColorStop(0.7, '#723b30');
-    grad.addColorStop(0.9, '#5d2f26');
-    grad.addColorStop(1.0, '#502720');
+    grad.addColorStop(0.0, '#6e2319');
+    grad.addColorStop(0.2, '#993224');
+    grad.addColorStop(0.46, '#be4633');
+    grad.addColorStop(0.7, '#9e3526');
+    grad.addColorStop(0.9, '#76261c');
+    grad.addColorStop(1.0, '#5e1d15');
     ctx.fillStyle = grad;
     ctx.fillRect(x0, 0, ribW + 0.5, size);
   }
@@ -414,10 +414,10 @@ export function createHazardStripesTexture(): THREE.CanvasTexture {
   const { canvas, ctx } = makeCanvas(size);
   const rand = createRng(77311);
 
-  ctx.fillStyle = '#c28b2c';
+  ctx.fillStyle = '#e0a426';
   ctx.fillRect(0, 0, size, size);
 
-  ctx.fillStyle = '#23201e';
+  ctx.fillStyle = '#1f1b18';
   const period = 56;
   const stripeW = 26;
   for (let offset = -size; offset < size * 2; offset += period) {
@@ -747,8 +747,8 @@ export function createArenaTextures(): ArenaTextureSet {
   const redBarnMetal = createRedBarnMetalTexture();
   const woodPlanks = createWoodPlanksTexture();
   const hazardStripes = createHazardStripesTexture();
-  const containerMustard = createContainerTexture('#967a42', '#705a2d', '#ad8f54', 4101);
-  const containerSlate = createContainerTexture('#63625e', '#4b4a46', '#787671', 4102);
+  const containerMustard = createContainerTexture('#bb8a35', '#875f1f', '#d9a448', 4101);
+  const containerSlate = createContainerTexture('#4e6880', '#364b5f', '#67849e', 4102);
   const darkSteel = createDarkSteelTexture();
   const hvacMetal = createHvacMetalTexture();
   const exitSign = createExitSignTexture();

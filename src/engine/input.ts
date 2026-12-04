@@ -1,11 +1,12 @@
 import { TF2 } from '../constants/tf2';
 
 export interface InputState {
-  forward: number; // -1 (back) to +1 (forward)
-  right: number; // -1 (left) to +1 (right)
+  forward: number;
+  right: number;
   jumpHeld: boolean;
   jumpPressed: boolean;
   crouch: boolean;
+  walk: boolean;
   fire: boolean;
   altFire: boolean;
 }
@@ -29,6 +30,7 @@ const PREVENT_DEFAULT_CODES = new Set<string>([
   'ControlLeft',
   'ControlRight',
   'ShiftLeft',
+  'ShiftRight',
 ]);
 
 /**
@@ -177,8 +179,10 @@ export class PlayerInput {
     const jumpPressed = performance.now() <= this.jumpBufferedUntilMs;
     const crouch =
       this.keysDown.has('ControlLeft') ||
-      this.keysDown.has('ControlRight') ||
-      this.keysDown.has('ShiftLeft');
+      this.keysDown.has('ControlRight');
+    const walk =
+      this.keysDown.has('ShiftLeft') ||
+      this.keysDown.has('ShiftRight');
 
     return {
       forward: forwardPos - forwardNeg,
@@ -186,6 +190,7 @@ export class PlayerInput {
       jumpHeld,
       jumpPressed,
       crouch,
+      walk,
       fire: this.fireHeld,
       altFire: this.altFireHeld,
     };
