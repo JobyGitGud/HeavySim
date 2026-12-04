@@ -19,6 +19,7 @@ export interface GameSettings {
   crosshairColor: string;
   crosshairSize: number;
   combatTextBatching: boolean;
+  screenShake: boolean;
   graphicsQuality: GraphicsQuality;
 }
 
@@ -37,6 +38,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   crosshairColor: '#5dff7b',
   crosshairSize: 1.0,
   combatTextBatching: true,
+  screenShake: true,
   graphicsQuality: 'balanced',
 };
 
@@ -196,6 +198,9 @@ export interface HudSnapshot {
   recentDps: number;
   rawInputActive: boolean;
   fps: number;
+  frameMs?: number;
+  simMs?: number;
+  renderMs?: number;
   pointerLocked: boolean;
   hitmarkerAlpha: number;
   killmarkerAlpha: number;

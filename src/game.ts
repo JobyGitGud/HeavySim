@@ -15,7 +15,7 @@ import type {
 } from './types';
 import { PlayerInput } from './engine/input';
 import { PlayerPhysics } from './engine/physics';
-import { initSimWasm, raycastWorldDist, syncWorldColliders } from './engine/simWasm';
+import { initSimWasm, raycastWorldSim, syncWorldColliders, type SimRayHit } from './engine/simWasm';
 import { MinigunController, sampleSpreadDirection } from './weapons/minigun';
 import { MinigunViewmodel } from './weapons/viewmodel';
 import { buildArenaMap } from './map/arena';
@@ -37,7 +37,23 @@ const DPS_WINDOW_SEC = 2.5;
 const WAVE_CLEAR_HEAL_TARGET = TF2.MAX_HP;
 const FPS_SAMPLE_INTERVAL_SEC = 0.25;
 const ENEMY_PAIN_SOUND_MIN_GAP_SEC = 0.2;
-const IDLE_RENDER_INTERVAL_MS = 50; // paused / game-over screens render at ~20 FPS
+const IDLE_RENDER_INTERVAL_MS = 50;
+const TRAUMA_DECAY_PER_SEC = 1.85;
+
+function hash1D(n: number): number {
+  let x = (n | 0) * 374761393;
+  x = (x ^ (x >> 13)) * 1274126177;
+  return (((x ^ (x >> 16)) >>> 0) / 2147483648) - 1;
+}
+
+function smoothNoise1D(t: number, seed: number): number {
+  const i = Math.floor(t);
+  const f = t - i;
+  const u = f * f * (3 - 2 * f);
+  const a = hash1D(i + seed * 1013);
+  const b = hash1D(i + 1 + seed * 1013);
+  return a + (b - a) * u;
+}
 
 function qualityPixelRatio(quality: GraphicsQuality): number {
   const dpr = window.devicePixelRatio || 1;
@@ -100,13 +116,18 @@ export class HeavyArenaGame {
   private readonly tmpBulletDir = new THREE.Vector3();
   private readonly tmpMuzzlePos = new THREE.Vector3();
   private readonly tmpImpactPos = new THREE.Vector3();
+  private readonly tmpImpactNormal = new THREE.Vector3();
+  private readonly tmpWorldHit: SimRayHit = { dist: 0, nx: 0, ny: 1, nz: 0 };
   private readonly tmpQuat = new THREE.Quaternion();
   private readonly tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 
-  // FPS telemetry (rolling, refreshed ~4x/sec) + idle render throttle
   private fps = 0;
   private fpsFrames = 0;
   private fpsAccumSec = 0;
+  private simMsAvg = 0;
+  private renderMsAvg = 0;
+  private frameMsAvg = 0;
+  private cameraTrauma = 0;
   private lastIdleRenderMs = 0;
   private lastEnemyPainSec = -10;
   private appliedQuality: GraphicsQuality | null = null;
@@ -130,6 +151,10 @@ export class HeavyArenaGame {
     onExplosion: (pos, radius, distToPlayer) => {
       this.effects.addExplosion(pos, radius);
       this.sound.playExplosion(distToPlayer);
+      if (distToPlayer < 620) {
+        const proximity = 1 - distToPlayer / 620;
+        this.addCameraTrauma(proximity * proximity * 0.55);
+      }
     },
     onEnemyFire: (classId, distToPlayer, slot) => {
       this.sound.playEnemyWeapon(classId, distToPlayer, slot);
@@ -277,6 +302,7 @@ export class HeavyArenaGame {
 
     this.hp = TF2.MAX_HP;
     this.healFlash = 0;
+    this.cameraTrauma = 0;
     this.hitmarkerAlpha = 0;
     this.killmarkerAlpha = 0;
     this.kills = 0;
@@ -445,17 +471,18 @@ export class HeavyArenaGame {
       this.fpsAccumSec = 0;
     }
 
+    const frameStartMs = performance.now();
     if (this.mode === 'playing') {
+      const simStartMs = performance.now();
       this.updatePlaying(dt);
+      const simMs = performance.now() - simStartMs;
+      this.simMsAvg = this.simMsAvg > 0 ? this.simMsAvg * 0.9 + simMs * 0.1 : simMs;
     } else if (this.mode === 'menu') {
       this.updateMenuCamera(dt);
     } else {
-      // Paused or gameover: keep gentle arena visual idle, silence minigun
       this.sound.updateMinigun(dt, 'idle', 0);
     }
 
-    // Render world + separate non-clipping viewmodel pass.
-    // Paused / game-over screens sit under an opaque overlay: render them at ~20 FPS only.
     let shouldRender = true;
     if (this.mode === 'paused' || this.mode === 'gameover') {
       if (nowMs - this.lastIdleRenderMs < IDLE_RENDER_INTERVAL_MS) {
@@ -465,12 +492,24 @@ export class HeavyArenaGame {
       }
     }
     if (shouldRender) {
+      const renderStartMs = performance.now();
       this.renderer.clear();
       this.renderer.render(this.scene, this.camera);
       if (this.mode === 'playing' || this.mode === 'paused') {
         this.viewmodel.render(this.renderer, this.settings.drawViewmodel);
       }
+      const renderMs = performance.now() - renderStartMs;
+      this.renderMsAvg = this.renderMsAvg > 0 ? this.renderMsAvg * 0.9 + renderMs * 0.1 : renderMs;
     }
+
+    const totalFrameMs = performance.now() - frameStartMs;
+    this.frameMsAvg = this.frameMsAvg > 0 ? this.frameMsAvg * 0.9 + totalFrameMs * 0.1 : totalFrameMs;
+    (window as unknown as { __heavysimPerf?: { fps: number; frameMs: number; simMs: number; renderMs: number } }).__heavysimPerf = {
+      fps: Math.round(this.fps),
+      frameMs: Math.round(this.frameMsAvg * 100) / 100,
+      simMs: Math.round(this.simMsAvg * 100) / 100,
+      renderMs: Math.round(this.renderMsAvg * 100) / 100,
+    };
 
     // Update HUD & projected floating damage numbers
     this.hud.update(this.buildHudSnapshot());
@@ -502,8 +541,7 @@ export class HeavyArenaGame {
     const yaw = this.input.getYaw();
     const pitch = this.input.getPitch();
 
-    // 1. Update player movement physics (Source Engine Heavy movement + jump-rev!)
-    this.physics.update(
+    const moveEvents = this.physics.update(
       dt,
       {
         forward: inputState.forward,
@@ -519,10 +557,28 @@ export class HeavyArenaGame {
     );
     this.input.consumeJumpPressed();
 
-    // 2. Sync main camera immediately (ZERO lag / ZERO interpolation on yaw & pitch!)
+    if (moveEvents.landed) {
+      this.addCameraTrauma(Math.min(0.24, moveEvents.landSpeed / 1200));
+    }
+    if (this.minigun.state === 'firing') {
+      this.cameraTrauma = Math.max(this.cameraTrauma, 0.14);
+    }
+    this.cameraTrauma = Math.max(0, this.cameraTrauma - TRAUMA_DECAY_PER_SEC * dt);
+
+    let shakePitch = 0;
+    let shakeYaw = 0;
+    let shakeRoll = 0;
+    if (this.settings.screenShake && this.cameraTrauma > 0.001) {
+      const shake = this.cameraTrauma * this.cameraTrauma;
+      const t = this.elapsedSec * 24;
+      shakePitch = smoothNoise1D(t, 1) * 0.026 * shake;
+      shakeYaw = smoothNoise1D(t, 2) * 0.018 * shake;
+      shakeRoll = smoothNoise1D(t, 3) * 0.03 * shake;
+    }
+
     this.physics.getEyePosition(this.tmpEyePos);
     this.camera.position.copy(this.tmpEyePos);
-    this.camera.rotation.set(pitch, yaw, 0, 'YXZ');
+    this.camera.rotation.set(pitch + shakePitch, yaw + shakeYaw, shakeRoll, 'YXZ');
     this.camera.updateMatrixWorld();
 
     // 3. Update Minigun state machine & fire volleys (10 volleys/sec x 4 hitscan bullets)
@@ -622,16 +678,19 @@ export class HeavyArenaGame {
         this.tmpBulletDir
       );
 
-      const wallDist = raycastWorldDist(
+      const worldHit = raycastWorldSim(
         this.tmpEyePos.x,
         this.tmpEyePos.y,
         this.tmpEyePos.z,
         this.tmpBulletDir.x,
         this.tmpBulletDir.y,
         this.tmpBulletDir.z,
+        TF2.MINIGUN_MAX_RANGE,
         this.arena.colliders,
-        TF2.MINIGUN_MAX_RANGE
+        true,
+        this.tmpWorldHit
       );
+      const wallDist = worldHit ? this.tmpWorldHit.dist : TF2.MINIGUN_MAX_RANGE;
 
       const hit = this.enemies.raycastBullet(
         this.tmpEyePos,
@@ -724,8 +783,12 @@ export class HeavyArenaGame {
         if (b % 2 === 0) {
           this.effects.addTracer(this.tmpMuzzlePos, this.tmpImpactPos);
         }
-        if (wallDist < TF2.MINIGUN_MAX_RANGE) {
-          this.effects.addImpact(this.tmpImpactPos, false);
+        if (worldHit && wallDist < TF2.MINIGUN_MAX_RANGE) {
+          this.tmpImpactNormal.set(this.tmpWorldHit.nx, this.tmpWorldHit.ny, this.tmpWorldHit.nz);
+          this.effects.addImpact(this.tmpImpactPos, false, this.tmpImpactNormal);
+          if (b % 2 === 0) {
+            this.effects.addImpactDecal(this.tmpImpactPos, this.tmpImpactNormal);
+          }
         }
       }
     }
@@ -765,11 +828,17 @@ export class HeavyArenaGame {
     }
   }
 
+  private addCameraTrauma(delta: number): void {
+    if (!this.settings.screenShake || delta <= 0) return;
+    this.cameraTrauma = Math.min(1, this.cameraTrauma + delta);
+  }
+
   private handlePlayerDamaged(amount: number, sourcePos: THREE.Vector3, _attackerName: string): void {
     if (this.mode !== 'playing' || amount <= 0) return;
 
     this.hp = Math.max(0, this.hp - amount);
     this.sound.playPlayerHurt(amount);
+    this.addCameraTrauma(Math.min(0.62, 0.16 + amount / 90));
 
     // Compute relative direction angle for directional damage arc
     const dx = sourcePos.x - this.physics.pos.x;
@@ -883,6 +952,9 @@ export class HeavyArenaGame {
     s.recentDps = Math.round(this.computeRecentDps());
     s.rawInputActive = this.input.isRawInput();
     s.fps = Math.round(this.fps);
+    s.frameMs = this.frameMsAvg;
+    s.simMs = this.simMsAvg;
+    s.renderMs = this.renderMsAvg;
     s.pointerLocked = this.input.isLocked();
     s.hitmarkerAlpha = this.hitmarkerAlpha;
     s.killmarkerAlpha = this.killmarkerAlpha;
