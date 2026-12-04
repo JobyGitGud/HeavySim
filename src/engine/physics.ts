@@ -78,7 +78,9 @@ export class PlayerPhysics {
     const substeps = Math.max(1, Math.ceil(clampedDt / MAX_SUBSTEP_DT));
     const stepDt = clampedDt / substeps;
 
-    if (move.jumpPressed) {
+    if (isRevved) {
+      this.jumpBufferTimer = 0;
+    } else if (move.jumpPressed) {
       this.jumpBufferTimer = JUMP_BUFFER_SEC;
     }
 
@@ -161,7 +163,7 @@ export class PlayerPhysics {
     }
 
     let jumpedThisStep = false;
-    if (this.jumpBufferTimer > 0 && (this.isGrounded || this.coyoteTimer > 0)) {
+    if (!isRevved && this.jumpBufferTimer > 0 && (this.isGrounded || this.coyoteTimer > 0)) {
       this.vel.y = TF2.JUMP_SPEED;
       this.isGrounded = false;
       this.coyoteTimer = 0;
