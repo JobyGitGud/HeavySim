@@ -816,6 +816,13 @@ export class HudController {
       }
     });
 
+    this.listen(this.sensInputEl, 'input', () => {
+      const val = parseFloat(this.sensInputEl.value);
+      if (Number.isFinite(val) && val >= 0.05 && val <= 30) {
+        this.emitSettingsUpdate({ sensitivity: val });
+      }
+    });
+
     this.listen(this.sensInputEl, 'change', () => {
       const val = parseFloat(this.sensInputEl.value);
       if (Number.isFinite(val)) {
@@ -833,6 +840,13 @@ export class HudController {
         }
       });
     }
+
+    this.listen(this.mYawInputEl, 'input', () => {
+      const val = parseFloat(this.mYawInputEl.value);
+      if (Number.isFinite(val) && val >= 0.005 && val <= 0.1) {
+        this.emitSettingsUpdate({ mYaw: val });
+      }
+    });
 
     this.listen(this.mYawInputEl, 'change', () => {
       const val = parseFloat(this.mYawInputEl.value);

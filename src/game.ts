@@ -272,6 +272,8 @@ export class HeavyArenaGame {
     window.addEventListener('resize', this.handleResize);
     window.addEventListener('keydown', this.handleGlobalKeyDown);
     window.addEventListener('beforeunload', this.handleBeforeUnload);
+    window.addEventListener('pagehide', this.handleBeforeUnload);
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
     this.canvas.addEventListener('mousedown', this.handleCanvasMouseDown);
 
     // Eliminate first-shot / first-spawn shader compilation + buffer upload stutter:
@@ -383,6 +385,12 @@ export class HeavyArenaGame {
 
   private handleBeforeUnload = (): void => {
     saveSettings(this.settings);
+  };
+
+  private handleVisibilityChange = (): void => {
+    if (document.visibilityState === 'hidden') {
+      saveSettings(this.settings);
+    }
   };
 
   /** Applies a graphics preset live (pixel ratio, shadow type/size/enable). */
@@ -968,6 +976,8 @@ export class HeavyArenaGame {
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('keydown', this.handleGlobalKeyDown);
     window.removeEventListener('beforeunload', this.handleBeforeUnload);
+    window.removeEventListener('pagehide', this.handleBeforeUnload);
+    document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     this.canvas.removeEventListener('mousedown', this.handleCanvasMouseDown);
     this.input.dispose();
     this.viewmodel.dispose();

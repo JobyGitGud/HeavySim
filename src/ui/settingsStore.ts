@@ -49,28 +49,73 @@ function readCrosshairColor(val: unknown, fallback: string): string {
   return fallback;
 }
 
-function readCookie(name: string): string | null {
+interface StoredSettingsEnvelope {
+  savedAt: number;
+  settings: Partial<GameSettings>;
+}
+
+function getSharedCookieDomain(): string {
   try {
-    const cookieStr = document.cookie;
-    if (!cookieStr) return null;
-    const prefix = `${name}=`;
-    const parts = cookieStr.split(';');
-    for (let i = 0; i < parts.length; i++) {
-      const part = parts[i].trim();
-      if (part.startsWith(prefix)) {
-        return decodeURIComponent(part.slice(prefix.length));
-      }
+    const host = window.location.hostname.toLowerCase();
+    if (host === 'playheavysim.com' || host.endsWith('.playheavysim.com')) {
+      return '; Domain=.playheavysim.com';
     }
-    return null;
+  } catch {
+    return '';
+  }
+  return '';
+}
+
+function parseStoredPayload(raw: string): StoredSettingsEnvelope | null {
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (parsed.settings && typeof parsed.settings === 'object') {
+      const savedAt = typeof parsed.savedAt === 'number' && Number.isFinite(parsed.savedAt) ? parsed.savedAt : 0;
+      return { savedAt, settings: parsed.settings as Partial<GameSettings> };
+    }
+    const savedAt = typeof parsed._savedAt === 'number' && Number.isFinite(parsed._savedAt) ? parsed._savedAt : 1;
+    return { savedAt, settings: parsed as Partial<GameSettings> };
   } catch {
     return null;
   }
 }
 
+function readAllCookies(name: string): string[] {
+  const results: string[] = [];
+  try {
+    const cookieStr = document.cookie;
+    if (!cookieStr) return results;
+    const prefix = `${name}=`;
+    const parts = cookieStr.split(';');
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i].trim();
+      if (part.startsWith(prefix)) {
+        try {
+          results.push(decodeURIComponent(part.slice(prefix.length)));
+        } catch {
+          void 0;
+        }
+      }
+    }
+  } catch {
+    return results;
+  }
+  return results;
+}
+
 function writeCookie(name: string, value: string): void {
   try {
     const secure = window.location.protocol === 'https:' ? '; Secure' : '';
-    document.cookie = `${name}=${encodeURIComponent(value)}; Max-Age=${SETTINGS_COOKIE_MAX_AGE_SEC}; Path=/; SameSite=Lax${secure}`;
+    const expires = new Date(Date.now() + SETTINGS_COOKIE_MAX_AGE_SEC * 1000).toUTCString();
+    const encoded = encodeURIComponent(value);
+    const domain = getSharedCookieDomain();
+    if (domain) {
+      document.cookie = `${name}=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/; SameSite=Lax${secure}`;
+      document.cookie = `${name}=${encoded}; Max-Age=${SETTINGS_COOKIE_MAX_AGE_SEC}; Expires=${expires}; Path=/; SameSite=Lax${domain}${secure}`;
+    } else {
+      document.cookie = `${name}=${encoded}; Max-Age=${SETTINGS_COOKIE_MAX_AGE_SEC}; Expires=${expires}; Path=/; SameSite=Lax${secure}`;
+    }
   } catch {
     return;
   }
@@ -110,33 +155,46 @@ export function sanitizeSettings(input: Partial<GameSettings> | null | undefined
 }
 
 export function loadSettings(): GameSettings {
-  const fromCookie = readCookie(SETTINGS_COOKIE_KEY);
-  if (fromCookie) {
-    try {
-      const parsed = JSON.parse(fromCookie) as Partial<GameSettings>;
-      return sanitizeSettings(parsed);
-    } catch {
-      void 0;
+  let best: StoredSettingsEnvelope | null = null;
+
+  const cookiePayloads = readAllCookies(SETTINGS_COOKIE_KEY);
+  for (let i = 0; i < cookiePayloads.length; i++) {
+    const parsed = parseStoredPayload(cookiePayloads[i]);
+    if (parsed && (!best || parsed.savedAt >= best.savedAt)) {
+      best = parsed;
     }
   }
 
   try {
-    const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
-    if (!raw) {
-      return sanitizeSettings(null);
+    const rawLs = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (rawLs) {
+      const parsed = parseStoredPayload(rawLs);
+      if (parsed && (!best || parsed.savedAt > best.savedAt)) {
+        best = parsed;
+      }
     }
-    const parsed = JSON.parse(raw) as Partial<GameSettings>;
-    const clean = sanitizeSettings(parsed);
-    writeCookie(SETTINGS_COOKIE_KEY, JSON.stringify(clean));
-    return clean;
   } catch {
-    return { ...DEFAULT_SETTINGS };
+    void 0;
   }
+
+  if (!best) {
+    return sanitizeSettings(null);
+  }
+
+  const clean = sanitizeSettings(best.settings);
+  const synced = JSON.stringify({ ...clean, _savedAt: best.savedAt || Date.now() });
+  writeCookie(SETTINGS_COOKIE_KEY, synced);
+  try {
+    window.localStorage.setItem(SETTINGS_STORAGE_KEY, synced);
+  } catch {
+    void 0;
+  }
+  return clean;
 }
 
 export function saveSettings(settings: GameSettings): void {
   const clean = sanitizeSettings(settings);
-  const encoded = JSON.stringify(clean);
+  const encoded = JSON.stringify({ ...clean, _savedAt: Date.now() });
   writeCookie(SETTINGS_COOKIE_KEY, encoded);
   try {
     window.localStorage.setItem(SETTINGS_STORAGE_KEY, encoded);
