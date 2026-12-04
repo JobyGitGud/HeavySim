@@ -475,6 +475,10 @@ export class HeavyArenaGame {
 
   private handleGlobalKeyDown = (e: KeyboardEvent): void => {
     if (e.code === 'Escape') {
+      const activeTag = document.activeElement?.tagName;
+      if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return;
+      const modalRoot = document.getElementById('hs-modal-root');
+      if (modalRoot && modalRoot.childElementCount > 0) return;
       if (this.mode === 'playing') {
         this.pauseGame();
       } else if (this.mode === 'paused') {

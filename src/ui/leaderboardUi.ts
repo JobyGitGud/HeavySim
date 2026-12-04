@@ -256,7 +256,7 @@ export class LeaderboardUiController {
     const profileBtn = createEl(
       'button',
       'lb-profile-btn',
-      me?.authenticated ? `Account: ${whoText}` : `Playing as ${whoText} · Claim Name`
+      me?.authenticated ? `Display Name: ${whoText} · Edit` : `Display Name: ${whoText} · Set Name`
     );
     profileBtn.type = 'button';
     profileBtn.addEventListener('click', () => this.openAccountModal());
@@ -521,7 +521,7 @@ export class LeaderboardUiController {
       createEl(
         'h2',
         'hs-modal-title',
-        me?.authenticated && me.account ? me.account.displayName : 'Callsign & Optional Account'
+        me?.authenticated && me.account ? me.account.displayName : 'Display Name & Optional Account'
       )
     );
     const closeBtn = createEl('button', 'hs-modal-close', 'Close');
@@ -640,12 +640,12 @@ export class LeaderboardUiController {
     const intro = createEl(
       'p',
       'hs-modal-note',
-      'Runs already auto-submit as a guest. Set your callsign below, or create a free optional account to lock in your name and track career stats across devices.'
+      'Runs already auto-submit as a guest. Set your leaderboard display name below, or create a free optional account to lock in your name and track career stats across devices.'
     );
     dialog.appendChild(intro);
 
     const guestSection = createEl('div', 'hs-panel-block');
-    guestSection.appendChild(createEl('h3', 'hs-subhead', 'Quick Guest Callsign (No Login Needed)'));
+    guestSection.appendChild(createEl('h3', 'hs-subhead', 'Display Name (No Login Needed)'));
     const guestForm = createEl('form', 'hs-inline-form');
     const guestInput = document.createElement('input');
     guestInput.type = 'text';
@@ -653,7 +653,7 @@ export class LeaderboardUiController {
     guestInput.maxLength = 20;
     guestInput.minLength = 2;
     guestInput.value = loadSavedCallsign() || me?.guest?.displayName || '';
-    guestInput.placeholder = 'Enter callsign (2–20 chars)';
+    guestInput.placeholder = 'Enter display name (2–20 chars)';
     const guestSave = createEl('button', 'tf2-btn tf2-btn-secondary hs-btn-sm', 'Save Name');
     guestSave.type = 'submit';
     const guestStatus = createEl('div', 'hs-form-status');
