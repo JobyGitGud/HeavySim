@@ -723,7 +723,7 @@ export class HudController {
                 SIGN IN
               </button>
             </form>
-            <div class="go-name-hint" data-el="go-name-hint">Optional: set your display name or sign in to save career stats.</div>
+            <div class="go-name-hint" data-el="go-name-hint">Guests show a #xxxx tag — sign in with Google for a clean Display Name &amp; career stats.</div>
           </div>
 
           <div class="gameover-actions">
@@ -1620,9 +1620,11 @@ export class HudController {
     if (isAccount) {
       this.btnGoAccountEl.textContent = displayName || 'ACCOUNT';
       this.btnGoAccountEl.classList.add('is-authed');
+      this.menuNameHintEl.textContent = 'Clean account name';
     } else {
       this.btnGoAccountEl.textContent = 'GOOGLE / SIGN IN';
       this.btnGoAccountEl.classList.remove('is-authed');
+      this.menuNameHintEl.textContent = 'Guests get #xxxx tag';
     }
   }
 

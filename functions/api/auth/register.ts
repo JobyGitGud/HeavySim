@@ -7,6 +7,7 @@ import {
   readJsonBody,
   resolveIdentity,
   sanitizeDisplayName,
+  stripGuestTag,
 } from '../../_lib/auth';
 import { hashPassword } from '../../_lib/crypto';
 import type { PagesHandler } from '../../_lib/types';
@@ -32,7 +33,11 @@ export const onRequestPost: PagesHandler = async ({ request, env }) => {
     return jsonResponse({ error: 'Password must be between 6 and 128 characters.' }, 400);
   }
 
-  const displayName = sanitizeDisplayName(body?.displayName) || body?.username?.trim().slice(0, 20) || username;
+  const rawDisplay = typeof body?.displayName === 'string' ? stripGuestTag(body.displayName) : '';
+  const displayName =
+    (rawDisplay && rawDisplay.toLowerCase() !== 'heavy' ? sanitizeDisplayName(rawDisplay) : null) ||
+    body?.username?.trim().slice(0, 20) ||
+    username;
 
   const existing = await env.DB.prepare('SELECT id FROM accounts WHERE username = ? LIMIT 1')
     .bind(username)

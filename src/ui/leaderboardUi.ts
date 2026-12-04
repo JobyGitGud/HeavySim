@@ -718,12 +718,12 @@ export class LeaderboardUiController {
     const intro = createEl(
       'p',
       'hs-modal-note',
-      'Runs already auto-submit as a guest. Set your leaderboard display name below, or sign in with Google (Gmail) or a username to lock in your name and track career stats across devices.'
+      'Runs already auto-submit, and guests show a #xxxx tag next to their name. Sign in with Google (Gmail) or create a free account to remove the #tag, get a clean Display Name, and track career stats across devices.'
     );
     dialog.appendChild(intro);
 
     const guestSection = createEl('div', 'hs-panel-block');
-    guestSection.appendChild(createEl('h3', 'hs-subhead', 'Display Name (No Login Needed)'));
+    guestSection.appendChild(createEl('h3', 'hs-subhead', 'Guest Display Name (Includes #xxxx Tag)'));
     const guestForm = createEl('form', 'hs-inline-form');
     const guestInput = document.createElement('input');
     guestInput.type = 'text';
@@ -731,7 +731,7 @@ export class LeaderboardUiController {
     guestInput.maxLength = 20;
     guestInput.minLength = 2;
     guestInput.value = loadSavedCallsign() || me?.guest?.displayName || '';
-    guestInput.placeholder = 'Enter display name (2–20 chars)';
+    guestInput.placeholder = 'Enter display name (tag added automatically)';
     const guestSave = createEl('button', 'tf2-btn tf2-btn-secondary hs-btn-sm', 'Save Name');
     guestSave.type = 'submit';
     const guestStatus = createEl('div', 'hs-form-status');
@@ -749,7 +749,8 @@ export class LeaderboardUiController {
       guestStatus.className = 'hs-form-status';
       void updateDisplayName(val)
         .then((res) => {
-          guestStatus.textContent = `Saved as ${res.displayName}${res.updatedRuns > 0 ? ` · updated ${res.updatedRuns} past run(s)` : ''}.`;
+          guestInput.value = res.displayName;
+          guestStatus.textContent = `Saved as ${res.displayName}${res.updatedRuns > 0 ? ` · updated ${res.updatedRuns} past run(s)` : ''}. Sign in to remove the #tag.`;
           guestStatus.className = 'hs-form-status is-ok';
         })
         .catch((err: unknown) => {
@@ -813,8 +814,9 @@ export class LeaderboardUiController {
     displayInput.type = 'text';
     displayInput.className = 'hs-text-input';
     displayInput.maxLength = 20;
-    displayInput.value = loadSavedCallsign();
-    displayInput.placeholder = 'e.g. SturdyHeavy';
+    const savedBase = loadSavedCallsign().replace(/\s*#\d{4}$/, '').trim();
+    displayInput.value = savedBase && savedBase.toLowerCase() !== 'heavy' ? savedBase : '';
+    displayInput.placeholder = 'Clean Display Name (no #tag)';
     displayField.appendChild(displayInput);
 
     const passField = createEl('label', 'hs-field');

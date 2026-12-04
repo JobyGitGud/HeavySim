@@ -7,6 +7,7 @@ import {
   resolveIdentity,
   sanitizeDisplayName,
   sanitizeReturnPath,
+  stripGuestTag,
 } from '../../../_lib/auth';
 import { buildCookieHeader, parseCookies, sha256Hex } from '../../../_lib/crypto';
 import type { PagesHandler } from '../../../_lib/types';
@@ -229,9 +230,12 @@ export const onRequestGet: PagesHandler = async ({ request, env }) => {
       .bind(effectiveGuestId)
       .first<{ player_name: string }>();
 
+    const strippedGuest = savedGuestNameRow?.player_name
+      ? stripGuestTag(savedGuestNameRow.player_name)
+      : '';
     const customGuestName =
-      savedGuestNameRow?.player_name && !/^Heavy#\d{4}$/.test(savedGuestNameRow.player_name)
-        ? sanitizeDisplayName(savedGuestNameRow.player_name)
+      strippedGuest && strippedGuest.toLowerCase() !== 'heavy'
+        ? sanitizeDisplayName(strippedGuest)
         : null;
 
     displayName = customGuestName || defaultGuestName(effectiveGuestId);

@@ -50,14 +50,38 @@ export function normalizeUsername(input: unknown): string | null {
   return normalized;
 }
 
-export function defaultGuestName(guestId: string): string {
+export function guestTagForId(guestId: string): string {
   let hash = 2166136261;
   for (let i = 0; i < guestId.length; i++) {
     hash ^= guestId.charCodeAt(i);
     hash = Math.imul(hash, 16777619);
   }
-  const tag = String(Math.abs(hash) % 10000).padStart(4, '0');
-  return `Heavy#${tag}`;
+  return String(Math.abs(hash) % 10000).padStart(4, '0');
+}
+
+export function stripGuestTag(name: string): string {
+  return name.replace(/\s*#\d{4}$/, '').trim();
+}
+
+export function sanitizeGuestBaseName(input: unknown): string | null {
+  if (typeof input !== 'string') return null;
+  const cleaned = stripGuestTag(
+    input
+      .replace(/[\u0000-\u001F\u007F<>]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+  );
+  if (cleaned.length < 2) return null;
+  return cleaned.slice(0, 15).trim();
+}
+
+export function formatGuestDisplayName(input: unknown, guestId: string): string {
+  const base = sanitizeGuestBaseName(input) || 'Heavy';
+  return `${base}#${guestTagForId(guestId)}`;
+}
+
+export function defaultGuestName(guestId: string): string {
+  return `Heavy#${guestTagForId(guestId)}`;
 }
 
 export async function hashClientIp(request: Request, env: Env): Promise<string> {
