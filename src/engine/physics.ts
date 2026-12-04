@@ -19,6 +19,8 @@ const MAX_SUBSTEP_DT = 1 / 120;
 const MAX_FRAME_DT = 0.05;
 const GROUND_PROBE_DIST = 0.5;
 const EYE_INTERP_RATE = 18;
+const COYOTE_TIME_SEC = 0.08;
+const JUMP_BUFFER_SEC = 0.1;
 
 /**
  * Exact TF2 Heavy Source Engine movement and collision solver in Hammer Units (Y-up).
@@ -30,6 +32,8 @@ export class PlayerPhysics {
   public isGrounded = false;
   public isCrouching = false;
   public eyeHeight: number = TF2.PLAYER_EYE_STAND;
+  private coyoteTimer = 0;
+  private jumpBufferTimer = 0;
 
   public reset(spawn: SpawnPoint): void {
     this.pos.set(spawn.x, spawn.y, spawn.z);
@@ -37,6 +41,8 @@ export class PlayerPhysics {
     this.isGrounded = false;
     this.isCrouching = false;
     this.eyeHeight = TF2.PLAYER_EYE_STAND;
+    this.coyoteTimer = 0;
+    this.jumpBufferTimer = 0;
   }
 
   public getEyePosition(out?: THREE.Vector3): THREE.Vector3 {
@@ -72,13 +78,12 @@ export class PlayerPhysics {
     const substeps = Math.max(1, Math.ceil(clampedDt / MAX_SUBSTEP_DT));
     const stepDt = clampedDt / substeps;
 
-    let jumpPending = move.jumpPressed;
+    if (move.jumpPressed) {
+      this.jumpBufferTimer = JUMP_BUFFER_SEC;
+    }
 
     for (let i = 0; i < substeps; i++) {
-      this.stepOnce(stepDt, move, jumpPending, yaw, isRevved, colliders, events);
-      if (events.jumped) {
-        jumpPending = false;
-      }
+      this.stepOnce(stepDt, move, yaw, isRevved, colliders, events);
     }
 
     // Smooth eye height interpolation (68 HU <-> 48 HU)
@@ -95,7 +100,6 @@ export class PlayerPhysics {
   private stepOnce(
     dt: number,
     move: PlayerMoveInput,
-    jumpPressed: boolean,
     yaw: number,
     isRevved: boolean,
     colliders: MapCollider[],
@@ -150,13 +154,22 @@ export class PlayerPhysics {
 
     const wishSpeed = wishLen > 1e-5 ? maxSpeed : 0;
 
-    // 3. Jump check (before ground friction so bunny/jump-rev preserves full horizontal momentum!)
+    if (this.isGrounded) {
+      this.coyoteTimer = COYOTE_TIME_SEC;
+    } else if (this.coyoteTimer > 0) {
+      this.coyoteTimer = Math.max(0, this.coyoteTimer - dt);
+    }
+
     let jumpedThisStep = false;
-    if (this.isGrounded && jumpPressed) {
+    if (this.jumpBufferTimer > 0 && (this.isGrounded || this.coyoteTimer > 0)) {
       this.vel.y = TF2.JUMP_SPEED;
       this.isGrounded = false;
+      this.coyoteTimer = 0;
+      this.jumpBufferTimer = 0;
       jumpedThisStep = true;
       events.jumped = true;
+    } else if (this.jumpBufferTimer > 0) {
+      this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - dt);
     }
 
     // 4. Source Engine ground/air acceleration & friction

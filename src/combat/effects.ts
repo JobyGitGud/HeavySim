@@ -62,21 +62,58 @@ interface ExplosionSlot {
 
 const MAX_TRACERS = 48;
 const MAX_SPARKS = 96;
+const MAX_DECALS = 96;
 const MAX_EXPLOSIONS = 12;
 const BATCH_WINDOW_SEC = 0.55;
 const DAMAGE_NUM_LIFETIME = 0.95;
 const MAX_DAMAGE_NUMBERS = 40;
+const DECAL_NORMAL_LIFT = 0.35;
 
-const TRACER_TAIL_BRIGHTNESS = 0.25; // vertex-color fade at the barrel end of the streak
+const TRACER_TAIL_BRIGHTNESS = 0.25;
 const TRACER_PEAK_OPACITY = 0.9;
 
-// Module-level scratch (never allocated per call)
 const _m4 = new THREE.Matrix4();
 const _pos = new THREE.Vector3();
 const _scale = new THREE.Vector3();
 const _quat = new THREE.Quaternion();
+const _rollQuat = new THREE.Quaternion();
 const _euler = new THREE.Euler();
 const _col = new THREE.Color();
+const _normalVec = new THREE.Vector3();
+const _zAxis = new THREE.Vector3(0, 0, 1);
+
+function createBulletDecalTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const cx = size * 0.5;
+  const cy = size * 0.5;
+  const outer = ctx.createRadialGradient(cx, cy, 4, cx, cy, size * 0.46);
+  outer.addColorStop(0, 'rgba(18, 15, 13, 0.92)');
+  outer.addColorStop(0.28, 'rgba(30, 26, 22, 0.78)');
+  outer.addColorStop(0.56, 'rgba(72, 62, 50, 0.36)');
+  outer.addColorStop(0.82, 'rgba(110, 96, 78, 0.12)');
+  outer.addColorStop(1, 'rgba(110, 96, 78, 0)');
+  ctx.fillStyle = outer;
+  ctx.beginPath();
+  ctx.arc(cx, cy, size * 0.46, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = 'rgba(10, 8, 7, 0.95)';
+  ctx.beginPath();
+  ctx.arc(cx, cy, 5.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
 
 export class CombatEffects {
   private readonly scene: THREE.Scene;
@@ -98,11 +135,17 @@ export class CombatEffects {
   private readonly tracers: TracerSlot[] = [];
   private tracerCursor = 0;
 
-  // Sparks (single InstancedMesh)
   private readonly sparkMat: THREE.MeshBasicMaterial;
   private readonly sparkMesh: THREE.InstancedMesh;
   private readonly sparks: SparkSlot[] = [];
   private sparkCursor = 0;
+
+  private readonly decalGeo: THREE.PlaneGeometry;
+  private readonly decalTex: THREE.CanvasTexture | null;
+  private readonly decalMat: THREE.MeshBasicMaterial;
+  private readonly decalMesh: THREE.InstancedMesh;
+  private decalCursor = 0;
+  private decalCount = 0;
 
   // Explosions
   private readonly explosions: ExplosionSlot[] = [];
@@ -179,6 +222,27 @@ export class CombatEffects {
       });
     }
 
+    this.decalGeo = new THREE.PlaneGeometry(1, 1);
+    this.decalTex = createBulletDecalTexture();
+    this.decalMat = new THREE.MeshBasicMaterial({
+      map: this.decalTex,
+      color: this.decalTex ? 0xffffff : 0x1d1916,
+      transparent: true,
+      opacity: 0.86,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -4,
+    });
+    this.decalMesh = new THREE.InstancedMesh(this.decalGeo, this.decalMat, MAX_DECALS);
+    this.decalMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.decalMesh.count = 0;
+    this.decalMesh.visible = false;
+    this.decalMesh.frustumCulled = false;
+    this.decalMesh.matrixAutoUpdate = false;
+    this.decalMesh.renderOrder = 2;
+    this.root.add(this.decalMesh);
+
     // ---- Explosion pool ----
     for (let i = 0; i < MAX_EXPLOSIONS; i++) {
       const group = new THREE.Group();
@@ -250,19 +314,25 @@ export class CombatEffects {
     const tracerWasVisible = this.tracerLines.visible;
     const sparkWasVisible = this.sparkMesh.visible;
     const sparkCount = this.sparkMesh.count;
+    const decalWasVisible = this.decalMesh.visible;
+    const decalCount = this.decalMesh.count;
     this.tracerLines.visible = true;
     this.sparkMesh.visible = true;
     this.sparkMesh.count = 1;
+    this.decalMesh.visible = true;
+    this.decalMesh.count = 1;
     for (const slot of this.explosions) slot.group.visible = true;
     try {
       renderer.compile(this.scene, camera);
     } catch {
-      // Best effort only.
+      void 0;
     }
     for (const slot of this.explosions) slot.group.visible = false;
     this.tracerLines.visible = tracerWasVisible;
     this.sparkMesh.visible = sparkWasVisible;
     this.sparkMesh.count = sparkCount;
+    this.decalMesh.visible = decalWasVisible;
+    this.decalMesh.count = decalCount;
   }
 
   // ----- Tracers -----
@@ -333,18 +403,61 @@ export class CombatEffects {
     s.b = _col.b;
   }
 
-  addImpact(pos: THREE.Vector3, isEnemy: boolean): void {
+  addImpactDecal(pos: THREE.Vector3, normal: THREE.Vector3): void {
+    _normalVec.copy(normal);
+    const nLen = _normalVec.length();
+    if (nLen < 1e-4) return;
+    _normalVec.multiplyScalar(1 / nLen);
+
+    _pos.copy(pos).addScaledVector(_normalVec, DECAL_NORMAL_LIFT);
+    if (_normalVec.z < -0.999) {
+      _quat.set(0, 1, 0, 0);
+    } else {
+      _quat.setFromUnitVectors(_zAxis, _normalVec);
+    }
+    _rollQuat.setFromAxisAngle(_zAxis, Math.random() * Math.PI * 2);
+    _quat.multiply(_rollQuat);
+
+    const diameter = 4.4 + Math.random() * 2.4;
+    _scale.set(diameter, diameter, 1);
+    _m4.compose(_pos, _quat, _scale);
+
+    const idx = this.decalCursor;
+    this.decalCursor = (this.decalCursor + 1) % MAX_DECALS;
+    if (this.decalCount < MAX_DECALS) this.decalCount++;
+
+    this.decalMesh.setMatrixAt(idx, _m4);
+    this.decalMesh.count = this.decalCount;
+    this.decalMesh.visible = true;
+    this.decalMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  addImpact(pos: THREE.Vector3, isEnemy: boolean, surfaceNormal?: THREE.Vector3): void {
     const count = isEnemy ? 4 : 5;
     for (let i = 0; i < count; i++) {
       const speed = isEnemy ? 85 + Math.random() * 125 : 70 + Math.random() * 140;
       const theta = Math.random() * Math.PI * 2;
       const phi = (Math.random() - 0.35) * Math.PI * 0.8;
       const cp = Math.cos(phi);
+      let vx = Math.cos(theta) * cp * speed;
+      let vy = (Math.sin(phi) * 0.7 + 0.35) * speed;
+      let vz = Math.sin(theta) * cp * speed;
+      if (!isEnemy && surfaceNormal) {
+        const dot = vx * surfaceNormal.x + vy * surfaceNormal.y + vz * surfaceNormal.z;
+        if (dot < 0) {
+          vx -= 1.8 * dot * surfaceNormal.x;
+          vy -= 1.8 * dot * surfaceNormal.y;
+          vz -= 1.8 * dot * surfaceNormal.z;
+        }
+        vx += surfaceNormal.x * speed * 0.35;
+        vy += surfaceNormal.y * speed * 0.35;
+        vz += surfaceNormal.z * speed * 0.35;
+      }
       this.spawnSpark(
         pos,
-        Math.cos(theta) * cp * speed,
-        (Math.sin(phi) * 0.7 + 0.35) * speed,
-        Math.sin(theta) * cp * speed,
+        vx,
+        vy,
+        vz,
         isEnemy ? (i === 0 ? 0xfff2a6 : 0xff9f38) : i < 2 ? 0xffe484 : 0xcbc4b8,
         isEnemy ? 0.14 + Math.random() * 0.08 : 0.18 + Math.random() * 0.12,
         isEnemy ? 2.2 + Math.random() * 1.6 : 1.8 + Math.random() * 1.8,
@@ -577,6 +690,10 @@ export class CombatEffects {
     this.tracerLines.visible = false;
     this.sparkMesh.count = 0;
     this.sparkMesh.visible = false;
+    this.decalCursor = 0;
+    this.decalCount = 0;
+    this.decalMesh.count = 0;
+    this.decalMesh.visible = false;
     while (this.damageNumbers.length > 0) {
       this.damageNumberPool.push(this.damageNumbers.pop() as DamageNumberItem);
     }
@@ -594,6 +711,10 @@ export class CombatEffects {
     this.tracerGeo.dispose();
     this.sparkMesh.dispose();
     this.sparkGeo.dispose();
+    this.decalMesh.dispose();
+    this.decalGeo.dispose();
+    this.decalMat.dispose();
+    this.decalTex?.dispose();
     this.sphereGeo.dispose();
     this.ringGeo.dispose();
     this.scene.remove(this.root);

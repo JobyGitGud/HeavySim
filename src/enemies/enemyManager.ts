@@ -126,7 +126,7 @@ interface ColliderHit {
   normal: THREE.Vector3;
 }
 
-const WAVE_INTERMISSION_SEC = 3.5;
+const WAVE_INTERMISSION_SEC = 4.2;
 const MIN_SPAWN_DIST_FROM_PLAYER = 380;
 const HIT_FLASH_DURATION = 0.08;
 const DEATH_DURATION = 0.65;
@@ -686,56 +686,64 @@ export class EnemyManager {
     this.spawnQueue.length = 0;
 
     if (waveNum === 1) {
-      this.maxConcurrent = 6;
-      const tail: EnemyClassId[] = ['scout', 'scout', 'soldier', 'scout', 'soldier', 'scout'];
+      this.maxConcurrent = 3;
+      const tail: EnemyClassId[] = ['scout', 'soldier', 'scout', 'soldier'];
       shuffleInPlace(tail);
       this.spawnQueue.push('scout', 'soldier', ...tail);
     } else if (waveNum === 2) {
-      this.maxConcurrent = 7;
+      this.maxConcurrent = 4;
       const list: EnemyClassId[] = [
         'scout',
         'scout',
         'scout',
+        'soldier',
+        'soldier',
+        'soldier',
+        'pyro',
+        'pyro',
+      ];
+      shuffleInPlace(list);
+      this.spawnQueue.push(...list);
+    } else if (waveNum === 3) {
+      this.maxConcurrent = 5;
+      const list: EnemyClassId[] = [
         'scout',
         'scout',
+        'scout',
+        'soldier',
+        'soldier',
+        'pyro',
+        'pyro',
+        'demoman',
+        'demoman',
+      ];
+      shuffleInPlace(list);
+      list.splice(Math.floor(list.length * 0.45), 0, 'medic');
+      this.spawnQueue.push(...list);
+    } else if (waveNum === 4) {
+      this.maxConcurrent = 6;
+      const list: EnemyClassId[] = [
+        'scout',
+        'scout',
+        'scout',
         'soldier',
         'soldier',
         'soldier',
         'pyro',
         'pyro',
-        'pyro',
+        'demoman',
+        'demoman',
       ];
       shuffleInPlace(list);
       list.splice(Math.floor(list.length * 0.4), 0, 'medic');
-      this.spawnQueue.push(...list);
-    } else if (waveNum === 3) {
-      this.maxConcurrent = 8;
-      const list: EnemyClassId[] = [
-        'scout',
-        'scout',
-        'scout',
-        'scout',
-        'soldier',
-        'soldier',
-        'soldier',
-        'pyro',
-        'pyro',
-        'pyro',
-        'demoman',
-        'demoman',
-        'demoman',
-      ];
-      shuffleInPlace(list);
-      list.splice(Math.floor(list.length * 0.35), 0, 'medic');
       list.splice(Math.floor(list.length * 0.55), 0, 'heavy');
-      list.splice(Math.floor(list.length * 0.62), 0, 'medic');
       this.spawnQueue.push(...list);
     } else {
-      const totalCount = Math.round(12 + waveNum * 3.5);
-      this.maxConcurrent = Math.min(13, 6 + Math.floor((waveNum - 1) * 0.9));
+      const totalCount = Math.round(11 + (waveNum - 3) * 2.2);
+      this.maxConcurrent = Math.min(11, 5 + Math.floor((waveNum - 2) * 0.65));
 
-      const heavyCount = Math.max(1, Math.min(Math.floor(totalCount * 0.16), 2 + Math.floor((waveNum - 3) * 0.6)));
-      const medicCount = Math.max(1, Math.min(3, Math.floor(totalCount * 0.1)));
+      const heavyCount = Math.max(1, Math.min(Math.floor(totalCount * 0.14), 1 + Math.floor((waveNum - 4) * 0.45)));
+      const medicCount = Math.max(1, Math.min(3, 1 + Math.floor((waveNum - 4) * 0.35)));
       const remaining = Math.max(1, totalCount - heavyCount - medicCount);
 
       const list: EnemyClassId[] = [];
@@ -753,8 +761,7 @@ export class EnemyManager {
       this.spawnQueue.push(...list);
     }
 
-    // Immediate quick trickle at wave start
-    this.spawnTimer = 0.15;
+    this.spawnTimer = 0.45;
   }
 
   private updateWaveDirector(
@@ -780,8 +787,8 @@ export class EnemyManager {
         const nextClass = this.spawnQueue.shift()!;
         const sp = this.pickSafeSpawnPoint(playerFeetPos, spawnPoints);
         this.spawnEnemy(nextClass, sp);
-        // Fast initial wave fill, then steady cadence
-        this.spawnTimer = alive < 3 ? 0.32 : 0.62 + Math.random() * 0.35;
+        const baseCadence = Math.max(0.58, 1.15 - (this.wave - 1) * 0.1);
+        this.spawnTimer = alive < 2 ? baseCadence * 0.72 : baseCadence + Math.random() * 0.4;
       }
     }
 
@@ -1234,7 +1241,7 @@ export class EnemyManager {
 
     const targetSpeed = enemy.spec.moveSpeed * speedMult;
     if (enemy.grounded) {
-      const blend = Math.min(1, 9.5 * dt);
+      const blend = 1 - Math.exp(-9.5 * dt);
       enemy.vel.x += (wishX * targetSpeed - enemy.vel.x) * blend;
       enemy.vel.z += (wishZ * targetSpeed - enemy.vel.z) * blend;
       enemy.airTime = 0;
@@ -1518,7 +1525,7 @@ export class EnemyManager {
     let yawDiff = desiredYaw - enemy.yaw;
     while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
     while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
-    enemy.yaw += yawDiff * Math.min(1, 10 * dt);
+    enemy.yaw += yawDiff * (1 - Math.exp(-10 * dt));
 
     enemy.rig.group.position.copy(enemy.pos);
     enemy.rig.group.rotation.set(0, enemy.yaw, 0);
@@ -1787,12 +1794,15 @@ export class EnemyManager {
       rightArm.rotation.x = phaseSin * strideAmp * 0.3;
 
       const bobAmp = enemy.classId === 'scout' ? 2.5 : enemy.classId === 'heavy' ? 1.5 : 2.0;
+      const leanBlend = 1 - Math.exp(-10 * dt);
       torso.position.y = restY + Math.abs(phaseSin) * bobAmp * speedNorm - enemy.landBounce * 2.2;
-      torso.rotation.x += (targetLean - torso.rotation.x) * Math.min(1, 10 * dt);
+      torso.rotation.x += (targetLean - torso.rotation.x) * leanBlend;
       torso.rotation.y = -phaseSin * (enemy.classId === 'heavy' ? 0.14 : 0.1) * speedNorm;
       const weightRoll = enemy.classId === 'heavy' ? phaseSin * 0.065 * speedNorm : 0;
-      torso.rotation.z += (targetBank + weightRoll - torso.rotation.z) * Math.min(1, 10 * dt);
+      torso.rotation.z += (targetBank + weightRoll - torso.rotation.z) * leanBlend;
     } else if (!enemy.grounded) {
+      const airBlend = 1 - Math.exp(-10 * dt);
+      const airDamp = Math.exp(-8 * dt);
       if (enemy.crouchTucked) {
         leftLeg.rotation.x = 0.94;
         rightLeg.rotation.x = 0.84;
@@ -1800,9 +1810,9 @@ export class EnemyManager {
         rightArm.rotation.x = -0.36;
         torso.position.y = restY - 4.2;
         const airBank = enemy.airStrafeDir * 0.22;
-        torso.rotation.x += (0.24 - torso.rotation.x) * Math.min(1, 10 * dt);
-        torso.rotation.y *= 1 - Math.min(1, 8 * dt);
-        torso.rotation.z += (airBank - torso.rotation.z) * Math.min(1, 10 * dt);
+        torso.rotation.x += (0.24 - torso.rotation.x) * airBlend;
+        torso.rotation.y *= airDamp;
+        torso.rotation.z += (airBank - torso.rotation.z) * airBlend;
       } else if (enemy.classId === 'scout') {
         const kickSign = enemy.doubleJumpPending ? 1 : -1;
         leftLeg.rotation.x = 0.74 * kickSign;
@@ -1811,29 +1821,30 @@ export class EnemyManager {
         rightArm.rotation.x = -0.28;
         torso.position.y = restY + 1.4;
         const scoutBank = enemy.airStrafeDir * 0.18;
-        torso.rotation.x += (0.14 - torso.rotation.x) * Math.min(1, 10 * dt);
-        torso.rotation.y *= 1 - Math.min(1, 8 * dt);
-        torso.rotation.z += (scoutBank - torso.rotation.z) * Math.min(1, 10 * dt);
+        torso.rotation.x += (0.14 - torso.rotation.x) * airBlend;
+        torso.rotation.y *= airDamp;
+        torso.rotation.z += (scoutBank - torso.rotation.z) * airBlend;
       } else {
+        const softBlend = 1 - airDamp;
         leftLeg.rotation.x = 0.42;
         rightLeg.rotation.x = -0.32;
         leftArm.rotation.x = -0.25;
         rightArm.rotation.x = -0.25;
         torso.position.y = restY + 1.2;
-        torso.rotation.x += (targetLean - torso.rotation.x) * Math.min(1, 8 * dt);
-        torso.rotation.y *= 1 - Math.min(1, 8 * dt);
-        torso.rotation.z += (targetBank - torso.rotation.z) * Math.min(1, 8 * dt);
+        torso.rotation.x += (targetLean - torso.rotation.x) * softBlend;
+        torso.rotation.y *= airDamp;
+        torso.rotation.z += (targetBank - torso.rotation.z) * softBlend;
       }
     } else {
-      const damp = Math.min(1, 10 * dt);
-      leftLeg.rotation.x *= 1 - damp;
-      rightLeg.rotation.x *= 1 - damp;
-      leftArm.rotation.x *= 1 - damp;
-      rightArm.rotation.x *= 1 - damp;
+      const retain = Math.exp(-10 * dt);
+      leftLeg.rotation.x *= retain;
+      rightLeg.rotation.x *= retain;
+      leftArm.rotation.x *= retain;
+      rightArm.rotation.x *= retain;
       torso.position.y = restY + Math.sin(enemy.age * 2.6 + enemy.id) * 0.45 - enemy.landBounce * 2.4;
-      torso.rotation.x *= 1 - damp;
-      torso.rotation.y *= 1 - damp;
-      torso.rotation.z *= 1 - damp;
+      torso.rotation.x *= retain;
+      torso.rotation.y *= retain;
+      torso.rotation.z *= retain;
     }
 
     if (enemy.meleeSwingTimer > 0) {

@@ -257,6 +257,7 @@ export class HudController {
   private vmFovReadoutEl!: HTMLSpanElement;
   private drawVmCheckEl!: HTMLInputElement;
   private batchTextCheckEl!: HTMLInputElement;
+  private screenShakeCheckEl!: HTMLInputElement;
 
   private chStyleBtns: HTMLButtonElement[] = [];
   private chSwatchBtns: HTMLButtonElement[] = [];
@@ -530,6 +531,10 @@ export class HudController {
                     <input type="checkbox" data-el="batch-text-check" />
                     <span>Combat Text Batching</span>
                   </label>
+                  <label class="tf2-toggle">
+                    <input type="checkbox" data-el="screen-shake-check" />
+                    <span>Screen Shake</span>
+                  </label>
                 </div>
 
                 <div class="setting-row">
@@ -725,6 +730,7 @@ export class HudController {
     this.vmFovReadoutEl = q('vmfov-readout');
     this.drawVmCheckEl = q('draw-vm-check');
     this.batchTextCheckEl = q('batch-text-check');
+    this.screenShakeCheckEl = q('screen-shake-check');
 
     this.chStyleBtns = Array.from(this.root.querySelectorAll<HTMLButtonElement>('[data-ch-style]'));
     this.chSwatchBtns = Array.from(this.root.querySelectorAll<HTMLButtonElement>('[data-ch-color]'));
@@ -872,6 +878,10 @@ export class HudController {
       this.emitSettingsUpdate({ combatTextBatching: this.batchTextCheckEl.checked });
     });
 
+    this.listen(this.screenShakeCheckEl, 'change', () => {
+      this.emitSettingsUpdate({ screenShake: this.screenShakeCheckEl.checked });
+    });
+
     for (const btn of this.chStyleBtns) {
       this.listen(btn, 'click', () => {
         const style = btn.dataset.chStyle as CrosshairStyle | undefined;
@@ -986,6 +996,7 @@ export class HudController {
 
     this.drawVmCheckEl.checked = clean.drawViewmodel;
     this.batchTextCheckEl.checked = clean.combatTextBatching;
+    this.screenShakeCheckEl.checked = clean.screenShake;
 
     // Sync Crosshair controls
     for (const btn of this.chStyleBtns) {
@@ -1231,6 +1242,9 @@ export class HudController {
     if (this.lastFps !== fpsInt) {
       this.lastFps = fpsInt;
       this.fpsValEl.textContent = fpsInt > 0 ? String(fpsInt) : '--';
+      if (snapshot.frameMs !== undefined && snapshot.simMs !== undefined && snapshot.renderMs !== undefined) {
+        this.fpsValEl.title = `Frame ${snapshot.frameMs.toFixed(1)}ms (sim ${snapshot.simMs.toFixed(1)}ms · render ${snapshot.renderMs.toFixed(1)}ms)`;
+      }
       const level = fpsInt <= 0 ? 0 : fpsInt < 30 ? 2 : fpsInt < 55 ? 1 : 0;
       if (this.lastFpsLevel !== level) {
         this.lastFpsLevel = level;

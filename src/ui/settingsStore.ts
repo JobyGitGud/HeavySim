@@ -76,6 +76,17 @@ function writeCookie(name: string, value: string): void {
   }
 }
 
+function defaultScreenShake(): boolean {
+  try {
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      return !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    }
+  } catch {
+    return DEFAULT_SETTINGS.screenShake;
+  }
+  return DEFAULT_SETTINGS.screenShake;
+}
+
 export function sanitizeSettings(input: Partial<GameSettings> | null | undefined): GameSettings {
   const raw = input && typeof input === 'object' ? input : {};
   return {
@@ -93,6 +104,7 @@ export function sanitizeSettings(input: Partial<GameSettings> | null | undefined
     crosshairColor: readCrosshairColor(raw.crosshairColor, DEFAULT_SETTINGS.crosshairColor),
     crosshairSize: Math.round(readNumber(raw.crosshairSize, DEFAULT_SETTINGS.crosshairSize, 0.6, 2.0) * 100) / 100,
     combatTextBatching: readBoolean(raw.combatTextBatching, DEFAULT_SETTINGS.combatTextBatching),
+    screenShake: readBoolean(raw.screenShake, defaultScreenShake()),
     graphicsQuality: readGraphicsQuality(raw.graphicsQuality, DEFAULT_SETTINGS.graphicsQuality),
   };
 }
@@ -111,7 +123,7 @@ export function loadSettings(): GameSettings {
   try {
     const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
     if (!raw) {
-      return { ...DEFAULT_SETTINGS };
+      return sanitizeSettings(null);
     }
     const parsed = JSON.parse(raw) as Partial<GameSettings>;
     const clean = sanitizeSettings(parsed);
