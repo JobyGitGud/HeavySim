@@ -263,6 +263,7 @@ export class HudController {
   private goLbBannerEl!: HTMLDivElement;
   private goLbStatusEl!: HTMLSpanElement;
   private goLbBadgeEl!: HTMLSpanElement;
+  private goIdentityBoxEl!: HTMLDivElement;
   private goNameFormEl!: HTMLFormElement;
   private goNameInputEl!: HTMLInputElement;
   private goNameSaveBtnEl!: HTMLButtonElement;
@@ -481,7 +482,7 @@ export class HudController {
             </div>
           </div>
           <div class="keybind-pill">
-            <kbd>LMB</kbd> Fire &middot; <kbd>RMB</kbd> Spin &middot; <kbd>WASD</kbd> Move &middot; <kbd>Shift</kbd> Walk &middot; <kbd>Ctrl</kbd> Crouch &middot; <kbd>Esc</kbd> Menu
+            <kbd>LMB</kbd> Fire &middot; <kbd>RMB</kbd> Spin &middot; <kbd>WASD</kbd> Move &middot; <kbd>Shift</kbd> Walk &middot; <kbd>Ctrl</kbd> Crouch &middot; <kbd>F11</kbd> Fullscreen &middot; <kbd>Esc</kbd> Menu
           </div>
         </div>
       </div>
@@ -705,7 +706,7 @@ export class HudController {
             <span class="go-lb-badge is-hidden" data-el="go-lb-badge">NEW PERSONAL BEST</span>
           </div>
 
-          <div class="go-identity-box">
+          <div class="go-identity-box" data-el="go-identity-box">
             <form class="go-name-form" data-el="go-name-form">
               <input
                 type="text"
@@ -796,6 +797,7 @@ export class HudController {
     this.goLbBannerEl = q('go-lb-banner');
     this.goLbStatusEl = q('go-lb-status');
     this.goLbBadgeEl = q('go-lb-badge');
+    this.goIdentityBoxEl = q('go-identity-box');
     this.goNameFormEl = q('go-name-form');
     this.goNameInputEl = q('go-name-input');
     this.goNameSaveBtnEl = q('go-name-save');
@@ -943,8 +945,10 @@ export class HudController {
       void updateDisplayName(name)
         .then((res) => {
           this.goNameInputEl.value = res.displayName;
-          this.goNameHintEl.textContent = `Leaderboard updated as ${res.displayName}.`;
-          this.goNameHintEl.className = 'go-name-hint is-ok';
+          this.goLbStatusEl.textContent = `Leaderboard updated as ${res.displayName}.`;
+          this.goLbBannerEl.classList.remove('is-warn', 'is-error');
+          this.goLbBannerEl.classList.add('is-ok');
+          this.syncGameOverIdentity(res.displayName, Boolean(getCachedMe()?.authenticated));
         })
         .catch((err: unknown) => {
           this.goNameHintEl.textContent =
@@ -957,7 +961,10 @@ export class HudController {
     });
 
     const unsubAuth = onAuthChanged((me) => {
-      this.syncGameOverIdentity(me?.authenticated ? me.account?.displayName : undefined, Boolean(me?.authenticated));
+      const displayName = me?.authenticated
+        ? me.account?.displayName
+        : loadSavedCallsign() || me?.guest?.displayName;
+      this.syncGameOverIdentity(displayName, Boolean(me?.authenticated));
     });
     this.cleanupFns.push(unsubAuth);
     const currentMe = getCachedMe();
@@ -1610,13 +1617,20 @@ export class HudController {
     }
   }
 
+  private static isDefaultGuestName(displayName?: string | null): boolean {
+    const trimmed = (displayName || '').trim();
+    return !trimmed || /^Heavy#\d{4}$/i.test(trimmed);
+  }
+
   private syncGameOverIdentity(displayName?: string, isAccount?: boolean): void {
+    const hasChosenName = Boolean(isAccount) || !HudController.isDefaultGuestName(displayName);
     if (displayName && document.activeElement !== this.goNameInputEl) {
       this.goNameInputEl.value = displayName;
     }
     if (displayName && document.activeElement !== this.menuNameInputEl) {
       this.menuNameInputEl.value = displayName;
     }
+    this.goIdentityBoxEl.style.display = hasChosenName ? 'none' : '';
     if (isAccount) {
       this.btnGoAccountEl.textContent = displayName || 'ACCOUNT';
       this.btnGoAccountEl.classList.add('is-authed');
@@ -1639,8 +1653,11 @@ export class HudController {
       this.goLbBannerEl.classList.add('is-error');
     }
     this.goLbBadgeEl.classList.toggle('is-hidden', !view.isPersonalBest);
-    if (view.playerName && document.activeElement !== this.goNameInputEl) {
-      this.goNameInputEl.value = view.playerName;
+    if (view.playerName) {
+      this.syncGameOverIdentity(
+        view.playerName,
+        view.isAccount ?? Boolean(getCachedMe()?.authenticated)
+      );
     }
   }
 

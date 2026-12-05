@@ -66,7 +66,8 @@ export class PlayerPhysics {
     move: PlayerMoveInput,
     yaw: number,
     isRevved: boolean,
-    colliders: MapCollider[]
+    colliders: MapCollider[],
+    canJump: boolean = !isRevved
   ): PhysicsStepEvents {
     const clampedDt = Math.min(Math.max(dt, 0), MAX_FRAME_DT);
     const events: PhysicsStepEvents = { jumped: false, landed: false, landSpeed: 0 };
@@ -78,17 +79,16 @@ export class PlayerPhysics {
     const substeps = Math.max(1, Math.ceil(clampedDt / MAX_SUBSTEP_DT));
     const stepDt = clampedDt / substeps;
 
-    if (isRevved) {
+    if (!canJump) {
       this.jumpBufferTimer = 0;
     } else if (move.jumpPressed) {
       this.jumpBufferTimer = JUMP_BUFFER_SEC;
     }
 
     for (let i = 0; i < substeps; i++) {
-      this.stepOnce(stepDt, move, yaw, isRevved, colliders, events);
+      this.stepOnce(stepDt, move, yaw, isRevved, canJump, colliders, events);
     }
 
-    // Smooth eye height interpolation (68 HU <-> 48 HU)
     const targetEye = this.isCrouching ? TF2.PLAYER_EYE_CROUCH : TF2.PLAYER_EYE_STAND;
     const eyeAlpha = 1 - Math.exp(-EYE_INTERP_RATE * clampedDt);
     this.eyeHeight += (targetEye - this.eyeHeight) * eyeAlpha;
@@ -104,24 +104,63 @@ export class PlayerPhysics {
     move: PlayerMoveInput,
     yaw: number,
     isRevved: boolean,
+    canJump: boolean,
     colliders: MapCollider[],
     events: PhysicsStepEvents
   ): void {
     const hw = TF2.PLAYER_HALF_WIDTH;
+    const crouchHeightDelta = TF2.PLAYER_STAND_HEIGHT - TF2.PLAYER_CROUCH_HEIGHT;
 
-    // 1. Update crouch state with ceiling check when uncrouching
+    if (this.isGrounded) {
+      this.coyoteTimer = COYOTE_TIME_SEC;
+    } else if (this.coyoteTimer > 0) {
+      this.coyoteTimer = Math.max(0, this.coyoteTimer - dt);
+    }
+
+    let jumpedThisStep = false;
+    if (canJump && this.jumpBufferTimer > 0 && (this.isGrounded || this.coyoteTimer > 0)) {
+      this.vel.y = TF2.JUMP_SPEED;
+      this.isGrounded = false;
+      this.coyoteTimer = 0;
+      this.jumpBufferTimer = 0;
+      jumpedThisStep = true;
+      events.jumped = true;
+    } else if (this.jumpBufferTimer > 0) {
+      this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - dt);
+    }
+
     if (move.crouch) {
-      this.isCrouching = true;
+      if (!this.isCrouching) {
+        if (!this.isGrounded) {
+          this.pos.y += crouchHeightDelta;
+          this.eyeHeight = TF2.PLAYER_EYE_CROUCH;
+        }
+        this.isCrouching = true;
+      }
     } else if (this.isCrouching) {
-      if (this.canStandAt(this.pos.x, this.pos.y, this.pos.z, hw, colliders)) {
+      if (!this.isGrounded) {
+        const floorBelow = this.findHighestFloorBelow(
+          this.pos.x,
+          this.pos.y + 0.1,
+          this.pos.y - crouchHeightDelta,
+          this.pos.z,
+          hw,
+          colliders
+        );
+        const drop = floorBelow !== null ? Math.max(0, this.pos.y - floorBelow) : crouchHeightDelta;
+        const nextY = this.pos.y - drop;
+        if (this.canStandAt(this.pos.x, nextY, this.pos.z, hw, colliders)) {
+          this.pos.y = nextY;
+          this.eyeHeight = Math.min(TF2.PLAYER_EYE_STAND, this.eyeHeight + drop);
+          this.isCrouching = false;
+        }
+      } else if (this.canStandAt(this.pos.x, this.pos.y, this.pos.z, hw, colliders)) {
         this.isCrouching = false;
       }
     }
 
     const hullHeight = this.isCrouching ? TF2.PLAYER_CROUCH_HEIGHT : TF2.PLAYER_STAND_HEIGHT;
 
-    // 2. Compute horizontal wish direction in Three.js Y-up space
-    // Camera forward at yaw: (-sin(yaw), 0, -cos(yaw)), right: (cos(yaw), 0, -sin(yaw))
     const sinY = Math.sin(yaw);
     const cosY = Math.cos(yaw);
     const fwdX = -sinY;
@@ -143,48 +182,26 @@ export class PlayerPhysics {
     let maxSpeed: number = TF2.SPEED_WALK;
     if (this.isCrouching) {
       maxSpeed = TF2.SPEED_CROUCH;
-    } else if (isRevved) {
+    } else if (isRevved && !canJump) {
       maxSpeed = move.walk ? TF2.SPEED_REVVED * 0.65 : TF2.SPEED_REVVED;
     } else if (move.walk) {
       maxSpeed = TF2.SPEED_SLOW_WALK;
     }
 
-    // Source Engine 0.9 backward multiplier when backpedaling
     if (move.forward < 0) {
       maxSpeed *= TF2.BACKWARD_MULTIPLIER;
     }
 
     const wishSpeed = wishLen > 1e-5 ? maxSpeed : 0;
+    const airWishSpeed = wishLen > 1e-5 ? TF2.SPEED_WALK : 0;
 
-    if (this.isGrounded) {
-      this.coyoteTimer = COYOTE_TIME_SEC;
-    } else if (this.coyoteTimer > 0) {
-      this.coyoteTimer = Math.max(0, this.coyoteTimer - dt);
-    }
-
-    let jumpedThisStep = false;
-    if (!isRevved && this.jumpBufferTimer > 0 && (this.isGrounded || this.coyoteTimer > 0)) {
-      this.vel.y = TF2.JUMP_SPEED;
-      this.isGrounded = false;
-      this.coyoteTimer = 0;
-      this.jumpBufferTimer = 0;
-      jumpedThisStep = true;
-      events.jumped = true;
-    } else if (this.jumpBufferTimer > 0) {
-      this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - dt);
-    }
-
-    // 4. Source Engine ground/air acceleration & friction
-    // Note: While airborne, NO ground friction and NO revved speed cap are applied,
-    // naturally preserving full 230 HU/s momentum during classic TF2 jump-revving!
     const wasGrounded = this.isGrounded;
     if (this.isGrounded) {
       this.applyFriction(dt);
       this.accelerate(wishX, wishZ, wishSpeed, TF2.ACCELERATE, dt);
       this.vel.y = 0;
     } else {
-      this.airAccelerate(wishX, wishZ, wishSpeed, TF2.AIR_ACCELERATE, dt);
-      // First half of gravity (Source StartGravity)
+      this.airAccelerate(wishX, wishZ, airWishSpeed, TF2.AIR_ACCELERATE, dt);
       this.vel.y -= 0.5 * TF2.GRAVITY * dt;
     }
 

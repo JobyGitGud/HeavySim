@@ -10,6 +10,10 @@ const leaderboardRoot = document.getElementById('leaderboard-root') as HTMLEleme
 const accountButtons = Array.from(
   document.querySelectorAll<HTMLButtonElement>('[data-open-account]')
 );
+const backToGameButtons = Array.from(
+  document.querySelectorAll<HTMLButtonElement>('[data-back-to-game-btn]')
+);
+const navCtaButton = document.querySelector<HTMLButtonElement>('.lp-nav-cta');
 
 if (!appEl || !canvas || !hudRoot) {
   throw new Error('Missing #app, #game-canvas, or #hud-root in index.html');
@@ -18,6 +22,17 @@ if (!appEl || !canvas || !hudRoot) {
 const leaderboardUi = new LeaderboardUiController(leaderboardRoot, accountButtons);
 
 let game: HeavyArenaGame | null = null;
+let hasEnteredArena = false;
+
+function syncBackToGameLabels(): void {
+  const label = hasEnteredArena ? 'BACK TO PLAYING' : 'PLAY NOW';
+  for (const btn of backToGameButtons) {
+    btn.textContent = label;
+  }
+  if (navCtaButton) {
+    navCtaButton.textContent = label;
+  }
+}
 
 function showLanding(scrollToLeaderboard = false): void {
   if (game) {
@@ -26,16 +41,20 @@ function showLanding(scrollToLeaderboard = false): void {
   document.body.classList.remove('is-arena-active');
   appEl!.classList.add('app-hidden');
   landingEl?.classList.remove('is-hidden');
+  syncBackToGameLabels();
   void leaderboardUi.refreshLeaderboard();
   if (scrollToLeaderboard) {
     const lbEl = document.getElementById('leaderboard');
     if (lbEl) {
-      lbEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      requestAnimationFrame(() => {
+        lbEl.scrollIntoView({ behavior: 'auto', block: 'start' });
+      });
     }
   }
 }
 
 function enterArena(mode: 'play' | 'settings'): void {
+  hasEnteredArena = true;
   leaderboardUi.closeModal();
   landingEl?.classList.add('is-hidden');
   appEl!.classList.remove('app-hidden');
@@ -50,9 +69,23 @@ function enterArena(mode: 'play' | 'settings'): void {
   }
 
   if (mode === 'play') {
-    game.startNewRun();
+    if (game.getSnapshot().mode === 'paused') {
+      game.resumeGame();
+    } else {
+      game.startNewRun();
+    }
   }
 }
+
+window.addEventListener('keydown', (e: KeyboardEvent) => {
+  if (e.code !== 'Escape' || !hasEnteredArena) return;
+  if (document.body.classList.contains('is-arena-active')) return;
+  const activeTag = document.activeElement?.tagName;
+  if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return;
+  const modalRoot = document.getElementById('hs-modal-root');
+  if (modalRoot && modalRoot.childElementCount > 0) return;
+  enterArena('play');
+});
 
 const launchButtons = document.querySelectorAll<HTMLButtonElement>('[data-launch-game]');
 launchButtons.forEach((btn) => {

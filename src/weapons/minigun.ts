@@ -8,11 +8,9 @@ const BARREL_MAX_SPIN_RAD_PER_SEC = 23;
 const BARREL_FIRE_BOOST_RAD_PER_SEC = 6;
 const MUZZLE_FLASH_DECAY_RATE = 18;
 const MAX_VOLLEYS_PER_FRAME = 2;
+const JUMP_REV_GRACE_SPIN = 0.09;
+const FRESH_REV_SPIN_THRESHOLD = 0.15;
 
-/**
- * Uniform disk sampling inside a circular spread cone of radius `spreadRatio`
- * (e.g. 1/30 = 30:1 TF2 Stock Minigun cone).
- */
 export function sampleSpreadDirection(
   forward: THREE.Vector3,
   right: THREE.Vector3,
@@ -33,18 +31,15 @@ export function sampleSpreadDirection(
     .normalize();
 }
 
-/**
- * Exact TF2 Stock Minigun ("Sasha") state machine, spin-up/down timing,
- * 1.0s Love & War accuracy/damage ramp-up, and 10 volleys/sec (40 bullets/sec) firing cadence.
- */
 export class MinigunController {
   public state: MinigunState = 'idle';
-  public spinProgress = 0; // 0..1
-  public rampProgress = 0; // 0..1
-  public barrelAngle = 0; // radians
-  public muzzleFlashAlpha = 0; // 0..1
+  public spinProgress = 0;
+  public rampProgress = 0;
+  public barrelAngle = 0;
+  public muzzleFlashAlpha = 0;
 
   private fireTimer = 0;
+  private revInitiatedFromLowSpin = false;
 
   public reset(): void {
     this.state = 'idle';
@@ -53,20 +48,26 @@ export class MinigunController {
     this.barrelAngle = 0;
     this.muzzleFlashAlpha = 0;
     this.fireTimer = 0;
+    this.revInitiatedFromLowSpin = false;
   }
 
-  /**
-   * True whenever Sasha is revving, spun up, firing, or spinning down
-   * (used by PlayerPhysics for TF2 Heavy's grounded revved movement speed).
-   */
   public isRevved(): boolean {
-    return this.state !== 'idle';
+    return (
+      this.state === 'spinning_up' ||
+      this.state === 'spun_up' ||
+      this.state === 'firing'
+    );
   }
 
-  /**
-   * Current circular spread cone radius per unit distance, tightening from
-   * 1.45x -> 1.0x over the 1.0s spin/fire ramp-up.
-   */
+  public canStartJumpRev(): boolean {
+    if (!this.isRevved()) return true;
+    return (
+      this.state === 'spinning_up' &&
+      this.revInitiatedFromLowSpin &&
+      this.spinProgress <= JUMP_REV_GRACE_SPIN
+    );
+  }
+
   public getCurrentSpreadRatio(): number {
     const spreadMult =
       TF2.MINIGUN_INITIAL_SPREAD_MULT +
@@ -74,10 +75,6 @@ export class MinigunController {
     return TF2.MINIGUN_SPREAD_RATIO * spreadMult;
   }
 
-  /**
-   * Advance Sasha state machine by `dt` seconds.
-   * Returns `true` if at least one volley fired during this update.
-   */
   public update(
     dt: number,
     fireHeld: boolean,
@@ -87,20 +84,26 @@ export class MinigunController {
     const safeDt = Math.max(0, Math.min(dt, 0.1));
     const wantSpin = fireHeld || altFireHeld;
     const wantFire = fireHeld;
+    const wasRevved = this.isRevved();
 
-    // 1. State transitions & 0.87s spin-up / spin-down
     if (wantSpin) {
+      if (!wasRevved) {
+        this.revInitiatedFromLowSpin = this.spinProgress <= FRESH_REV_SPIN_THRESHOLD;
+      }
       if (this.spinProgress < 1) {
         this.state = 'spinning_up';
         this.spinProgress = Math.min(1, this.spinProgress + safeDt / TF2.MINIGUN_SPINUP_TIME);
         if (this.spinProgress >= 1) {
           this.spinProgress = 1;
+          this.revInitiatedFromLowSpin = false;
           this.state = wantFire ? 'firing' : 'spun_up';
         }
       } else {
+        this.revInitiatedFromLowSpin = false;
         this.state = wantFire ? 'firing' : 'spun_up';
       }
     } else {
+      this.revInitiatedFromLowSpin = false;
       if (this.spinProgress > 0) {
         this.state = 'spinning_down';
         this.spinProgress = Math.max(0, this.spinProgress - safeDt / TF2.MINIGUN_SPINDOWN_TIME);
@@ -113,14 +116,12 @@ export class MinigunController {
       }
     }
 
-    // 2. 1.0s accuracy & damage ramp-up while spun up / firing; decays over 1.0s when unrevved
     if (this.state === 'spun_up' || this.state === 'firing') {
       this.rampProgress = Math.min(1, this.rampProgress + safeDt / TF2.MINIGUN_RAMPUP_DURATION);
     } else {
       this.rampProgress = Math.max(0, this.rampProgress - safeDt / TF2.MINIGUN_RAMPUP_DURATION);
     }
 
-    // 3. Firing cadence (0.1s interval = 10 volleys/sec, infinite ammo)
     let didFire = false;
     this.fireTimer = Math.max(0, this.fireTimer - safeDt);
 
@@ -135,13 +136,11 @@ export class MinigunController {
           onFireVolley(this.getCurrentSpreadRatio(), this.rampProgress);
         }
       }
-      // Prevent timer backlog on extreme hitches
       if (this.fireTimer < 0) {
         this.fireTimer = 0;
       }
     }
 
-    // 4. Decay muzzle flash & advance barrel rotation for viewmodel
     if (!didFire && this.muzzleFlashAlpha > 0) {
       this.muzzleFlashAlpha = Math.max(0, this.muzzleFlashAlpha - safeDt * MUZZLE_FLASH_DECAY_RATE);
     }

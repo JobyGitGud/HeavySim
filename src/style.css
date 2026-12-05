@@ -35,8 +35,7 @@ body {
   color: var(--tf2-cream);
   font-family: var(--font-ui);
   -webkit-font-smoothing: antialiased;
-  overflow-x: hidden;
-  overflow-y: auto;
+  overflow-x: clip;
 }
 
 body.is-arena-active {
@@ -1616,6 +1615,7 @@ body.is-arena-active {
   max-width: 1240px;
   margin: 0 auto;
   padding: clamp(48px, 6vw, 84px) clamp(20px, 5vw, 56px);
+  scroll-margin-top: 76px;
 }
 
 .lp-section h2 {
@@ -1629,6 +1629,32 @@ body.is-arena-active {
 .lp-section-head {
   max-width: 720px;
   margin-bottom: 28px;
+}
+
+.lp-section-head-row {
+  max-width: none;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+
+.lp-section-head-copy {
+  max-width: 720px;
+}
+
+.lp-section-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.lb-back-play-btn {
+  padding: 12px 22px;
+  font-size: 18px;
+  white-space: nowrap;
 }
 
 .lp-section-head p,
@@ -2044,6 +2070,28 @@ body.is-arena-active {
 .lb-profile-btn:hover {
   background: rgba(242, 193, 78, 0.2);
   border-color: var(--tf2-gold);
+}
+
+.lb-profile-btn.is-set {
+  background: rgba(236, 227, 210, 0.06);
+  border-color: var(--tf2-border-strong);
+  color: var(--tf2-cream);
+}
+
+.lb-profile-btn.is-set:hover {
+  background: rgba(236, 227, 210, 0.14);
+  border-color: var(--tf2-gold);
+}
+
+.lb-profile-btn.is-authed {
+  background: rgba(92, 225, 230, 0.1);
+  border-color: rgba(92, 225, 230, 0.42);
+  color: #ccf7f9;
+}
+
+.lb-profile-btn.is-authed:hover {
+  background: rgba(92, 225, 230, 0.18);
+  border-color: var(--tf2-overheal);
 }
 
 .lb-podium-grid {
