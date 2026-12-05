@@ -20,7 +20,14 @@ import {
   stepEnemiesBatchWasm,
   type SimRayHit,
 } from '../engine/simWasm';
-import { createEnemyModel, ENEMY_SPECS, type EnemyModelRig } from './models';
+import {
+  createEnemyModel,
+  ENEMY_SPECS,
+  hasEnemyGlbAsset,
+  preloadEnemyGlbAssets,
+  type EnemyModelRig,
+  type EnemySkelAnimState,
+} from './models';
 
 export interface EnemyManagerCallbacks {
   onPlayerDamage: (ev: PlayerDamageEvent) => void;
@@ -362,6 +369,37 @@ export class EnemyManager {
     this.scene.add(this.enemyRoot);
     this.scene.add(this.projectileRoot);
     this.prepareWave(1);
+    void preloadEnemyGlbAssets((classId) => this.upgradeClassToGlb(classId));
+  }
+
+  private upgradeClassToGlb(classId: EnemyClassId): void {
+    const pool = this.rigPool.get(classId);
+    if (pool && pool.length > 0) {
+      const kept: EnemyModelRig[] = [];
+      for (let i = 0; i < pool.length; i++) {
+        if (pool[i].isGlb) {
+          kept.push(pool[i]);
+        } else {
+          this.disposeRig(pool[i]);
+        }
+      }
+      pool.length = 0;
+      for (let i = 0; i < kept.length; i++) pool.push(kept[i]);
+    }
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (e.classId !== classId || e.state !== 'alive' || e.rig.isGlb) continue;
+      const oldRig = e.rig;
+      this.enemyRoot.remove(oldRig.group);
+      this.disposeRig(oldRig);
+      const nextRig = this.acquireRig(classId);
+      nextRig.group.position.copy(e.pos);
+      nextRig.group.rotation.set(0, e.yaw, 0);
+      nextRig.setWeaponSlot(e.activeSlot);
+      this.enemyRoot.add(nextRig.group);
+      e.rig = nextRig;
+      this.updateHealthBarVisual(e);
+    }
   }
 
   reset(): void {
@@ -2143,6 +2181,22 @@ export class EnemyManager {
 
   private animateEnemyRig(enemy: EnemyEntity, dt: number): void {
     const horizSpeed = Math.hypot(enemy.vel.x, enemy.vel.z);
+    if (enemy.rig.skelAnim) {
+      const state: EnemySkelAnimState =
+        !enemy.grounded && enemy.crouchTucked
+          ? 'jump_tuck'
+          : enemy.grounded && horizSpeed > 18
+            ? 'run'
+            : 'idle';
+      const runTimeScale = Math.max(0.75, Math.min(1.6, horizSpeed / Math.max(120, enemy.spec.moveSpeed)));
+      enemy.rig.skelAnim.update(state, dt, runTimeScale, enemy.weaponKick);
+      if (enemy.rig.animParts.muzzleGlow) {
+        const glowMat = enemy.rig.animParts.muzzleGlow.material as THREE.MeshBasicMaterial;
+        glowMat.opacity = enemy.weaponKick > 0.55 ? ((enemy.weaponKick - 0.55) / 0.45) * 0.92 : 0;
+      }
+      return;
+    }
+
     const { leftLeg, rightLeg, leftArm, rightArm, torso, weaponPivot } = enemy.rig.animParts;
     const restY = this.rigTorsoRestY.get(enemy.rig) ?? 30;
 
@@ -3206,16 +3260,22 @@ export class EnemyManager {
     }
 
     enemy.rig.group.position.copy(enemy.pos);
-    enemy.rig.group.rotateOnAxis(enemy.deathSpinAxis, 6.2 * dt);
-
-    // Smooth shrink at the very end of the 0.65s tumble
-    if (progress > 0.68) {
-      const shrinkT = (progress - 0.68) / 0.32;
-      const s = Math.max(0.02, 1 - shrinkT);
-      enemy.rig.group.scale.setScalar(s);
+    if (enemy.rig.skelAnim) {
+      enemy.rig.group.rotation.set(0, enemy.yaw, 0);
+      enemy.rig.skelAnim.update('death', dt, 1, 0);
+      if (progress > 0.8) {
+        const shrinkT = (progress - 0.8) / 0.2;
+        enemy.rig.group.scale.setScalar(Math.max(0.02, 1 - shrinkT));
+      }
+    } else {
+      enemy.rig.group.rotateOnAxis(enemy.deathSpinAxis, 6.2 * dt);
+      if (progress > 0.68) {
+        const shrinkT = (progress - 0.68) / 0.32;
+        const s = Math.max(0.02, 1 - shrinkT);
+        enemy.rig.group.scale.setScalar(s);
+      }
     }
 
-    // Avoid unused param lint
     void colliders;
   }
 
@@ -3264,9 +3324,12 @@ export class EnemyManager {
     pool.push(enemy.rig);
   }
 
-  /** Pops a pooled rig (reset to pristine state) or builds one if the pool is empty. */
   private acquireRig(classId: EnemyClassId): EnemyModelRig {
-    const pooled = this.rigPool.get(classId)?.pop();
+    let pooled = this.rigPool.get(classId)?.pop();
+    while (pooled && hasEnemyGlbAsset(classId) && !pooled.isGlb) {
+      this.disposeRig(pooled);
+      pooled = this.rigPool.get(classId)?.pop();
+    }
     if (!pooled) {
       const rig = createEnemyModel(classId);
       this.rigTorsoRestY.set(rig, rig.animParts.torso.position.y);
@@ -3286,6 +3349,7 @@ export class EnemyManager {
     parts.torso.rotation.set(0, 0, 0);
     parts.weaponPivot.rotation.set(0, 0, 0);
     rig.setWeaponSlot('primary');
+    rig.skelAnim?.reset();
     const restY = this.rigTorsoRestY.get(rig);
     if (restY !== undefined) parts.torso.position.y = restY;
     if (parts.muzzleGlow) {

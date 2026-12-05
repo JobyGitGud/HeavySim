@@ -148,6 +148,7 @@ export function sanitizeSettings(input: Partial<GameSettings> | null | undefined
     crosshairStyle: readCrosshairStyle(raw.crosshairStyle, DEFAULT_SETTINGS.crosshairStyle),
     crosshairColor: readCrosshairColor(raw.crosshairColor, DEFAULT_SETTINGS.crosshairColor),
     crosshairSize: Math.round(readNumber(raw.crosshairSize, DEFAULT_SETTINGS.crosshairSize, 0.6, 2.0) * 100) / 100,
+    showHitmarker: readBoolean(raw.showHitmarker, DEFAULT_SETTINGS.showHitmarker),
     combatTextBatching: readBoolean(raw.combatTextBatching, DEFAULT_SETTINGS.combatTextBatching),
     screenShake: readBoolean(raw.screenShake, defaultScreenShake()),
     graphicsQuality: readGraphicsQuality(raw.graphicsQuality, DEFAULT_SETTINGS.graphicsQuality),
