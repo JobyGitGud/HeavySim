@@ -15,14 +15,58 @@ interface AssetBundleConfig {
   weaponUrl: string;
   socketName: string;
   muzzleLocalPos: [number, number, number];
+  muzzleColor: number;
+  weaponSlot: EnemyWeaponSlot;
 }
 
-const CLASS_ASSET_CONFIGS: Partial<Record<EnemyClassId, AssetBundleConfig>> = {
+const CLASS_ASSET_CONFIGS: Record<EnemyClassId, AssetBundleConfig> = {
+  scout: {
+    actorUrl: '/models/scout.glb',
+    weaponUrl: '/models/scattergun.glb',
+    socketName: 'weapon_R',
+    muzzleLocalPos: [0, 2.6, 20.5],
+    muzzleColor: 0xffd066,
+    weaponSlot: 'primary',
+  },
   soldier: {
     actorUrl: '/models/rocket_trooper.glb',
     weaponUrl: '/models/rocket_launcher.glb',
     socketName: 'weapon_R',
-    muzzleLocalPos: [0, 6.25, 21.8],
+    muzzleLocalPos: [0, 5.0, 24.8],
+    muzzleColor: 0xffa83c,
+    weaponSlot: 'primary',
+  },
+  pyro: {
+    actorUrl: '/models/pyro.glb',
+    weaponUrl: '/models/flamethrower.glb',
+    socketName: 'weapon_R',
+    muzzleLocalPos: [0, 5.4, 35.4],
+    muzzleColor: 0xff7d28,
+    weaponSlot: 'primary',
+  },
+  demoman: {
+    actorUrl: '/models/demoman.glb',
+    weaponUrl: '/models/grenade_launcher.glb',
+    socketName: 'weapon_R',
+    muzzleLocalPos: [0, 3.2, 23.4],
+    muzzleColor: 0xffb44c,
+    weaponSlot: 'primary',
+  },
+  heavy: {
+    actorUrl: '/models/heavy.glb',
+    weaponUrl: '/models/minigun.glb',
+    socketName: 'weapon_R',
+    muzzleLocalPos: [0, 4.6, 35.0],
+    muzzleColor: 0xffc24d,
+    weaponSlot: 'primary',
+  },
+  medic: {
+    actorUrl: '/models/medic.glb',
+    weaponUrl: '/models/medigun.glb',
+    socketName: 'weapon_R',
+    muzzleLocalPos: [0, 5.2, 33.4],
+    muzzleColor: 0x46dcff,
+    weaponSlot: 'secondary',
   },
 };
 
@@ -115,8 +159,13 @@ export function hasEnemyGlbAsset(classId: EnemyClassId): boolean {
 export interface GlbRigBuildHooks {
   height: number;
   createHealthBar: (height: number) => { group: THREE.Group; fill: THREE.Mesh };
-  createMuzzleGlow: (pos: [number, number, number]) => THREE.Mesh;
-  populateAltWeapons: (secondary: THREE.Group, melee: THREE.Group) => void;
+  createMuzzleGlow: (pos: [number, number, number], color: number) => THREE.Mesh;
+  populateAltWeapons: (
+    primary: THREE.Group,
+    secondary: THREE.Group,
+    melee: THREE.Group,
+    glbSlot: EnemyWeaponSlot
+  ) => void;
   styleActorMaterial: (mat: THREE.MeshStandardMaterial) => void;
   styleWeaponMaterial: (mat: THREE.MeshStandardMaterial) => void;
 }
@@ -285,12 +334,18 @@ export function createGlbEnemyModel(
       }
     }
   });
-  weaponPrimary.add(weaponClone);
+  const glbWeaponContainer =
+    config.weaponSlot === 'secondary'
+      ? weaponSecondary
+      : config.weaponSlot === 'melee'
+        ? weaponMelee
+        : weaponPrimary;
+  glbWeaponContainer.add(weaponClone);
 
-  const muzzleGlow = hooks.createMuzzleGlow(config.muzzleLocalPos);
-  weaponPrimary.add(muzzleGlow);
+  const muzzleGlow = hooks.createMuzzleGlow(config.muzzleLocalPos, config.muzzleColor);
+  glbWeaponContainer.add(muzzleGlow);
 
-  hooks.populateAltWeapons(weaponSecondary, weaponMelee);
+  hooks.populateAltWeapons(weaponPrimary, weaponSecondary, weaponMelee, config.weaponSlot);
 
   const socket = actorClone.getObjectByName(config.socketName);
   const weaponPivot = new THREE.Group();
