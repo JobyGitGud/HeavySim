@@ -56,7 +56,7 @@ const CLASS_ASSET_CONFIGS: Record<EnemyClassId, AssetBundleConfig> = {
     actorUrl: '/models/heavy.glb',
     weaponUrl: '/models/minigun.glb',
     socketName: 'weapon_R',
-    muzzleLocalPos: [0, 4.6, 35.0],
+    muzzleLocalPos: [0, -5.44, 41.94],
     muzzleColor: 0xffc24d,
     weaponSlot: 'primary',
   },
