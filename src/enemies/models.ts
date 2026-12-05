@@ -121,46 +121,45 @@ const faceRect = (u0: number, u1: number, t0: number, t1: number): UVRect => [
   (t1 * HEAD_ROWS + 1) / (HEAD_ROWS + 2),
 ];
 
-// Painterly TF2-inspired palette (sRGB)
 const C = {
   white: 0xffffff,
-  neck: 0xd2b4a0,
-  ear: 0xead2c4,
-  bluShirt: 0x4282dc,
-  bluMid: 0x3170c8,
-  bluCoat: 0x2e62b2,
-  bluDark: 0x24477f,
-  bluNavy: 0x223152,
-  bluSuit: 0x5b86c4,
-  bluSuitDark: 0x3c5f98,
-  khaki: 0xbba67a,
-  khakiDark: 0x8f7b56,
-  pantsGray: 0x4e5768,
-  pantsDark: 0x3a404d,
-  heavyPants: 0x434b5a,
-  vestSlate: 0x2c3549,
-  vestDark: 0x2b2f38,
-  leather: 0x744f30,
-  leatherDark: 0x42301f,
-  boot: 0x2e2723,
-  sole: 0x1c1a18,
-  black: 0x202022,
-  rubber: 0x2d2c2b,
-  sneaker: 0x2c3d5e,
-  sneakerSole: 0xe4dfd4,
-  sock: 0xf0ece3,
-  olive: 0x616b43,
-  oliveDark: 0x495032,
-  helmet: 0x58624f,
-  gunmetal: 0x606872,
-  steel: 0xa2aab2,
-  darkSteel: 0x3a3e45,
-  brass: 0xdca842,
-  copper: 0xc0703e,
-  red: 0xb63b2d,
-  yellow: 0xe5b43c,
-  bluMetal: 0x3b6dc9,
-  browHair: 0x6a5446,
+  neck: 0xd6b095,
+  ear: 0xecceb8,
+  bluShirt: 0x457ec9,
+  bluMid: 0x356cb5,
+  bluCoat: 0x2e5ca0,
+  bluDark: 0x224173,
+  bluNavy: 0x1e2e4f,
+  bluSuit: 0x4e7cb8,
+  bluSuitDark: 0x345588,
+  khaki: 0xc4a46e,
+  khakiDark: 0x8d744c,
+  pantsGray: 0x5c6472,
+  pantsDark: 0x4c5566,
+  heavyPants: 0x555f70,
+  vestSlate: 0x3e4d69,
+  vestDark: 0x404652,
+  leather: 0x845129,
+  leatherDark: 0x49311d,
+  boot: 0x2f2620,
+  sole: 0x1c1917,
+  black: 0x1f1e20,
+  rubber: 0x2d2b29,
+  sneaker: 0x2b3e60,
+  sneakerSole: 0xebe5d8,
+  sock: 0xf4efe4,
+  olive: 0x626c42,
+  oliveDark: 0x474f30,
+  helmet: 0x56614c,
+  gunmetal: 0x5e6772,
+  steel: 0xaab2ba,
+  darkSteel: 0x373c44,
+  brass: 0xe8b243,
+  copper: 0xcc763e,
+  red: 0xc24030,
+  yellow: 0xebb93f,
+  bluMetal: 0x3d70cc,
+  browHair: 0x614839,
 };
 
 /* ----------------------------------------------------------------------------
@@ -256,17 +255,58 @@ function grayCanvas(
 
 interface SharedTextures {
   cloth: THREE.Texture | null;
+  clothBump: THREE.Texture | null;
   metal: THREE.Texture | null;
+  metalBump: THREE.Texture | null;
   matte: THREE.Texture | null;
+  matteBump: THREE.Texture | null;
   wood: THREE.Texture | null;
 }
 
 let TEXTURES: SharedTextures | null = null;
 
+function paintBrushStrokes(
+  g: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  seed: number,
+  count: number,
+  lightAlpha: number,
+  darkAlpha: number,
+  minLen: number,
+  maxLen: number
+): void {
+  const r = rng(seed);
+  g.lineCap = 'round';
+  for (let i = 0; i < count; i++) {
+    const x = r() * w;
+    const y = r() * h;
+    const angle = -0.55 + (r() - 0.5) * 0.65;
+    const len = minLen + r() * (maxLen - minLen);
+    const dx = Math.cos(angle) * len;
+    const dy = Math.sin(angle) * len;
+    g.strokeStyle =
+      r() < 0.52
+        ? `rgba(255,244,224,${lightAlpha * (0.5 + r() * 0.7)})`
+        : `rgba(28,22,18,${darkAlpha * (0.5 + r() * 0.7)})`;
+    g.lineWidth = 1.6 + r() * 3.8;
+    for (const ox of [-w, 0, w]) {
+      for (const oy of [-h, 0, h]) {
+        const sx = x + ox;
+        const sy = y + oy;
+        if (sx + len < 0 || sx - len > w || sy + len < 0 || sy - len > h) continue;
+        g.beginPath();
+        g.moveTo(sx, sy);
+        g.lineTo(sx + dx, sy + dy);
+        g.stroke();
+      }
+    }
+  }
+}
+
 function getTextures(): SharedTextures {
   if (TEXTURES) return TEXTURES;
 
-  // Wool / canvas uniform weave with soft tileable fold shading (tinted by vertex colour)
   const rowN = rng(71);
   const rows: number[] = [];
   const cols: number[] = [];
@@ -280,13 +320,13 @@ function getTextures(): SharedTextures {
       Math.sin(TAU * (x / 256 * 2 + y / 256)) * 0.55 +
       Math.sin(TAU * (x / 256 - y / 256 * 2) + 1.3) * 0.35 +
       Math.sin(TAU * (y / 256 * 3) + 0.4) * 0.2;
-    return 218 + twill * 6 + rows[y] * 5 + cols[x] * 4 + (n() * 2 - 1) * 7 + fold * 13;
+    return 216 + twill * 6 + rows[y] * 5 + cols[x] * 4 + (n() * 2 - 1) * 7 + fold * 16;
   });
   if (clothC) {
-    // Stitched seam lines (tileable: drawn on exact tile borders)
     const g = clothC.getContext('2d')!;
-    g.strokeStyle = 'rgba(40,40,40,0.22)';
-    g.lineWidth = 1;
+    paintBrushStrokes(g, 256, 256, 701, 130, 0.14, 0.13, 14, 38);
+    g.strokeStyle = 'rgba(36,30,26,0.24)';
+    g.lineWidth = 1.2;
     g.setLineDash([3, 3]);
     for (const x of [1.5, 129.5]) {
       g.beginPath();
@@ -294,9 +334,9 @@ function getTextures(): SharedTextures {
       g.lineTo(x, 256);
       g.stroke();
     }
+    g.setLineDash([]);
   }
 
-  // Brushed, weathered gunmetal (horizontal streaks + scratches + grime)
   const streak: number[] = [];
   const sn = rng(91);
   let acc = 0;
@@ -304,13 +344,14 @@ function getTextures(): SharedTextures {
     acc = acc * 0.72 + (sn() * 2 - 1) * 0.6;
     streak.push(acc);
   }
-  const metalC = grayCanvas(128, 128, 13, (x, y, n) => 200 + streak[y] * 16 + (n() * 2 - 1) * 7);
+  const metalC = grayCanvas(128, 128, 13, (x, y, n) => 204 + streak[y] * 17 + (n() * 2 - 1) * 7);
   if (metalC) {
     const g = metalC.getContext('2d')!;
+    paintBrushStrokes(g, 128, 128, 902, 55, 0.13, 0.12, 10, 28);
     const r = rng(17);
-    for (let i = 0; i < 46; i++) {
-      g.strokeStyle = r() < 0.6 ? 'rgba(255,255,255,0.22)' : 'rgba(30,30,30,0.18)';
-      g.lineWidth = 0.6 + r() * 0.6;
+    for (let i = 0; i < 52; i++) {
+      g.strokeStyle = r() < 0.6 ? 'rgba(255,248,234,0.26)' : 'rgba(28,24,20,0.22)';
+      g.lineWidth = 0.6 + r() * 0.7;
       const x = r() * 128;
       const y = r() * 128;
       g.beginPath();
@@ -318,28 +359,30 @@ function getTextures(): SharedTextures {
       g.lineTo(x + (r() * 2 - 1) * 26, y + (r() * 2 - 1) * 6);
       g.stroke();
     }
-    for (let i = 0; i < 9; i++) {
+    for (let i = 0; i < 10; i++) {
       const x = r() * 128;
       const y = r() * 128;
       const rad = 6 + r() * 16;
       const gr = g.createRadialGradient(x, y, 0, x, y, rad);
-      gr.addColorStop(0, 'rgba(25,20,15,0.22)');
-      gr.addColorStop(1, 'rgba(25,20,15,0)');
+      gr.addColorStop(0, 'rgba(30,22,16,0.24)');
+      gr.addColorStop(1, 'rgba(30,22,16,0)');
       g.fillStyle = gr;
       g.fillRect(x - rad, y - rad, rad * 2, rad * 2);
     }
   }
 
-  // Matte leather / canvas / rubber grain
   const blk: number[] = [];
   const bn = rng(29);
   for (let i = 0; i < 64 * 64; i++) blk.push(bn() * 2 - 1);
   const matteC = grayCanvas(128, 128, 23, (x, y, n) => {
     const b = blk[(y >> 1) * 64 + (x >> 1)];
-    return 206 + b * 11 + (n() * 2 - 1) * 9 + Math.sin(TAU * (x / 128 * 3 + y / 128 * 2)) * 6;
+    return 206 + b * 12 + (n() * 2 - 1) * 9 + Math.sin(TAU * (x / 128 * 3 + y / 128 * 2)) * 7;
   });
+  if (matteC) {
+    const g = matteC.getContext('2d')!;
+    paintBrushStrokes(g, 128, 128, 405, 65, 0.12, 0.14, 8, 22);
+  }
 
-  // Warm walnut wood grain (runs along the part length = texture V)
   const woodC = makeCanvas(128, 128);
   const wg = woodC?.getContext('2d');
   if (woodC && wg) {
@@ -353,19 +396,26 @@ function getTextures(): SharedTextures {
         const ring = Math.pow(0.5 + 0.5 * grain, 3);
         const k = 0.2 + 0.5 * ring + (r() * 2 - 1) * 0.06;
         const i = (y * 128 + x) * 4;
-        d[i] = clamp(150 - k * 70, 0, 255);
-        d[i + 1] = clamp(96 - k * 52, 0, 255);
-        d[i + 2] = clamp(56 - k * 34, 0, 255);
+        d[i] = clamp(156 - k * 70, 0, 255);
+        d[i + 1] = clamp(100 - k * 52, 0, 255);
+        d[i + 2] = clamp(58 - k * 34, 0, 255);
         d[i + 3] = 255;
       }
     }
     wg.putImageData(img, 0, 0);
   }
 
+  const clothTex = clothC ? canvasTexture(clothC, 2, 2) : null;
+  const metalTex = metalC ? canvasTexture(metalC) : null;
+  const matteTex = matteC ? canvasTexture(matteC, 2, 2) : null;
+
   TEXTURES = {
-    cloth: clothC ? canvasTexture(clothC, 2, 2) : null,
-    metal: metalC ? canvasTexture(metalC) : null,
-    matte: matteC ? canvasTexture(matteC, 2, 2) : null,
+    cloth: clothTex,
+    clothBump: clothTex,
+    metal: metalTex,
+    metalBump: metalTex,
+    matte: matteTex,
+    matteBump: matteTex,
     wood: woodC ? canvasTexture(woodC) : null,
   };
   return TEXTURES;
@@ -725,6 +775,39 @@ function paintMask(): THREE.Texture | null {
  * Shared materials (cached once)
  * ------------------------------------------------------------------------- */
 
+interface NorthStarShaderPreset {
+  key: string;
+  rimStrength: number;
+  warmLift: number;
+  coolShadow: number;
+}
+
+function applyNorthStarShader(
+  mat: THREE.MeshStandardMaterial,
+  preset: NorthStarShaderPreset
+): THREE.MeshStandardMaterial {
+  mat.customProgramCacheKey = () => `ns_painterly_${preset.key}`;
+  mat.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <opaque_fragment>',
+      `
+      vec3 nsViewDir = normalize(vViewPosition);
+      float nsNdotV = clamp(dot(normal, nsViewDir), 0.0, 1.0);
+      float nsRim = pow(1.0 - nsNdotV, 2.45);
+      vec3 nsSunDir = normalize((viewMatrix * vec4(0.55, 0.72, 0.42, 0.0)).xyz);
+      float nsWrap = clamp(dot(normal, nsSunDir) * 0.5 + 0.5, 0.0, 1.0);
+      vec3 nsWorldN = normalize((vec4(normal, 0.0) * viewMatrix).xyz);
+      float nsUpRim = smoothstep(-0.25, 0.8, nsWorldN.y) * 0.55 + 0.45;
+      outgoingLight += diffuseColor.rgb * vec3(0.14, 0.2, 0.34) * (1.0 - nsWrap) * ${preset.coolShadow.toFixed(3)};
+      outgoingLight += diffuseColor.rgb * vec3(1.12, 0.98, 0.82) * smoothstep(0.35, 0.9, nsWrap) * ${preset.warmLift.toFixed(3)};
+      outgoingLight += vec3(1.0, 0.78, 0.46) * nsRim * nsUpRim * ${preset.rimStrength.toFixed(3)};
+      #include <opaque_fragment>
+      `
+    );
+  };
+  return mat;
+}
+
 interface SharedMaterials {
   metal: THREE.MeshStandardMaterial;
   matte: THREE.MeshStandardMaterial;
@@ -734,8 +817,12 @@ interface SharedMaterials {
 
 let SHARED_MATS: SharedMaterials | null = null;
 
-function sharedStd(p: THREE.MeshStandardMaterialParameters): THREE.MeshStandardMaterial {
+function sharedStd(
+  p: THREE.MeshStandardMaterialParameters,
+  preset?: NorthStarShaderPreset
+): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial(p);
+  if (preset) applyNorthStarShader(m, preset);
   m.userData.shared = true;
   return m;
 }
@@ -744,15 +831,43 @@ function getSharedMaterials(): SharedMaterials {
   if (SHARED_MATS) return SHARED_MATS;
   const tex = getTextures();
   SHARED_MATS = {
-    metal: sharedStd({ map: tex.metal, vertexColors: true, metalness: 0.45, roughness: 0.4 }),
-    matte: sharedStd({ map: tex.matte, vertexColors: true, metalness: 0.04, roughness: 0.82 }),
-    wood: sharedStd({ map: tex.wood, vertexColors: true, metalness: 0.02, roughness: 0.55 }),
+    metal: sharedStd(
+      {
+        map: tex.metal,
+        bumpMap: tex.metalBump,
+        bumpScale: 0.35,
+        vertexColors: true,
+        metalness: 0.52,
+        roughness: 0.34,
+      },
+      { key: 'metal', rimStrength: 0.48, warmLift: 0.2, coolShadow: 0.22 }
+    ),
+    matte: sharedStd(
+      {
+        map: tex.matte,
+        bumpMap: tex.matteBump,
+        bumpScale: 0.42,
+        vertexColors: true,
+        metalness: 0.05,
+        roughness: 0.78,
+      },
+      { key: 'matte', rimStrength: 0.34, warmLift: 0.18, coolShadow: 0.28 }
+    ),
+    wood: sharedStd(
+      {
+        map: tex.wood,
+        vertexColors: true,
+        metalness: 0.03,
+        roughness: 0.5,
+      },
+      { key: 'wood', rimStrength: 0.22, warmLift: 0.14, coolShadow: 0.15 }
+    ),
     glass: sharedStd({
-      color: 0x2c4447,
-      metalness: 0.7,
+      vertexColors: true,
+      metalness: 0.58,
       roughness: 0.08,
-      emissive: 0x123a3e,
-      emissiveIntensity: 1,
+      emissive: 0x2492b5,
+      emissiveIntensity: 1.15,
     }),
   };
   return SHARED_MATS;
@@ -1044,13 +1159,34 @@ function prepareGeometry(p: PartDef): THREE.BufferGeometry {
   return g;
 }
 
-function bake(s: Sculptor): TemplateEntry[] {
+function applyVerticalValueGradient(geo: THREE.BufferGeometry, group: GroupKey, hipY: number): void {
+  const pos = geo.getAttribute('position') as THREE.BufferAttribute | undefined;
+  const nrm = geo.getAttribute('normal') as THREE.BufferAttribute | undefined;
+  const col = geo.getAttribute('color') as THREE.BufferAttribute | undefined;
+  if (!pos || !col) return;
+  const isLeg = group === 'leftLeg' || group === 'rightLeg';
+  const yOffset = isLeg || group === 'torso' ? hipY : hipY + 18;
+  for (let i = 0; i < pos.count; i++) {
+    const charY = clamp(pos.getY(i) + yOffset, 0, 84);
+    const heightFactor = 0.85 + 0.25 * (charY / 84);
+    const ny = nrm ? nrm.getY(i) : 0;
+    const creviceAo = ny < -0.2 ? 0.88 + 0.12 * clamp((ny + 1) / 0.8, 0, 1) : 1.0;
+    const shade = heightFactor * creviceAo;
+    col.setXYZ(
+      i,
+      clamp(col.getX(i) * shade, 0, 1),
+      clamp(col.getY(i) * shade, 0, 1),
+      clamp(col.getZ(i) * shade, 0, 1)
+    );
+  }
+  col.needsUpdate = true;
+}
+
+function bake(s: Sculptor, hipY: number): TemplateEntry[] {
   const entries: TemplateEntry[] = [];
   for (const [group, parts] of s.parts) {
     const buckets = new Map<string, { mat: MatKey; shadow: boolean; geos: THREE.BufferGeometry[] }>();
     for (const p of parts) {
-      // One draw call per (group, material). Gear materials (metal/matte/wood/glass)
-      // never request shadows, so grenades, straps, bullets & rivets stay shadow-free.
       let b = buckets.get(p.mat);
       if (!b) {
         b = { mat: p.mat, shadow: false, geos: [] };
@@ -1063,6 +1199,9 @@ function bake(s: Sculptor): TemplateEntry[] {
       const merged = b.geos.length === 1 ? b.geos[0] : mergeGeometries(b.geos, false);
       if (!merged) throw new Error(`[enemy models] failed to merge ${group}/${b.mat}`);
       if (merged !== b.geos[0]) for (const g of b.geos) g.dispose();
+      if (b.mat !== 'glass') {
+        applyVerticalValueGradient(merged, group, hipY);
+      }
       merged.computeBoundingSphere();
       merged.computeBoundingBox();
       entries.push({ group, mat: b.mat, geo: merged, shadow: b.shadow });
@@ -1506,17 +1645,22 @@ function buildSoldier(s: Sculptor): ClassLayout {
     thighR: 4.0,
     calfR: 3.2,
     kneeZ: 0.8,
-    pants: C.pantsGray,
+    pants: C.khakiDark,
     boot: { shaftTop: -16.5, shaftR: 3.15, color: C.boot, sole: C.sole, footLen: 5.8, footW: 3.2, footH: 2.6 },
   };
   buildLeg(s, 'leftLeg', leg, -1);
   buildLeg(s, 'rightLeg', leg, 1);
 
-  buildPelvis(s, C.pantsGray, [8.2, 6.5, 6.0], 0.5);
+  buildPelvis(s, C.khakiDark, [8.2, 6.5, 6.0], 0.5);
   const tb = buildTorso(s, 'athletic', 2.0, 30.5, 10.2, 6.6, C.bluCoat);
-  // Flared military trench-coat skirt, open at the front
   s.put(p.skirt, 'cloth', C.bluCoat, [0, -4.5, 0], [8.4, 15, 6.6], [0, 0, 0], { shadow: true });
   buildBelt(s, 3.2, 8.6, 6.8, 1.8, C.leatherDark);
+  s.put(p.puck, 'matte', C.khaki, [0, 17.0, -7.8], [5.8, 13.0, 4.2]);
+  s.put(p.puck, 'matte', C.khakiDark, [0, 22.8, -8.2], [5.9, 3.2, 4.5]);
+  for (const sx of [-2.4, 2.4]) {
+    s.seg(p.cylLo, 'matte', C.leather, [sx, 10.5, -9.8], [sx, 23.2, -9.8], 0.48);
+    s.put(p.puckLo, 'metal', C.brass, [sx, 16.5, -10.1], [0.85, 0.7, 0.4]);
+  }
   // Two columns of brass coat buttons
   for (const yy of [9, 13, 17]) {
     const t = (yy - tb.waistY) / (tb.topY - tb.waistY);
@@ -1554,7 +1698,7 @@ function buildSoldier(s: Sculptor): ClassLayout {
   faceFeature(s, p.ball, new THREE.Vector3(0, 33.1, 3.55), [1.7, 1.15, 1.3], faceRect(0.4, 0.6, 0.04, 0.24));
   s.put(p.helmet, 'metal', C.helmet, [0, 42.3, 0.15], [6.3, 11, 6.9], [0.13, 0, 0]);
 
-  const WP: V3 = [8.0, 31.6, 1.0];
+  const WP: V3 = [9.8, 30.8, 1.0];
   const shoulderR: V3 = [10.3, 25.6, 0];
   const shoulderL: V3 = [-10.3, 25.6, 0];
   const arm = {
@@ -1578,6 +1722,7 @@ function buildSoldier(s: Sculptor): ClassLayout {
   s.seg(p.bell, 'metal', C.darkSteel, [0, 0, -13], [0, 0, -18.5], 3.0);
   s.seg(p.cyl, 'metal', C.darkSteel, [0, 0, 16], [0, 0, 18], 3.35);
   s.ringAligned('metal', C.darkSteel, [0, 0, 18.1], [0, 0, 1], 3.1, 1.5);
+  s.seg(p.frustum, 'metal', C.brass, [0, 0, 17.4], [0, 0, 20.6], 1.55);
   for (const z of [-7, 4, 11]) s.band('metal', C.oliveDark, [0, 0, z], [0, 0, 1], 3.12, 1.3);
   s.seg(p.cylLo, 'matte', C.black, [0, -2.6, 4.6], [0, -7.0, 3.6], 0.95);
   s.put(p.torusThin, 'metal', C.darkSteel, [0, -3.7, 5.9], [1.1, 1.1, 1.5], [0, Math.PI / 2, 0]);
@@ -1673,9 +1818,10 @@ function buildPyro(s: Sculptor): ClassLayout {
     const u = sd * 0.068;
     const gp = face(0.53, u);
     const dir = new THREE.Vector3(Math.sin(u * TAU) * 0.8, 0.05, Math.cos(u * TAU));
-    s.aligned(p.puck, 'glass', C.white, gp.clone().add(dir.clone().multiplyScalar(0.1)), dir, 'y', [1.55, 0.5, 1.55]);
-    s.aligned(p.torus, 'metal', C.darkSteel, gp.clone().add(dir.clone().multiplyScalar(0.15)), dir, 'z', [1.62, 1.62, 1.6]);
+    s.aligned(p.puck, 'glass', 0xffc864, gp.clone().add(dir.clone().multiplyScalar(0.1)), dir, 'y', [1.62, 0.52, 1.62]);
+    s.aligned(p.torus, 'metal', C.brass, gp.clone().add(dir.clone().multiplyScalar(0.16)), dir, 'z', [1.7, 1.7, 1.65]);
   }
+  s.ring('metal', C.brass, [0, 30.6, 0.3], 4.8, 4.9, 0.65);
   const snA = face(0.36);
   snA.z -= 0.6;
   const snDir = new THREE.Vector3(0, -0.5, 1).normalize();
@@ -2075,8 +2221,8 @@ function buildMedic(s: Sculptor): ClassLayout {
   buildLeg(s, 'rightLeg', leg, 1);
 
   buildPelvis(s, C.pantsDark, [7.6, 6.2, 5.4], 0.5);
-  const coatColor = 0xdbe3ec;
-  const coatTrim = 0xbac7d6;
+  const coatColor = 0xebe4d8;
+  const coatTrim = 0xc5d0dc;
   const tb = buildTorso(s, 'athletic', 2.2, 30.5, 9.0, 5.8, coatColor);
   s.put(p.skirt, 'cloth', coatColor, [0, -6.0, 0], [8.2, 18.0, 6.2], [0, 0, 0], { shadow: true });
   buildBelt(s, 3.2, 8.0, 6.1, 1.5, C.leatherDark);
@@ -2085,10 +2231,10 @@ function buildMedic(s: Sculptor): ClassLayout {
 
   torsoStrap(s, tb, 0.5, 0.28, 0.045, 1.06, 'matte', C.leather);
   s.put(p.puck, 'metal', C.gunmetal, [0, 17.5, -7.2], [5.8, 12.5, 3.6]);
-  s.seg(p.cyl, 'glass', 0x62d8ff, [-2.4, 12.0, -8.8], [-2.4, 22.8, -8.8], 1.45);
-  s.seg(p.cyl, 'metal', C.bluMetal, [2.4, 12.0, -8.8], [2.4, 22.8, -8.8], 1.45);
-  s.put(p.ballLo, 'metal', C.steel, [-2.4, 23.2, -8.8], 1.5);
-  s.put(p.ballLo, 'metal', C.steel, [2.4, 23.2, -8.8], 1.5);
+  s.seg(p.cyl, 'glass', 0x62e6ff, [-2.4, 12.0, -8.8], [-2.4, 22.8, -8.8], 1.52);
+  s.seg(p.cyl, 'glass', 0x4fd8ff, [2.4, 12.0, -8.8], [2.4, 22.8, -8.8], 1.52);
+  s.put(p.ballLo, 'metal', C.brass, [-2.4, 23.2, -8.8], 1.55);
+  s.put(p.ballLo, 'metal', C.brass, [2.4, 23.2, -8.8], 1.55);
 
   const face = buildHead(s, {
     shape: 'std',
@@ -2189,17 +2335,17 @@ const FACE_STYLES: Record<Exclude<EnemyClassId, 'pyro'>, FaceStyle> = {
   },
   demoman: {
     seed: 33,
-    skin: '#73503a',
-    shade: '#3a2416',
-    light: '#a8806a',
-    lip: '#8a5a48',
-    blush: '#8a4a3a',
+    skin: '#8f654a',
+    shade: '#503322',
+    light: '#c99c7e',
+    lip: '#9d6a56',
+    blush: '#a35c4a',
     brow: '#1e140e',
-    browW: 4.4,
-    iris: '#3b2a1a',
-    lidDrop: 0.32,
+    browW: 4.6,
+    iris: '#4a3522',
+    lidDrop: 0.3,
     mouth: 'grin',
-    stubble: { color: '#1a120c', alpha: 0.45 },
+    stubble: { color: '#241810', alpha: 0.4 },
     eyepatch: true,
   },
   heavy: {
@@ -2250,7 +2396,7 @@ function getTemplate(classId: EnemyClassId): ClassTemplate {
   if (cached) return cached;
   const s = new Sculptor();
   const layout = CLASS_BUILDERS[classId](s);
-  const entries = bake(s);
+  const entries = bake(s, layout.hipY);
 
   let measuredTopY = 0;
   for (const e of entries) {
@@ -2289,13 +2435,26 @@ function getTemplate(classId: EnemyClassId): ClassTemplate {
 
   const tex = getTextures();
   const faceTex = classId === 'pyro' ? paintMask() : paintFace(FACE_STYLES[classId]);
-  const cloth = sharedStd({ map: tex.cloth, vertexColors: true, roughness: 0.86, metalness: 0 });
-  const skin = sharedStd({
-    map: faceTex,
-    vertexColors: true,
-    roughness: classId === 'pyro' ? 0.45 : 0.62,
-    metalness: 0,
-  });
+  const cloth = sharedStd(
+    {
+      map: tex.cloth,
+      bumpMap: tex.clothBump,
+      bumpScale: 0.45,
+      vertexColors: true,
+      roughness: 0.82,
+      metalness: 0,
+    },
+    { key: 'cloth', rimStrength: 0.46, warmLift: 0.22, coolShadow: 0.36 }
+  );
+  const skin = sharedStd(
+    {
+      map: faceTex,
+      vertexColors: true,
+      roughness: classId === 'pyro' ? 0.44 : 0.56,
+      metalness: 0,
+    },
+    { key: classId === 'pyro' ? 'mask' : 'skin', rimStrength: 0.38, warmLift: 0.24, coolShadow: 0.28 }
+  );
   let glowMat: THREE.MeshBasicMaterial | undefined;
   if (layout.glow) {
     glowMat = new THREE.MeshBasicMaterial({

@@ -51,6 +51,9 @@ const FPS_SAMPLE_INTERVAL_SEC = 0.25;
 const ENEMY_PAIN_SOUND_MIN_GAP_SEC = 0.2;
 const IDLE_RENDER_INTERVAL_MS = 50;
 const TRAUMA_DECAY_PER_SEC = 1.85;
+const SIM_TICK_RATE = 128;
+const SIM_FIXED_DT = 1 / SIM_TICK_RATE;
+const MAX_SIM_TICKS_PER_FRAME = 8;
 
 function hash1D(n: number): number {
   let x = (n | 0) * 374761393;
@@ -112,9 +115,10 @@ export class HeavyArenaGame {
   private damageIndicators: DamageIndicator[] = [];
   private recentDamageSamples: DamageSample[] = [];
 
-  // Timing
   private elapsedSec = 0;
   private runDurationSec = 0;
+  private simAccumulator = 0;
+  private didFireVolleyThisFrame = false;
   private runWaveCheckpoints: WaveCheckpoint[] = [];
   private runSessionPromise: Promise<RunSessionInfo | null> | null = null;
   private runSubmitted = false;
@@ -124,8 +128,10 @@ export class HeavyArenaGame {
   private wasPointerLocked = false;
   private disposed = false;
 
-  // Reusable scratch vectors (zero per-frame allocations)
   private readonly tmpEyePos = new THREE.Vector3();
+  private readonly prevEyePos = new THREE.Vector3();
+  private readonly currEyePos = new THREE.Vector3();
+  private readonly interpEyePos = new THREE.Vector3();
   private readonly tmpForward = new THREE.Vector3();
   private readonly tmpRight = new THREE.Vector3();
   private readonly tmpUp = new THREE.Vector3();
@@ -299,6 +305,9 @@ export class HeavyArenaGame {
 
     // Reset player at spawn for initial scene
     this.physics.reset(this.arena.playerSpawn);
+    this.physics.getEyePosition(this.currEyePos);
+    this.prevEyePos.copy(this.currEyePos);
+    this.simAccumulator = 0;
     this.input.setAngles(this.arena.playerSpawn.facingYaw, 0);
 
     window.addEventListener('resize', this.handleResize);
@@ -357,6 +366,9 @@ export class HeavyArenaGame {
     }
 
     this.physics.reset(this.arena.playerSpawn);
+    this.physics.getEyePosition(this.currEyePos);
+    this.prevEyePos.copy(this.currEyePos);
+    this.simAccumulator = 0;
     this.input.setAngles(this.arena.playerSpawn.facingYaw, 0);
     this.input.clearKeys();
     this.minigun.reset();
@@ -387,6 +399,9 @@ export class HeavyArenaGame {
     }
     this.sound.unlock();
     this.sound.setMuted(false);
+    this.simAccumulator = 0;
+    this.physics.getEyePosition(this.currEyePos);
+    this.prevEyePos.copy(this.currEyePos);
     this.mode = 'playing';
     this.input.setGameplayActive(true);
     this.input.requestLock();
@@ -396,6 +411,7 @@ export class HeavyArenaGame {
   public pauseGame(): void {
     if (this.mode !== 'playing') return;
     this.mode = 'paused';
+    this.simAccumulator = 0;
     this.input.setGameplayActive(false);
     this.input.clearKeys();
     this.sound.setMuted(true);
@@ -547,7 +563,29 @@ export class HeavyArenaGame {
     const frameStartMs = performance.now();
     if (this.mode === 'playing') {
       const simStartMs = performance.now();
-      this.updatePlaying(dt);
+      this.simAccumulator = Math.min(
+        this.simAccumulator + dt,
+        SIM_FIXED_DT * MAX_SIM_TICKS_PER_FRAME
+      );
+      this.didFireVolleyThisFrame = false;
+      let ticks = 0;
+      while (this.simAccumulator >= SIM_FIXED_DT && ticks < MAX_SIM_TICKS_PER_FRAME) {
+        this.prevEyePos.copy(this.currEyePos);
+        this.enemies.capturePrevTransforms();
+        this.stepSimulation(SIM_FIXED_DT);
+        this.physics.getEyePosition(this.currEyePos);
+        this.simAccumulator -= SIM_FIXED_DT;
+        ticks++;
+        if (this.mode !== 'playing') {
+          this.simAccumulator = 0;
+          break;
+        }
+      }
+      const alpha =
+        this.mode === 'playing'
+          ? Math.max(0, Math.min(1, this.simAccumulator / SIM_FIXED_DT))
+          : 1;
+      this.updateRenderVisuals(dt, alpha);
       const simMs = performance.now() - simStartMs;
       this.simMsAvg = this.simMsAvg > 0 ? this.simMsAvg * 0.9 + simMs * 0.1 : simMs;
     } else if (this.mode === 'menu') {
@@ -609,7 +647,7 @@ export class HeavyArenaGame {
     this.sound.updateMinigun(dt, 'idle', 0);
   }
 
-  private updatePlaying(dt: number): void {
+  private stepSimulation(dt: number): void {
     this.runDurationSec += dt;
     const inputState = this.input.getState();
     const yaw = this.input.getYaw();
@@ -632,6 +670,16 @@ export class HeavyArenaGame {
     );
     this.input.consumeJumpPressed();
 
+    const playerHullHeight = this.physics.isCrouching
+      ? TF2.PLAYER_CROUCH_HEIGHT
+      : TF2.PLAYER_STAND_HEIGHT;
+    this.enemies.resolvePlayerAgainstEnemies(
+      this.physics.pos,
+      this.physics.vel,
+      playerHullHeight,
+      this.arena.colliders
+    );
+
     if (moveEvents.landed) {
       this.addCameraTrauma(Math.min(0.24, moveEvents.landSpeed / 1200));
     }
@@ -640,49 +688,24 @@ export class HeavyArenaGame {
     }
     this.cameraTrauma = Math.max(0, this.cameraTrauma - TRAUMA_DECAY_PER_SEC * dt);
 
-    let shakePitch = 0;
-    let shakeYaw = 0;
-    let shakeRoll = 0;
-    if (this.settings.screenShake && this.cameraTrauma > 0.001) {
-      const shake = this.cameraTrauma * this.cameraTrauma;
-      const t = this.elapsedSec * 24;
-      shakePitch = smoothNoise1D(t, 1) * 0.026 * shake;
-      shakeYaw = smoothNoise1D(t, 2) * 0.018 * shake;
-      shakeRoll = smoothNoise1D(t, 3) * 0.03 * shake;
-    }
-
     this.physics.getEyePosition(this.tmpEyePos);
     this.camera.position.copy(this.tmpEyePos);
-    this.camera.rotation.set(pitch + shakePitch, yaw + shakeYaw, shakeRoll, 'YXZ');
+    this.camera.rotation.set(pitch, yaw, 0, 'YXZ');
     this.camera.updateMatrixWorld();
 
-    // 3. Update Minigun state machine & fire volleys (10 volleys/sec x 4 hitscan bullets)
     const didFireVolley = this.minigun.update(
       dt,
       inputState.fire,
       inputState.altFire,
       (spreadRatio, rampProgress) => this.fireMinigunVolley(spreadRatio, rampProgress)
     );
+    if (didFireVolley) {
+      this.didFireVolleyThisFrame = true;
+    }
 
-    // 4. Update Viewmodel & Ear-Safe Minigun Audio
-    const moveSpeedRatio = Math.min(1, this.physics.getHorizontalSpeed() / TF2.SPEED_WALK);
-    this.viewmodel.update(
-      dt,
-      this.minigun.state,
-      this.minigun.spinProgress,
-      this.minigun.barrelAngle,
-      this.minigun.muzzleFlashAlpha,
-      moveSpeedRatio,
-      this.physics.isGrounded,
-      didFireVolley
-    );
-    this.sound.updateMinigun(dt, this.minigun.state, this.minigun.spinProgress);
-
-    // 5. Update Arena (medkit animations + pickup checks)
     this.arena.update(dt, this.elapsedSec);
     this.checkMedkitPickups();
 
-    // 6. Overheal decay above 300 HP
     if (this.hp > TF2.MAX_HP) {
       this.hp = Math.max(TF2.MAX_HP, this.hp - TF2.OVERHEAL_DECAY_PER_SEC * dt);
     }
@@ -698,22 +721,20 @@ export class HeavyArenaGame {
       this.arena.colliders,
       this.arena.enemySpawns,
       this.enemyCallbacks,
-      this.tmpForward
+      this.tmpForward,
+      playerHullHeight,
+      this.physics.vel
     );
 
-    // 8. Update Visual Effects & Decay UI feedback
-    this.effects.update(dt);
     this.healFlash = Math.max(0, this.healFlash - dt * 2.8);
     this.hitmarkerAlpha = Math.max(0, this.hitmarkerAlpha - dt * 5.0);
     this.killmarkerAlpha = Math.max(0, this.killmarkerAlpha - dt * 3.0);
 
-    // Prune killfeed
     const nowSec = this.elapsedSec;
     if (this.killfeed.length > 0) {
       this.killfeed = this.killfeed.filter((k) => nowSec - k.timestamp < KILLFEED_LIFETIME_SEC);
     }
 
-    // Advance & prune directional damage indicators
     for (let i = this.damageIndicators.length - 1; i >= 0; i--) {
       const ind = this.damageIndicators[i];
       ind.age += dt;
@@ -722,11 +743,47 @@ export class HeavyArenaGame {
       }
     }
 
-    // Prune DPS rolling window
     const cutoff = this.elapsedSec - DPS_WINDOW_SEC;
     while (this.recentDamageSamples.length > 0 && this.recentDamageSamples[0].time < cutoff) {
       this.recentDamageSamples.shift();
     }
+  }
+
+  private updateRenderVisuals(dt: number, alpha: number): void {
+    const yaw = this.input.getYaw();
+    const pitch = this.input.getPitch();
+
+    let shakePitch = 0;
+    let shakeYaw = 0;
+    let shakeRoll = 0;
+    if (this.settings.screenShake && this.cameraTrauma > 0.001) {
+      const shake = this.cameraTrauma * this.cameraTrauma;
+      const t = this.elapsedSec * 24;
+      shakePitch = smoothNoise1D(t, 1) * 0.026 * shake;
+      shakeYaw = smoothNoise1D(t, 2) * 0.018 * shake;
+      shakeRoll = smoothNoise1D(t, 3) * 0.03 * shake;
+    }
+
+    this.interpEyePos.lerpVectors(this.prevEyePos, this.currEyePos, alpha);
+    this.camera.position.copy(this.interpEyePos);
+    this.camera.rotation.set(pitch + shakePitch, yaw + shakeYaw, shakeRoll, 'YXZ');
+    this.camera.updateMatrixWorld();
+
+    this.enemies.interpolateVisuals(alpha, this.interpEyePos);
+
+    const moveSpeedRatio = Math.min(1, this.physics.getHorizontalSpeed() / TF2.SPEED_WALK);
+    this.viewmodel.update(
+      dt,
+      this.minigun.state,
+      this.minigun.spinProgress,
+      this.minigun.barrelAngle,
+      this.minigun.muzzleFlashAlpha,
+      moveSpeedRatio,
+      this.physics.isGrounded,
+      this.didFireVolleyThisFrame
+    );
+    this.sound.updateMinigun(dt, this.minigun.state, this.minigun.spinProgress);
+    this.effects.update(dt);
   }
 
   private fireMinigunVolley(spreadRatio: number, rampProgress: number): void {
