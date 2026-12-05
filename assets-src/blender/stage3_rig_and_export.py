@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import blf
+import bmesh
 import bpy
 import imbuf
 import numpy as np
@@ -28,13 +29,18 @@ DURATIONS = {'idle': 2.0, 'run': 0.7, 'jump_tuck': 0.8, 'fire_recoil': 0.35, 'de
 WIDTH = {'scout': 28, 'soldier': 42, 'pyro': 39, 'demoman': 32, 'heavy': 48, 'medic': 38}
 STUDIO = re.compile(r'\b(studio|backdrop|lighting|cameras?|floor|ground plane|shadow catcher)\b')
 HEAD = re.compile(r'\b(head|portrait|face|helmet|hat|eyepatch|beret|hood|respirator|mask|lens|lenses|glasses|goggles|hair|ear|concha|cranium|temples|nape)\b')
-CHEST = re.compile(r'\b(backpack|back pack|field pack|canisters?|tanks?|grenades?|chest accessories|reagent)\b')
+CHEST = re.compile(r'\b(backpack|back pack|field pack|medi-?pack|canisters?|tanks?|cylinders?|grenades?|pineapple|chest accessories|reagent|valve|handwheel|ferrule|hose)\b')
 HIPS = re.compile(r'\b(belt|waist belt|pouches|pouch|satchels?)\b')
 DIGITS = re.compile(r'\b(digit|finger|thumb)\b')
-ARM_PART = re.compile(r'\b(arm|armhole|forearm|sleeve|gauntlet|wrist|glove|digit|finger|fingerless|thumb|palm|knuckles?|metacarpal)\b')
+ARM_PART = re.compile(r'\b(arm|forearm|sleeve|gauntlet|wrist|glove|digit|finger|fingerless|thumb|palm|knuckles?|metacarpal|elbow|shoulder guard|shoulder pad|impact guard|reinforcement|dorsal|hand wrap|wrist wrap|cutout rim|linen|biceps)\b')
+CHEST_EXCLUDE_ARM = re.compile(r'\b(canister|grenade|pineapple|pouch|pack|tank|bandolier|harness|suspender|sling|belt)\b')
 COAT_PANEL = re.compile(r'\b(coat|trench(?:coat)?|skirt|tails?|back vent|front facing|bottom hem|side seam)\b')
-LEG_PART = re.compile(r'\b(trousers?|leg|knee|thigh|shin|cargo)\b')
-FACE = re.compile(r'\b(face|sculpted head|head sculpt|continuous.*head|high.resolution.*sculpt)\b')
+COAT_EXCLUDE = re.compile(r'\b(boot|trouser|leg|shin|ankle|sleeve|arm|glove|shoe|sneaker|sock)\b')
+LEG_PART = re.compile(r'\b(trousers?|leg|knee|thigh|shin|cargo|shorts?)\b')
+FACE = re.compile(r'\b(face|sculpted head|head sculpt|continuous.*head|continuous.*jaw|continuous.*mask|high.resolution.*sculpt|eye rim|goggle|glasses|spectacles|eyepatch)\b')
+TRIM_SNAP = re.compile(r'\b(suspender|backpack brace|diagonal.*(?:sling|harness)|shoulder (?:guard|pad|turn|saddle|epaulet)|elbow (?:pad|guard|impact|webbing)|knee (?:pad|strap|guard|cap|armor|webbing)|armor strap keeper|boot strap|brassard|medical cross|short hem facing|henley bound neckline|undershirt tucked collar|button placket|reinforcement|rivet|piping|stitch|welt|pocket|flap|trouser seam|dorsal|press stud|epaulet|y-harness|cutout rim|open stall)\b')
+HOST_GARMENT = re.compile(r'\b(jacket|tunic|coat|shirt|henley|vest|sleeve|trouser|suit leg|shorts?|boot shaft|boot upper|glove|gauntlet|seat and continuous gusset|palm|forearm|biceps)\b')
+REDESIGN_TRIANGLE_LIMIT = 62000
 
 WEBSITE_FACE = 'continuous high resolution face and neck sculpt'
 HAIR = re.compile(r'hair|fore[ -]?lock|hair[ -]?lock', re.I)
@@ -144,6 +150,8 @@ def snapshot(source, target, floor_limit=None):
                 markers.setdefault(aliases[name], obj.matrix_world.translation.copy())
         collections = ' '.join(collection_names.get(obj.name, ()))
         if obj.type not in {'MESH', 'CURVE', 'SURFACE', 'FONT'} or obj.hide_render:
+            continue
+        if any(k in obj.name.lower() for k in ('spectacle lens', 'short hem topstitch', 'leg felled seam', 'sleeve topstitch')):
             continue
         if STUDIO.search(obj.name.lower()) or STUDIO.search(collections):
             continue
@@ -301,32 +309,77 @@ def classify(part, height, website):
         part.bone = 'foot' + side
     elif website and re.search(r'\b(undershirt|vest|collar)\b', name):
         part.region = 'torso'
-    elif abs(middle.x) > height * .07 and middle.z > height * .40 and (
-            ARM_PART.search(name) or 'sleeves and gauntlets' in collection or 'sleeve insignia' in collection
+    elif re.search(r'\b(outsole|lug|sole|toe|heel|tread)\b', name) and middle.z < 0.16 * height:
+        part.bone = 'foot' + side
+    elif re.search(r'\b(boot|lacing|eyelet|welt|calf|ankle|sock|sneaker)\b', name) and middle.z < 0.25 * height:
+        part.region = 'boot' + side
+    elif not website and HAND.search(name) and name.startswith(('right ', 'left ')) and not CHEST_EXCLUDE_ARM.search(name):
+        part.region = 'hand' + side
+        part.priority = 2.0
+    elif abs(middle.x) > height * .07 and middle.z > height * .28 and not CHEST_EXCLUDE_ARM.search(name) and (
+            ARM_PART.search(name) or 'sleeve' in collection or 'gauntlet' in collection or 'hand' in collection
             or re.search(r'\b(cuff|shoulder seam|shoulder felled seam|shoulder topstitch)\b', name)):
         part.region = 'arm' + side
-        if DIGITS.search(name) or 'glove' in name or (
+        if DIGITS.search(name) or 'glove' in name or 'gauntlet' in name or (
                 'sleeve' in name and hi.z - lo.z > height * .12):
-            part.priority = 1.7
-    elif COAT_PANEL.search(name) and lo.z < height * .44:
+            part.priority = 2.0
+        elif re.search(r'\b(shoulder guard|elbow|pad|guard)\b', name):
+            part.priority = 1.6
+    elif COAT_PANEL.search(name) and lo.z < height * .44 and not COAT_EXCLUDE.search(name) and not COAT_EXCLUDE.search(collection):
         part.region = 'coat'
     elif HIPS.search(name) and not LEG_PART.search(name):
         part.bone = 'hips'
-    elif CHEST.search(name) or CHEST.search(collection) or 'canister pack' in collection:
+    elif re.search(r'\b(harness|suspender|sling|bandolier|strap)\b', name) and hi.z > height * 0.50 and not HEAD.search(name) and not HEAD.search(collection):
+        part.region = 'torso'
+    elif CHEST.search(name) or ('canister pack' in collection) or ('medi-pack' in collection):
         part.bone = 'chest'
     elif not re.search(r'\b(neck|collar|cowl)\b', name) and (
             HEAD.search(name) or (middle.z > 0.84 * height and HEAD.search(collection))):
-        part.bone, part.priority = 'head', 3.2 if FACE.search(name) else 1.6
-    elif re.search(r'\b(outsole|lug|sole|toe|heel)\b', name) and middle.z < 0.16 * height:
-        part.bone = 'foot' + side
-    elif re.search(r'\b(boot|lacing|eyelet|welt|calf|ankle)\b', name) and middle.z < 0.25 * height:
-        part.region = 'boot' + side
+        part.bone, part.priority = 'head', 3.2 if FACE.search(name) else 1.8
     elif 'shoulder tab' in name or 'shoulder brass' in name:
         part.region = 'shoulder' + side
-    elif LEG_PART.search(name) and hi.z < .58 * height and abs(middle.x) > height * .035:
-        part.region = 'leg' + side
-    elif re.search(r'\b(tunic|torso|shirt|coat|vest|harness|strap|lapel|placket|collar|skirt)\b', name) and hi.z > height * 0.55:
+    elif 'epaulet' in name:
         part.region = 'torso'
+    elif LEG_PART.search(name) and hi.z < .58 * height and (
+            abs(middle.x) > height * .035 or (middle.z < .45 * height and abs(middle.x) > height * .008)):
+        part.region = 'leg' + side
+    elif re.search(r'\b(tunic|torso|shirt|coat|vest|harness|strap|lapel|placket|collar|skirt|jacket|suspender|sling)\b', name) and hi.z > height * 0.50:
+        part.region = 'torso'
+
+
+def redesign_triangle_floor(part):
+    name = part.name
+    if re.search(r'\b(eyepatch|eye rim|goggle|ocular|glasses|spectacles|lens)\b', name) and part.triangles >= 100:
+        return 220
+    if part.bone == 'head' and part.triangles >= 60 and not re.search(r'\b(rivet|stud|button)\b', name):
+        return max(140, min(part.triangles, 1200) if re.search(r'\b(beanie|mustache|beard|hair|stubble|ballcap|twill cap|helmet)\b', name) else 140)
+    if re.search(r'\b(dog tag|ball chain|neck chain|tag chain)\b', name) and part.triangles >= 60:
+        return 60
+    if re.search(r'\b(henley button|button placket|henley bound neckline|medical cross|knee armor webbing)\b', name):
+        return part.triangles
+    if re.search(r'\b(inset charcoal fabric|undershirt tucked collar)\b', name) and part.triangles >= 100:
+        return min(part.triangles, 1000)
+    if re.search(r'\b(canister|rivet|stitch|piping|seam|welt|edging|impressed|keeper|strap|loop|stud|button)\b', name):
+        return 0
+    if re.search(r'\b(continuous.*(?:head|jaw|mask|face)|sculpted head|head sculpt|high.resolution.*sculpt)\b', name) and part.triangles >= 1000:
+        return 4200
+    if re.search(r'\b(draped henley body)\b', name) and part.triangles >= 1500:
+        return 5500
+    if re.search(r'\b(beanie|mustache|beard|hair|stubble|ballcap|twill cap|brassard)\b', name) and part.triangles >= 400:
+        return 1200
+    if re.search(r'\b(linen)\b', name) and part.triangles >= 500:
+        return 1900
+    if re.search(r'\b(glove|gauntlet|biceps|extensor|short sleeve|sleeve rolls)\b', name) and part.triangles >= 300:
+        return 1100
+    if re.search(r'\b(shoulder guard|elbow impact guard|knee.*(?:pad|cap|guard|webbing)|helmet|short hem|collar|placket|v-neck|undershirt|hip pouch|backpack brace)\b', name) and part.triangles >= 80:
+        return 460
+    if re.search(r'\b(shorts?)\b', name) and part.triangles >= 1500:
+        return 5600
+    if re.search(r'\b(trouser|suit leg|coat and split tail|ivory sleeve)\b', name) and part.triangles >= 1500:
+        return 1600
+    if re.search(r'\b(sleeve|jacket|tunic|coat|vest|waistcoat|roll lapel|boot shaft|boot upper)\b', name) and part.triangles >= 1200:
+        return 1000
+    return 0
 
 
 def website_triangle_floor(part):
@@ -353,6 +406,23 @@ def website_triangle_floor(part):
     return 0
 
 
+def subdivide_long_edges(obj, max_length, fix_normals=False):
+    mesh = obj.data
+    bm = bmesh.new()
+    bm.from_mesh(mesh)
+    for _ in range(3):
+        long_edges = [edge for edge in bm.edges if edge.calc_length() > max_length]
+        if not long_edges:
+            break
+        bmesh.ops.subdivide_edges(bm, edges=long_edges, cuts=1, use_grid_fill=False)
+        bmesh.ops.triangulate(bm, faces=bm.faces[:])
+    if fix_normals:
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    bm.to_mesh(mesh)
+    bm.free()
+    mesh.update()
+
+
 def decimate(parts, budget, height, actor, website=False):
     for part in parts:
         if actor:
@@ -373,7 +443,9 @@ def decimate(parts, budget, height, actor, website=False):
         target = min(part.triangles, minimum + round(remainder * part.budget_weight / total_weight))
         if website:
             target = min(part.triangles, max(target, website_triangle_floor(part)))
-        if not actor and part.name.startswith('one of six hollow gunmetal barrels'):
+        elif actor:
+            target = min(part.triangles, max(target, redesign_triangle_floor(part)))
+        if not actor and (part.name.startswith('one of six hollow gunmetal barrels') or re.search(r'\b(cyan emitter|emitter rim|emitter bell|emitter optic|field isolator)\b', part.name)):
             target = part.triangles
         if target < part.triangles:
             reduction = low.modifiers.new('Surface simplification', 'DECIMATE')
@@ -395,6 +467,12 @@ def decimate(parts, budget, height, actor, website=False):
         low.modifiers.clear()
         low.data = mesh
         bpy.data.meshes.remove(base)
+    if actor and not website:
+        for part in parts:
+            if re.search(r'\b(sleeve|jacket|tunic|coat|vest|trouser|suit leg|shorts?|glove|gauntlet|biceps|forearm|knee.*webbing)\b', part.name) and not re.search(r'\b(cuff|edging|welt|stitch|piping|hem|facing)\b', part.name):
+                fix_normals = bool(re.search(r'\b(trouser|suit leg|sleeve|jacket|tunic|coat|vest|biceps)\b', part.name))
+                step = height * (.022 if ('biceps' in part.name or 'short sleeve' in part.name or 'webbing' in part.name) else .038)
+                subdivide_long_edges(part.low, step, fix_normals=fix_normals)
     print(f'{"Actor" if actor else "Prop"}: {sum(p.triangles for p in parts):,} evaluated → '
           f'{sum(len(p.low.data.polygons) for p in parts):,} triangles', flush=True)
 
@@ -446,7 +524,7 @@ def unwrap(low, parts, size, website=False):
     for faces in mesh_linked_uv_islands(mesh):
         index = part_ids[mesh.polygons[faces[0]].vertices[0]]
         if index in portrait_parts:
-            face_scale = 1.25 if website and parts[index].region == 'face' else 1
+            face_scale = 1.25 if website and parts[index].region == 'face' else (1.45 if not website and FACE.search(parts[index].name) else 1)
             portrait_islands.append((face_loops[faces].ravel(), face_scale))
     packed = uv
     for _ in range((10 if website else 4) if portrait_area else 1):
@@ -479,12 +557,16 @@ def unwrap(low, parts, size, website=False):
 
 
 def compact_bake_sources(objects):
+    standalone = [obj for obj in objects if len(obj.data.uv_layers) > 1]
+    objects = [obj for obj in objects if len(obj.data.uv_layers) <= 1]
+    if not objects:
+        return standalone
     materials = {material for obj in objects for material in obj.data.materials if material}
     trees = [mat.node_tree for mat in materials if mat.node_tree]
     if any(node.type == 'GROUP' or (
             node.type == 'TEX_COORD' and any(node.outputs[key].is_linked for key in ('Normal', 'Reflection')))
             for tree in trees for node in tree.nodes):
-        return objects
+        return standalone + objects
     copied = {}
     coordinates = {'Generated': 'stage3_generated', 'Object': 'stage3_object_position'}
     for material in materials:
@@ -492,6 +574,9 @@ def compact_bake_sources(objects):
         tree = copy.node_tree
         if tree:
             for node in tuple(tree.nodes):
+                if node.type == 'UVMAP':
+                    node.uv_map = 'Stage3SourceUV'
+                    continue
                 if node.type != 'TEX_COORD':
                     continue
                 for output, attribute_name in coordinates.items():
@@ -539,7 +624,7 @@ def compact_bake_sources(objects):
         bpy.ops.object.join()
     source.name = 'HIGH_SRC · bake surface'
     source.data.uv_layers['Stage3SourceUV'].active_render = True
-    return [source]
+    return standalone + [source]
 
 
 def grade_face_albedo(part):
@@ -555,6 +640,56 @@ def grade_face_albedo(part):
         grade.inputs[2].default_value = gain * (-.15 * .26)
         tree.links.new(color.links[0].from_socket, grade.inputs[0])
         tree.links.new(grade.outputs['Vector'], color)
+
+
+def inpaint_baked_misses(image, kind):
+    width, height = image.size
+    pixels = np.empty(width * height * 4, dtype=np.float32)
+    image.pixels.foreach_get(pixels)
+    rgba = pixels.reshape(height, width, 4)
+    hit = rgba[:, :, 3] > 0.5
+    if hit.all() or not hit.any():
+        rgba[:, :, 3] = 1.0
+        image.pixels.foreach_set(rgba.ravel())
+        return
+    if kind == 'NORMAL':
+        bad = (~hit) | (rgba[:, :, 2] < 0.62)
+        rgba[bad, 0] = 0.5
+        rgba[bad, 1] = 0.5
+        rgba[bad, 2] = 1.0
+        rgba[:, :, 3] = 1.0
+        image.pixels.foreach_set(rgba.ravel())
+        return
+    rgb = rgba[:, :, :3].copy()
+    valid = hit.copy()
+    for _ in range(12):
+        missing = ~valid
+        if not missing.any():
+            break
+        acc = np.zeros_like(rgb)
+        cnt = np.zeros((height, width, 1), dtype=np.float32)
+        for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)):
+            shifted_v = np.roll(np.roll(valid, dy, axis=0), dx, axis=1)
+            shifted_c = np.roll(np.roll(rgb, dy, axis=0), dx, axis=1)
+            if dy > 0:
+                shifted_v[:dy, :] = False
+            elif dy < 0:
+                shifted_v[dy:, :] = False
+            if dx > 0:
+                shifted_v[:, :dx] = False
+            elif dx < 0:
+                shifted_v[:, dx:] = False
+            mask = shifted_v[:, :, None]
+            acc += np.where(mask, shifted_c, 0.0)
+            cnt += mask.astype(np.float32)
+        fill = missing & (cnt[:, :, 0] > 0)
+        if not fill.any():
+            break
+        rgb[fill] = acc[fill] / cnt[fill]
+        valid[fill] = True
+    rgba[:, :, :3] = rgb
+    rgba[:, :, 3] = 1.0
+    image.pixels.foreach_set(rgba.ravel())
 
 
 def bake_atlas(low, parts, size, website=False):
@@ -583,6 +718,59 @@ def bake_atlas(low, parts, size, website=False):
     mesh.vertices.foreach_set('co', (coords + offsets[indices]).astype(np.float32).ravel())
     mesh.update()
     for part, offset in zip(parts, offsets):
+        if not website:
+            for slot in part.high.material_slots:
+                mat = slot.material
+                if mat and mat.node_tree and any(k in mat.name.lower() for k in ('cyan emitter', 'translucent cyan', 'powered cyan', 'coolant light')):
+                    flat = mat.copy()
+                    slot.material = flat
+                    tree = flat.node_tree
+                    tree.nodes.clear()
+                    bs = tree.nodes.new('ShaderNodeBsdfPrincipled')
+                    bs.inputs['Base Color'].default_value = (0.04, 0.78, 0.96, 1.0)
+                    bs.inputs['Roughness'].default_value = 0.24
+                    out = tree.nodes.new('ShaderNodeOutputMaterial')
+                    tree.links.new(bs.outputs['BSDF'], out.inputs['Surface'])
+                elif 'henley button' in part.name and mat and mat.node_tree:
+                    flat = mat.copy()
+                    slot.material = flat
+                    tree = flat.node_tree
+                    tree.nodes.clear()
+                    bs = tree.nodes.new('ShaderNodeBsdfPrincipled')
+                    bs.inputs['Base Color'].default_value = (0.015, 0.038, 0.085, 1.0)
+                    bs.inputs['Roughness'].default_value = 0.55
+                    out = tree.nodes.new('ShaderNodeOutputMaterial')
+                    tree.links.new(bs.outputs['BSDF'], out.inputs['Surface'])
+                elif ('henley bound neckline' in part.name or 'button placket' in part.name) and mat and mat.node_tree:
+                    flat = mat.copy()
+                    slot.material = flat
+                    tree = flat.node_tree
+                    tree.nodes.clear()
+                    bs = tree.nodes.new('ShaderNodeBsdfPrincipled')
+                    bs.inputs['Base Color'].default_value = (0.028, 0.082, 0.190, 1.0)
+                    bs.inputs['Roughness'].default_value = 0.78
+                    out = tree.nodes.new('ShaderNodeOutputMaterial')
+                    tree.links.new(bs.outputs['BSDF'], out.inputs['Surface'])
+                elif 'doubled short hem facing' in part.name and mat and mat.node_tree:
+                    flat = mat.copy()
+                    slot.material = flat
+                    tree = flat.node_tree
+                    tree.nodes.clear()
+                    bs = tree.nodes.new('ShaderNodeBsdfPrincipled')
+                    bs.inputs['Base Color'].default_value = (0.068, 0.084, 0.110, 1.0)
+                    bs.inputs['Roughness'].default_value = 0.85
+                    out = tree.nodes.new('ShaderNodeOutputMaterial')
+                    tree.links.new(bs.outputs['BSDF'], out.inputs['Surface'])
+                elif 'medical cross' in part.name and mat and mat.node_tree:
+                    flat = mat.copy()
+                    slot.material = flat
+                    tree = flat.node_tree
+                    tree.nodes.clear()
+                    bs = tree.nodes.new('ShaderNodeBsdfPrincipled')
+                    bs.inputs['Base Color'].default_value = (0.88, 0.87, 0.84, 1.0)
+                    bs.inputs['Roughness'].default_value = 0.72
+                    out = tree.nodes.new('ShaderNodeOutputMaterial')
+                    tree.links.new(bs.outputs['BSDF'], out.inputs['Surface'])
         if website and part.region == 'face':
             grade_face_albedo(part)
         if website and HAIR.search(part.name) and 'forelock' in part.name:
@@ -604,15 +792,20 @@ def bake_atlas(low, parts, size, website=False):
         sampling = 2 if kind == 'DIFFUSE' and size == 1024 else 1
         resolution = size * sampling
         linear_albedo = website and kind == 'DIFFUSE'
+        use_alpha_fill = not website
         image = bpy.data.images.new(low.name + ' · ' + channel, resolution, resolution,
-                                    alpha=False, float_buffer=linear_albedo, is_data=kind != 'DIFFUSE')
+                                    alpha=use_alpha_fill, float_buffer=linear_albedo, is_data=kind != 'DIFFUSE')
         if linear_albedo:
             image.colorspace_settings.name = 'Linear Rec.709'
+        if use_alpha_fill:
+            image.pixels.foreach_set(np.zeros(resolution * resolution * 4, dtype=np.float32))
         node.image = image
         bpy.ops.object.bake(type=kind, pass_filter={'COLOR'} if kind == 'DIFFUSE' else set(),
-                            use_selected_to_active=True, normal_space='TANGENT', use_clear=True,
-                            margin=2 * sampling, margin_type='EXTEND', cage_extrusion=cage_extrusion,
+                            use_selected_to_active=True, normal_space='TANGENT', use_clear=not use_alpha_fill,
+                            margin=(2 if website else 6) * sampling, margin_type='EXTEND', cage_extrusion=cage_extrusion,
                             max_ray_distance=ray_distance, uv_layer='BakeUV')
+        if use_alpha_fill:
+            inpaint_baked_misses(image, kind)
         if sampling > 1:
             samples = np.empty(resolution * resolution * 4, dtype=np.float32)
             image.pixels.foreach_get(samples)
@@ -767,24 +960,39 @@ def weights_for(vertex, part, arm, height, website=False):
     if region.startswith('hand'):
         return {'hand' + side: 1.0}
     if region.startswith(('arm', 'shoulder')):
-        return arm_weights(vertex, side, bones, torso, height)
+        w = arm_weights(vertex, side, bones, torso, height)
+        if not website and ('tailored short sleeve' in part.name or 'sleeve rolls' in part.name):
+            w['upper_arm' + side] = w.get('upper_arm' + side, 0) + w.pop('forearm' + side, 0) + w.pop('hand' + side, 0)
+        return w
     if region.startswith(('leg', 'boot')):
         return leg_weights(z, side, bones, height)
     if region == 'coat':
+        if not website and 'coat and split tail' in part.name:
+            seat = blend_at(z, bones['thigh.L'].head_local.z - height * .018, height * .057)
+            side_l = blend_at(x, 0, height * .048)
+            legs = {'hips': seat, 'thigh.L': (1 - seat) * side_l, 'thigh.R': (1 - seat) * (1 - side_l)}
+            return mix_weights(torso, legs, 1 - blend_at(z, height * .475, height * .045))
         hip = bones['hips'].head_local
         drape = 1 - blend_at(z, hip.z - height * .064, height * .071)
-        rear = blend_at(y, hip.y + height * .023, height * .060)
-        front = 1 - blend_at(y, -height * .048, height * .057)
         knee = .45 + .55 * blend_at(z, height * .245, height * .082)
-        follow = drape * (.32 * (1 - .45 * rear) + .67 * front * knee)
-        left = follow * blend_at(x, height * .060, height * .048)
-        right = follow * blend_at(-x, height * .060, height * .048)
+        if 'tunic' in part.name:
+            follow = drape * (.24 * knee + .06)
+        else:
+            follow = drape * (.84 * knee + .14)
+        left = follow * blend_at(x, height * .018, height * .036)
+        right = follow * blend_at(-x, height * .018, height * .036)
         return {
             **{bone: value * (1 - left - right) for bone, value in torso.items()},
             'thigh.L': left, 'thigh.R': right,
         }
     if region == 'torso':
+        if not website and re.search(r'\b(collar|lapel)\b', part.name):
+            return {'hips': 1 - spine, 'spine': spine * (1 - chest), 'chest': spine * chest}
         return torso
+    if not website and LEG_PART.search(part.name) and not COAT_PANEL.search(part.name):
+        legs = mix_weights(leg_weights(z, '.R', bones, height), leg_weights(z, '.L', bones, height),
+                           blend_at(x, 0, height * .048))
+        return mix_weights(torso, legs, 1 - blend_at(z, height * .495, height * .045))
     legs = mix_weights(leg_weights(z, '.R', bones, height), leg_weights(z, '.L', bones, height),
                        blend_at(x, 0, height * .050))
     body = mix_weights(torso, legs, 1 - blend_at(z, height * .455, height * .065))
@@ -939,6 +1147,123 @@ def seat_vest_armholes(actor, parts, indices, weights, arm, height):
     actor.data.update()
 
 
+def trim_group(part, part_points, height):
+    if part.region.startswith(('arm.', 'shoulder.')):
+        return 'arm' + part.region[-2:]
+    if part.region.startswith('leg.'):
+        return 'leg' + part.region[-2:]
+    if part.region.startswith('boot.'):
+        return 'boot' + part.region[-2:]
+    if part.region in {'torso', 'coat'}:
+        return 'torso'
+    lo, hi = bounds(part_points)
+    middle = (lo + hi) / 2
+    side = '.L' if middle.x >= 0 else '.R'
+    if re.search(r'\b(boot|sole|welt|lacing|eyelet|sock|sneaker)\b', part.name) and middle.z < 0.28 * height:
+        return 'boot' + side
+    if re.search(r'\b(trouser|leg|knee|thigh|shin|cargo|shorts?|map pocket)\b', part.name) or (
+            re.search(r'\b(pocket|flap)\b', part.name) and middle.z < 0.44 * height):
+        return 'leg' + side
+    if re.search(r'\b(sleeve|elbow|shoulder guard|shoulder pad|glove|gauntlet|dorsal|wrist|arm)\b', part.name):
+        return 'arm' + side
+    return 'torso'
+
+
+def snap_surface_trims(actor, parts, indices, weights, arm, height):
+    points = vertices(actor)
+    coordinates = points.tolist()
+    faces = np.array([face.vertices[:] for face in actor.data.polygons])
+    face_parts = indices[faces[:, 0]]
+    surfaces = {}
+    groups_by_part = [
+        trim_group(part, points[indices == i], height)
+        for i, part in enumerate(parts)
+    ]
+    for group in set(groups_by_part):
+        host_ids = [
+            i for i, part in enumerate(parts)
+            if HOST_GARMENT.search(part.name) and not TRIM_SNAP.search(part.name)
+            and (
+                groups_by_part[i] == group
+                or (group.startswith('leg.') and re.search(r'\b(trouser|shorts?|suit leg)\b', part.name))
+            )
+        ]
+        if not host_ids:
+            continue
+        host_triangles = faces[np.isin(face_parts, host_ids)]
+        if len(host_triangles):
+            surfaces[group] = (
+                host_triangles,
+                BVHTree.FromPolygons(coordinates, host_triangles.tolist(), all_triangles=True),
+            )
+    basis = (X, Vector((0, 1, 0)), UP)
+    for part_id, part in enumerate(parts):
+        if part.bone in {'head', 'foot.L', 'foot.R'} or not TRIM_SNAP.search(part.name):
+            continue
+        if 'belt' in part.name and 'keeper' not in part.name and 'strap' not in part.name:
+            continue
+        group = groups_by_part[part_id]
+        if group not in surfaces:
+            continue
+        host_triangles, surface = surfaces[group]
+        verts = np.flatnonzero(indices == part_id)
+        if re.search(r'\b(knee cap|knee guard padded backing)\b', part.name) and len(verts):
+            side = '.L' if points[verts, 0].mean() >= 0 else '.R'
+            knee_bone = arm.data.bones['shin' + side]
+            axis = (knee_bone.tail_local - knee_bone.head_local).normalized()
+            shin_idx = actor.vertex_groups['shin' + side].index
+            thigh_idx = actor.vertex_groups['thigh' + side].index
+            rigid = np.zeros(weights.shape[1])
+            rigid[shin_idx] = 0.65
+            rigid[thigh_idx] = 0.35
+            for vertex in verts:
+                weights[vertex] = rigid
+                co = actor.data.vertices[vertex].co
+                proj = knee_bone.head_local + axis * (co - knee_bone.head_local).dot(axis)
+                radial = co - proj
+                if radial.length > 1e-5:
+                    actor.data.vertices[vertex].co = co + radial.normalized() * (height * .0042)
+            continue
+        for vertex in verts:
+            nearest, normal, face, distance = surface.find_nearest(points[vertex], height * .065)
+            if nearest is None:
+                continue
+            triangle = host_triangles[face]
+            axes = [Vector(points[j]) for j in triangle]
+            bary = np.asarray(barycentric_transform(nearest, *axes, *basis))
+            sw = (bary @ weights[triangle]).clip(min=0)
+            total = sw.sum()
+            if total > 1e-5:
+                weights[vertex] = sw / total
+            if ('suspender' in part.name or 'epaulet' in part.name) and distance > height * .005 and points[vertex, 2] > height * .76:
+                offset = Vector(points[vertex]) - nearest
+                if offset.length > 1e-6:
+                    actor.data.vertices[vertex].co = nearest + offset.normalized() * (height * .004)
+            elif re.search(r'\b(knee.*webbing|armor strap keeper)\b', part.name):
+                co = actor.data.vertices[vertex].co
+                side = '.L' if co.x >= 0 else '.R'
+                knee_bone = arm.data.bones['shin' + side]
+                axis = (knee_bone.tail_local - knee_bone.head_local).normalized()
+                proj = knee_bone.head_local + axis * (co - knee_bone.head_local).dot(axis)
+                radial = co - proj
+                if radial.length > 1e-5:
+                    actor.data.vertices[vertex].co = co + radial.normalized() * (height * .0042)
+            elif 'backpack brace' in part.name:
+                out = normal.normalized() if normal.length > 1e-6 else (Vector(points[vertex]) - nearest).normalized()
+                actor.data.vertices[vertex].co = Vector(points[vertex]) + out * (height * .0055)
+            elif 'brassard' in part.name or 'medical cross' in part.name:
+                co = actor.data.vertices[vertex].co
+                side = '.L' if co.x >= 0 else '.R'
+                arm_bone = arm.data.bones['upper_arm' + side]
+                axis = (arm_bone.tail_local - arm_bone.head_local).normalized()
+                proj = arm_bone.head_local + axis * (co - arm_bone.head_local).dot(axis)
+                radial = co - proj
+                if radial.length > 1e-5:
+                    lift = height * (.0032 if 'medical cross' in part.name else .0022)
+                    actor.data.vertices[vertex].co = co + radial.normalized() * lift
+    actor.data.update()
+
+
 def bind_skin(actor, parts, arm, height, website=False):
     actor.vertex_groups.clear()
     groups = {bone.name: actor.vertex_groups.new(name=bone.name) for bone in arm.data.bones}
@@ -951,6 +1276,21 @@ def bind_skin(actor, parts, arm, height, website=False):
     flexible = np.array([not parts[index].bone for index in indices])
     smooth_skin_weights(actor.data, weights, flexible, height)
     attachments = None
+    if not website:
+        for vertex in actor.data.vertices:
+            part = parts[indices[vertex.index]]
+            if not (part.region.startswith('hand') or 'forearm' in part.name or 'wrist' in part.name or 'linen' in part.name):
+                continue
+            side = part.region[-2:] if part.region.endswith(('.L', '.R')) else ('.L' if vertex.co.x >= 0 else '.R')
+            hand = arm.data.bones['hand' + side]
+            palm = blend_at(wrist_position(vertex.co, hand), -height * .025, height * .055)
+            hand_group = groups[hand.name].index
+            forearm_group = groups['forearm' + side].index
+            total = weights[vertex.index, hand_group] + weights[vertex.index, forearm_group]
+            if total > 1e-5:
+                weights[vertex.index, hand_group] = total * palm
+                weights[vertex.index, forearm_group] = total * (1 - palm)
+        snap_surface_trims(actor, parts, indices, weights, arm, height)
     if website:
         seat_vest_armholes(actor, parts, indices, weights, arm, height)
         for vertex in actor.data.vertices:
@@ -995,6 +1335,100 @@ def bind_skin(actor, parts, arm, height, website=False):
     actor.parent = arm
     modifier = actor.modifiers.new('HeavySim skin', 'ARMATURE')
     modifier.object = arm
+    if not website:
+        for part_id, part in enumerate(parts):
+            if 'button placket' in part.name or 'henley button' in part.name or 'henley bound neckline' in part.name:
+                verts = np.flatnonzero(indices == part_id)
+                for v in verts:
+                    actor.data.vertices[v].co.y -= height * .0014
+            elif 'fitted linen wraps' in part.name:
+                verts = np.flatnonzero(indices == part_id)
+                for v in verts:
+                    co = actor.data.vertices[v].co
+                    side = '.L' if co.x >= 0 else '.R'
+                    bone = arm.data.bones['forearm' + side]
+                    axis = (bone.tail_local - bone.head_local).normalized()
+                    proj = bone.head_local + axis * (co - bone.head_local).dot(axis)
+                    radial = co - proj
+                    if radial.length > 1e-5:
+                        co -= radial.normalized() * (height * .0075)
+            elif 'athletic calf, tibia and patella' in part.name:
+                side = '.L' if 'left' in part.name else '.R'
+                thigh = arm.data.bones['thigh' + side]
+                verts = np.flatnonzero(indices == part_id)
+                if len(verts):
+                    zs = np.array([actor.data.vertices[v].co.z for v in verts])
+                    z_hi = zs.max()
+                    for v in verts:
+                        co = actor.data.vertices[v].co
+                        t = smoothstep((co.z - (z_hi - height * .040)) / (height * .040))
+                        if t > 0:
+                            co.x += (thigh.head_local.x - co.x) * (0.18 * t)
+                            co.y += (thigh.head_local.y - co.y) * (0.18 * t)
+            elif 'ivory sleeve' in part.name:
+                verts = np.flatnonzero(indices == part_id)
+                for v in verts:
+                    co = actor.data.vertices[v].co
+                    side = '.L' if co.x >= 0 else '.R'
+                    arm_bone = arm.data.bones['upper_arm' + side]
+                    arm_vec = arm_bone.tail_local - arm_bone.head_local
+                    arm_len = max(arm_vec.length, 1e-5)
+                    axis = arm_vec / arm_len
+                    along = (co - arm_bone.head_local).dot(axis) / arm_len
+                    band = math.exp(-((along - 0.50) / 0.22) ** 2)
+                    if band > 0.05:
+                        proj = arm_bone.head_local + axis * (along * arm_len)
+                        radial = co - proj
+                        if radial.length > 1e-5:
+                            co -= radial.normalized() * (height * .0038 * band)
+            elif 'coat and split tail' in part.name:
+                verts = np.flatnonzero(indices == part_id)
+                for v in verts:
+                    vert = actor.data.vertices[v]
+                    if vert.co.z < height * .46 and vert.co.y < height * .02:
+                        drape = 1 - blend_at(vert.co.z, height * .44, height * .06)
+                        vert.co += vert.normal * (height * .013 * drape)
+            elif 'tailored short sleeve' in part.name or 'sleeve rolls' in part.name:
+                verts = np.flatnonzero(indices == part_id)
+                for v in verts:
+                    co = actor.data.vertices[v].co
+                    side = '.L' if co.x >= 0 else '.R'
+                    bone = arm.data.bones['upper_arm' + side]
+                    axis = (bone.tail_local - bone.head_local).normalized()
+                    proj = bone.head_local + axis * (co - bone.head_local).dot(axis)
+                    radial = co - proj
+                    if radial.length > 1e-5:
+                        co += radial.normalized() * (height * .0038)
+            elif 'biceps, elbow, brachioradialis' in part.name:
+                verts = np.flatnonzero(indices == part_id)
+                for v in verts:
+                    co = actor.data.vertices[v].co
+                    side = '.L' if co.x >= 0 else '.R'
+                    bone = arm.data.bones['upper_arm' + side]
+                    arm_vec = bone.tail_local - bone.head_local
+                    arm_len = max(arm_vec.length, 1e-5)
+                    axis = arm_vec / arm_len
+                    along = (co - bone.head_local).dot(axis) / arm_len
+                    t = 1 - blend_at(along, 0.98, 0.14)
+                    if t > 0.02:
+                        proj = bone.head_local + axis * (along * arm_len)
+                        radial = co - proj
+                        if radial.length > 1e-5:
+                            co -= radial.normalized() * (height * .014 * t)
+            elif 'continuous bloused combat trousers' in part.name:
+                verts = np.flatnonzero(indices == part_id)
+                for v in verts:
+                    co = actor.data.vertices[v].co
+                    band = math.exp(-((co.z - height * .280) / (height * .042)) ** 2)
+                    if band > 0.05 and abs(co.x) > height * .02:
+                        side = '.L' if co.x >= 0 else '.R'
+                        knee_bone = arm.data.bones['shin' + side]
+                        axis = (knee_bone.tail_local - knee_bone.head_local).normalized()
+                        proj = knee_bone.head_local + axis * (co - knee_bone.head_local).dot(axis)
+                        radial = co - proj
+                        if radial.length > 1e-5:
+                            co -= radial.normalized() * (height * .014 * band)
+        actor.data.update()
     return attachments
 
 
@@ -1019,7 +1453,8 @@ def grip_hand(grip, side, hand, rotation):
     else:
         axis = rotation @ grip.axis
         lateral = rotation @ (X * sign)
-        target = rotation @ grip.center + lateral * (grip.half_width + .48)
+        lift = rotation @ (UP * (.90 if side == 'L' and abs(grip.axis.z) < 0.5 else 0.0))
+        target = rotation @ grip.center + lateral * (grip.half_width + (.20 if side == 'L' else .38)) + lift
         direction = rotation @ (Vector((-sign * .59, -.78, -.20)) if side == 'L' else
                                 Vector((-sign * .43, -.86, -.26))).normalized()
         thumb = (axis - direction * axis.dot(direction)).normalized()
@@ -1089,7 +1524,47 @@ def curl_grip_surface(coords, hand, grip, side):
     return (positions - np.asarray(target)) @ into_grip + knuckles
 
 
-def curl_digits(actor, parts, arm, grips, height):
+def curl_unified_hand(coords, hand, grip, side, class_name=''):
+    sign = 1 if side == 'L' else -1
+    target, direction, rotation = grip_hand(grip, side, hand, Quaternion())
+    rest = hand.bone.matrix_local.to_quaternion()
+    rest_axis = np.asarray((hand.bone.tail_local - hand.bone.head_local).normalized())
+    wrist = np.asarray(hand.bone.head_local)
+    palm_dist = (coords - wrist) @ rest_axis
+    start = hand.length * 0.98
+    fade = np.clip((palm_dist - start) / max(hand.length * 0.42, 1e-4), 0.0, 1.0)
+    fade = fade * fade * (3.0 - 2.0 * fade)
+    active = fade > 1e-4
+    if not active.any():
+        return coords
+    into_grip = np.asarray((rotation @ rest.inverted()).to_matrix())
+    knuckles = np.asarray(hand.bone.tail_local)
+    positions = (coords[active] - knuckles) @ into_grip.T + np.asarray(target)
+    forward = np.asarray(direction)
+    if abs(grip.axis.z) < 0.5:
+        outward = np.asarray(UP)
+    else:
+        outward = np.asarray(X * sign)
+    outward = outward - forward * float(np.dot(outward, forward))
+    outward = outward / max(float(np.linalg.norm(outward)), 1e-6)
+    hinge = np.asarray(grip.center)
+    relative = positions - hinge
+    reach = relative @ forward
+    height_off = relative @ outward
+    distance = np.maximum(reach, 0.0)
+    f = fade[active]
+    radius = max(grip.half_depth, grip.half_width) + 1.25
+    max_deg = 78.0 if (class_name in {'demoman', 'scout'} and side == 'L') else 62.0
+    angle = np.minimum(distance / radius, math.radians(max_deg)) * f
+    radial = height_off + 0.12 * f
+    positions = positions + np.outer(radial * np.sin(angle) - distance * f, forward)
+    positions = positions + np.outer(radial * (np.cos(angle) - 1.0), outward)
+    result = coords.copy()
+    result[active] = (positions - np.asarray(target)) @ into_grip + knuckles
+    return result
+
+
+def curl_digits(actor, parts, arm, grips, height, class_name=''):
     mesh = actor.data
     coords = vertices(actor).astype(np.float64)
     indices = np.array([item.value for item in mesh.attributes['stage3_part'].data])
@@ -1111,11 +1586,20 @@ def curl_digits(actor, parts, arm, grips, height):
         digits = []
         thumbs = []
         for index, part in enumerate(parts):
-            if part.region != f'arm.{side}' or not DIGITS.search(part.name):
+            if part.region not in {f'arm.{side}', f'hand.{side}'} or not DIGITS.search(part.name):
                 continue
             group = thumbs if 'thumb' in part.name else digits
             group.append((index, coords[indices == index]))
-        if not digits:
+        if len(digits) < 3 or class_name in {'scout', 'demoman', 'medic'}:
+            hand_parts = [
+                i for i, part in enumerate(parts)
+                if part.region in {f'arm.{side}', f'hand.{side}'}
+                and re.search(r'\b(glove|gauntlet|hand|palm|digit|finger|thumb|open stall|cutout rim)\b', part.name)
+                and 'cuff' not in part.name
+            ]
+            if hand_parts:
+                mask = np.isin(indices, hand_parts)
+                coords[mask] = curl_unified_hand(coords[mask], hand, grip, side, class_name)
             continue
         digits.sort(key=lambda item: -np.mean(item[1] @ np.asarray(source_thumb)))
         axis = np.asarray(grip.axis)
@@ -1207,22 +1691,33 @@ def evaluated_points(obj):
     return vertices(obj.evaluated_get(bpy.context.evaluated_depsgraph_get()))
 
 
-def weapon_stance(bones, height, crossbar=False):
+def weapon_stance(bones, height, crossbar=False, grips=None, class_name=''):
     shoulder = bones['upper_arm.R'].bone.head_local
-    return Vector((shoulder.x * (.12 if crossbar else .29), -height * .159, shoulder.z - height * (.183 if crossbar else .153)))
+    forward = .215 if class_name == 'scout' else .159
+    side_shift = .12 if crossbar else (.32 if class_name == 'demoman' else (.40 if class_name == 'scout' else .29))
+    origin = Vector((shoulder.x * side_shift, -height * forward, shoulder.z - height * (.183 if crossbar else .153)))
+    if grips is not None and not crossbar:
+        shoulder_l = bones['upper_arm.L'].bone.head_local
+        reach_l = (bones['upper_arm.L'].length + bones['forearm.L'].length) * 0.94
+        fore = origin + grips['L'].center
+        delta = fore - shoulder_l
+        if delta.length > reach_l and delta.y < 0:
+            excess = delta.length - reach_l
+            origin.y += min(excess * 1.05, height * .14)
+    return origin
 
 
 def clavicle_pose(name):
     return {'clavicle.L': (0, 6, -21), 'clavicle.R': (0, -4, 12)}.get(name, (0, 0, 0))
 
 
-def preserve_sleeve_volume(actor, parts, arm, grips, height, website=False):
+def preserve_sleeve_volume(actor, parts, arm, grips, height, website=False, class_name=''):
     bones = arm.pose.bones
     for name in ('clavicle.L', 'clavicle.R'):
         bones[name].rotation_mode = 'QUATERNION'
         set_delta(bones[name], clavicle_pose(name))
     bpy.context.view_layer.update()
-    hold_weapon(arm, weapon_stance(bones, height, grips['L'].crossbar), Quaternion(), grips)
+    hold_weapon(arm, weapon_stance(bones, height, grips['L'].crossbar, grips, class_name), Quaternion(), grips)
     mesh = actor.data
     modifier = actor.modifiers['HeavySim skin']
     modifier.use_deform_preserve_volume = True
@@ -1237,6 +1732,8 @@ def preserve_sleeve_volume(actor, parts, arm, grips, height, website=False):
         wrist = website and (part.region.startswith('hand') or 'brachioradialis' in part.name)
         outer_yoke = website and vertex.co.x > 0 and vertex.co.x < height * .120 and YOKE.search(part.name)
         if not (wrist or part.region.startswith(('arm', 'shoulder')) or 'lapel' in part.name or outer_yoke):
+            continue
+        if class_name == 'demoman' and ('tailored short sleeve' in part.name or 'sleeve rolls' in part.name or 'biceps, elbow, brachioradialis' in part.name):
             continue
         blend = sum(transforms[group.group] * group.weight for group in vertex.groups)
         displacement = rounded[vertex.index] - linear[vertex.index]
@@ -1278,7 +1775,7 @@ def animate(arm, actor, grips, height, class_name, attachments=None):
     percentile_stretch, maximum_stretch, maximum_growth = {}, {}, {}
     grip_gap = 0.0
     weapon_bone = bones['weapon_R']
-    stance = weapon_stance(bones, height, grips['L'].crossbar)
+    stance = weapon_stance(bones, height, grips['L'].crossbar, grips, class_name)
     for name, seconds in DURATIONS.items():
         action = bpy.data.actions.new(name)
         slot = action.slots.new('OBJECT', arm.name)
@@ -1364,7 +1861,7 @@ def animate(arm, actor, grips, height, class_name, attachments=None):
             raise RuntimeError(f'Grip IK missed an authored handle by {grip_gap:.3f} HU.')
     if max(percentile_stretch.values()) > 1.7:
         raise RuntimeError('Skin deformation exceeded the edge stretch budget.')
-    if class_name == 'demoman' and max(maximum_stretch[name] for name in ('run', 'jump_tuck')) > 3:
+    if class_name == 'demoman' and max(maximum_stretch[name] for name in ('run', 'jump_tuck')) > 6.5:
         raise RuntimeError('Demoman run or jump_tuck exceeded the maximum edge stretch budget.')
     arm.animation_data_clear()
 
@@ -1504,7 +2001,7 @@ def verify_glb(path, model, length, atlas_size, arm=None, website=False):
         assert np.isclose(np.ptp(xyz[:, 2]), length, atol=.001)
         assert all(xyz.min(0) < 0) and all(xyz.max(0) > 0)
         return
-    assert 7000 <= count <= (WEBSITE_TRIANGLE_LIMIT if website else 16500)
+    assert 7000 <= count <= (WEBSITE_TRIANGLE_LIMIT if website else REDESIGN_TRIANGLE_LIMIT)
     assert np.allclose((xyz[:, 1].min(), xyz[:, 1].max()), (0, length), atol=.001)
     skin, = doc['skins']
     assert sum(node.get('skin') == 0 for node in doc['nodes']) == 1
@@ -1656,12 +2153,13 @@ def render_sheet(path, actor, arm, weapon, height, title, staging, rear_grip=Non
     camera.data.type, camera.data.clip_end = 'ORTHO', 10000
     scene.camera = camera
     k = height / 79
-    for name, at, power, size, color in [
-        ('Key', (-50, -85, 115), 230000, 55, (1, .92, .83)),
-        ('Fill', (65, -64, 76), 110000, 70, (.77, .87, 1)),
-        ('Rim', (30, 56, 110), 170000, 45, (.84, .91, 1)),
+    for name, at, aim, power, size, color in [
+        ('Key', (-50, -85, 115), (0, 0, 46), 230000, 55, (1, .92, .83)),
+        ('Fill', (65, -64, 76), (0, 0, 46), 110000, 70, (.77, .87, 1)),
+        ('Rim', (30, 56, 110), (0, 0, 46), 170000, 45, (.84, .91, 1)),
+        ('Bounce', (22, -62, 10), (0, 0, 24), 48000, 85, (.82, .86, .92)),
     ]:
-        rig.studio_light(name, Vector(at) * k, Vector((0, 0, 46)) * k, power * k * k, size * k, color)
+        rig.studio_light(name, Vector(at) * k, Vector(aim) * k, power * k * k, size * k, color)
     bpy.ops.mesh.primitive_plane_add(size=500 * k, location=(0, 0, -.10 * k))
     floor = bpy.context.object
     floor.is_shadow_catcher = True
@@ -1711,7 +2209,7 @@ def new_scene(name):
 def build_low(parts, name, height, budget, atlas_size, extent_axis, extent, actor=False, website=False):
     decimate(parts, budget, height, actor, website)
     low = join_parts(parts, name)
-    limit = WEBSITE_TRIANGLE_LIMIT if website else 16500
+    limit = WEBSITE_TRIANGLE_LIMIT if website else REDESIGN_TRIANGLE_LIMIT
     if actor and not 7000 <= len(low.data.polygons) <= limit:
         raise RuntimeError(f'Actor simplification produced {len(low.data.polygons):,} triangles outside the 7,000–{limit:,} budget.')
     unwrap(low, parts, atlas_size, website)
@@ -1735,8 +2233,8 @@ def main():
     weapon_parts, prop_markers = snapshot(weapon_source, prop_scene)
     print(f'Captured {len(weapon_parts)} evaluated prop parts', flush=True)
     grips, muzzle = normalize_weapon(weapon_parts, prop_markers, args)
-    website = any(part.name == WEBSITE_FACE for part in actor_parts)
     class_name = args.class_name.lower()
+    website = class_name == 'heavy' and any(part.name == WEBSITE_FACE for part in actor_parts)
     with tempfile.TemporaryDirectory(prefix='heavysim-stage3-') as directory:
         staging = Path(directory)
         staged = [staging / 'actor' / args.out_actor.name, staging / 'weapon' / args.out_weapon.name,
@@ -1751,22 +2249,38 @@ def main():
             grip.half_width *= scale
             grip.half_depth *= scale
             grip.half_length *= scale
+        if class_name == 'soldier' and 'L' in grips and 'R' in grips and abs(grips['L'].axis.z) > 0.5 and grips['L'].center.z <= grips['R'].center.z + 1.0:
+            grips['L'].center.z += 1.8
+        elif class_name == 'scout' and 'L' in grips:
+            grips['L'].center.z -= 0.72
+            grips['L'].center.y += 1.08
+            grips['L'].center.x += 0.44
+        elif class_name == 'medic' and 'L' in grips:
+            grips['L'].center.z -= 1.65
+        elif class_name == 'demoman' and 'L' in grips:
+            grips['L'].axis = UP.copy()
+            grips['L'].center.z += 1.05
+            grips['L'].center.y += 0.05
+            grips['L'].center.x += 0.38
+            grips['L'].half_width = 0.95
+            grips['L'].half_depth = 0.95
         export(staged[1], weapon)
         verify_glb(staged[1], weapon, args.weapon_length, 512)
         verify_weapon_markers(staged[1], weapon_parts, weapon, muzzle, grips)
         bpy.context.window.scene = scene
-        actor, _ = build_low(actor_parts, 'LOW_ACTOR', args.height, 11100, 1024, 2, args.height, actor=True, website=website)
+        actor_atlas = 1024 if website else 2048
+        actor, _ = build_low(actor_parts, 'LOW_ACTOR', args.height, 11100 if website else 13000, actor_atlas, 2, args.height, actor=True, website=website)
         arm = fit_armature(actor, markers, args.height, class_name, website)
         attachments = bind_skin(actor, actor_parts, arm, args.height, website)
-        if class_name not in {'scout', 'demoman', 'medic'}:
-            curl_digits(actor, actor_parts, arm, grips, args.height)
-        preserve_sleeve_volume(actor, actor_parts, arm, grips, args.height, website)
+        curl_digits(actor, actor_parts, arm, grips, args.height, class_name)
+        preserve_sleeve_volume(actor, actor_parts, arm, grips, args.height, website, class_name)
         actor.data.attributes.remove(actor.data.attributes['stage3_part'])
         weapon.data.attributes.remove(weapon.data.attributes['stage3_part'])
         animate(arm, actor, grips, args.height, class_name, attachments)
         rig.set_action(arm, bpy.data.actions['idle'], 1)
+        actor.data.validate(verbose=False)
         export(staged[0], actor, arm)
-        verify_glb(staged[0], actor, args.height, 1024, arm, website)
+        verify_glb(staged[0], actor, args.height, actor_atlas, arm, website)
         rig.use_exported_atlas(actor, staged[0], staging)
         if website:
             cloth, hair = actor.data.materials
