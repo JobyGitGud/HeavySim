@@ -102,7 +102,7 @@ export class LeaderboardUiController {
 
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && this.activeModal !== 'none') {
-        e.stopPropagation();
+        e.stopImmediatePropagation();
         this.closeModal();
       }
     });
@@ -313,13 +313,21 @@ export class LeaderboardUiController {
     const me = getCachedMe();
     const whoText = me?.authenticated && me.account
       ? me.account.displayName
-      : loadSavedCallsign() || me?.guest?.displayName || 'Guest Heavy';
+      : loadSavedCallsign() || me?.guest?.displayName || '';
+    const hasChosenName =
+      Boolean(me?.authenticated) ||
+      (Boolean(whoText.trim()) && !/^Heavy#\d{4}$/i.test(whoText.trim()));
     const profileBtn = createEl(
       'button',
-      'lb-profile-btn',
-      me?.authenticated ? `Display Name: ${whoText} · Edit` : `Display Name: ${whoText} · Set Name`
+      `lb-profile-btn${hasChosenName ? ' is-set' : ''}${me?.authenticated ? ' is-authed' : ''}`,
+      hasChosenName ? whoText : 'Set Display Name'
     );
     profileBtn.type = 'button';
+    profileBtn.title = me?.authenticated
+      ? 'View career stats & account settings'
+      : hasChosenName
+        ? 'View profile or sign in to save career stats'
+        : 'Set your leaderboard display name or sign in';
     profileBtn.addEventListener('click', () => this.openAccountModal());
 
     const refreshBtn = createEl('button', 'lb-pill-btn', this.isLoadingBoard ? 'Loading...' : 'Refresh');

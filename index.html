@@ -138,14 +138,26 @@
         </section>
 
         <section id="leaderboard" class="lp-section lp-leaderboard-section" aria-label="Global High Scores">
-          <div class="lp-section-head">
-            <span class="lp-kicker">GLOBAL STANDINGS · ANTI-CHEAT VERIFIED</span>
-            <h2>Highest Wave Leaderboard</h2>
-            <p>
-              Every completed run auto-submits to the global board with wave reached, eliminations,
-              tracking accuracy, and total damage. Set a callsign or sign in optionally to claim
-              your name and track career stats.
-            </p>
+          <div class="lp-section-head lp-section-head-row">
+            <div class="lp-section-head-copy">
+              <span class="lp-kicker">GLOBAL STANDINGS · ANTI-CHEAT VERIFIED</span>
+              <h2>Highest Wave Leaderboard</h2>
+              <p>
+                Every completed run auto-submits to the global board with wave reached, eliminations,
+                tracking accuracy, and total damage. Set a callsign or sign in optionally to claim
+                your name and track career stats.
+              </p>
+            </div>
+            <div class="lp-section-head-actions">
+              <button
+                type="button"
+                class="tf2-btn tf2-btn-primary lb-back-play-btn"
+                data-launch-game="play"
+                data-back-to-game-btn
+              >
+                PLAY NOW
+              </button>
+            </div>
           </div>
           <div id="leaderboard-root" class="lb-root"></div>
         </section>

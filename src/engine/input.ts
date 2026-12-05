@@ -15,14 +15,42 @@ interface PointerLockOptions {
   unadjustedMovement?: boolean;
 }
 
+interface NavigatorKeyboard {
+  lock?: (keyCodes?: string[]) => Promise<void>;
+  unlock?: () => void;
+}
+
 const DEG_TO_RAD = Math.PI / 180;
 const MAX_PITCH_RAD = TF2.MAX_PITCH_DEG * DEG_TO_RAD;
 const JUMP_BUFFER_MS = 120;
 const LOCK_SPIKE_WINDOW_MS = 120;
 const LOCK_SPIKE_THRESHOLD = 450;
 
-const PREVENT_DEFAULT_CODES = new Set<string>([
+const KEYBOARD_LOCK_CODES: string[] = [
+  'KeyW',
+  'KeyA',
+  'KeyS',
+  'KeyD',
+  'KeyR',
+  'KeyT',
+  'KeyN',
+  'KeyQ',
+  'KeyF',
+  'KeyP',
+  'KeyH',
+  'KeyJ',
+  'KeyK',
+  'KeyL',
+  'KeyU',
+  'KeyO',
+  'KeyG',
+  'KeyB',
+  'KeyE',
+  'KeyI',
+  'KeyC',
+  'Tab',
   'Space',
+  'Backspace',
   'ArrowUp',
   'ArrowDown',
   'ArrowLeft',
@@ -31,12 +59,62 @@ const PREVENT_DEFAULT_CODES = new Set<string>([
   'ControlRight',
   'ShiftLeft',
   'ShiftRight',
+  'AltLeft',
+  'AltRight',
+  'F1',
+  'F2',
+  'F3',
+  'F4',
+  'F5',
+  'F6',
+  'F7',
+  'F8',
+  'F9',
+  'F10',
+  'F12',
+];
+
+const KEYUP_SUPPRESS_CODES = new Set<string>([
+  'AltLeft',
+  'AltRight',
+  'F10',
+  'ContextMenu',
+  'Tab',
 ]);
 
-/**
- * Exact TF2 / Source Engine raw-input mouse & keyboard controller.
- * Zero smoothing, zero acceleration, zero interpolation.
- */
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+}
+
+function hasOpenModal(): boolean {
+  const modalRoot = document.getElementById('hs-modal-root');
+  return Boolean(modalRoot && modalRoot.childElementCount > 0);
+}
+
+export function toggleDocumentFullscreen(): void {
+  try {
+    if (document.fullscreenElement) {
+      const exitPromise = document.exitFullscreen?.();
+      if (exitPromise && typeof exitPromise.catch === 'function') {
+        exitPromise.catch(() => {
+          void 0;
+        });
+      }
+      return;
+    }
+    const reqPromise = document.documentElement.requestFullscreen?.();
+    if (reqPromise && typeof reqPromise.catch === 'function') {
+      reqPromise.catch(() => {
+        void 0;
+      });
+    }
+  } catch {
+    void 0;
+  }
+}
+
 export class PlayerInput {
   private readonly canvas: HTMLCanvasElement;
   private sensitivity: number;
@@ -47,6 +125,8 @@ export class PlayerInput {
   private pitch = 0;
 
   private pointerLocked = false;
+  private gameplayActive = false;
+  private keyboardLocked = false;
   private rawInputActive = false;
   private lockAcquiredAtMs = 0;
 
@@ -67,13 +147,18 @@ export class PlayerInput {
 
     document.addEventListener('pointerlockchange', this.handlePointerLockChange);
     document.addEventListener('pointerlockerror', this.handlePointerLockError);
+    document.addEventListener('fullscreenchange', this.handleFullscreenChange);
     document.addEventListener('mousemove', this.handleMouseMove);
-    window.addEventListener('keydown', this.handleKeyDown);
-    window.addEventListener('keyup', this.handleKeyUp);
-    window.addEventListener('mousedown', this.handleMouseDown);
+    window.addEventListener('keydown', this.handleKeyDown, true);
+    window.addEventListener('keyup', this.handleKeyUp, true);
+    window.addEventListener('mousedown', this.handleMouseDown, true);
     window.addEventListener('mouseup', this.handleMouseUp);
+    window.addEventListener('auxclick', this.handleAuxClick, true);
+    window.addEventListener('wheel', this.handleWheel, { passive: false, capture: true });
+    window.addEventListener('contextmenu', this.handleContextMenu, true);
+    window.addEventListener('selectstart', this.handleSelectStart, true);
+    window.addEventListener('dragstart', this.handleSelectStart, true);
     window.addEventListener('blur', this.handleWindowBlur);
-    this.canvas.addEventListener('contextmenu', this.handleContextMenu);
   }
 
   public setSensitivity(sensitivity: number): void {
@@ -90,6 +175,17 @@ export class PlayerInput {
 
   public setOnLockChange(callback: ((locked: boolean) => void) | null): void {
     this.onLockChange = callback;
+  }
+
+  public setGameplayActive(active: boolean): void {
+    this.gameplayActive = active;
+    if (active) {
+      const activeEl = document.activeElement;
+      if (activeEl instanceof HTMLElement && activeEl !== document.body && activeEl !== this.canvas) {
+        activeEl.blur();
+      }
+    }
+    this.syncKeyboardLock();
   }
 
   public requestLock(): void {
@@ -116,7 +212,6 @@ export class PlayerInput {
             this.requestLockFallback();
           });
       } else {
-        // Older synchronous return without throwing — assume options accepted if lock succeeds
         this.rawInputActive = true;
       }
     } catch {
@@ -130,11 +225,11 @@ export class PlayerInput {
       const maybePromise = this.canvas.requestPointerLock() as unknown as Promise<void> | void;
       if (maybePromise && typeof (maybePromise as Promise<void>).catch === 'function') {
         (maybePromise as Promise<void>).catch(() => {
-          // User canceled or browser blocked pointer lock
+          void 0;
         });
       }
     } catch {
-      // Ignore fallback errors
+      void 0;
     }
   }
 
@@ -143,7 +238,7 @@ export class PlayerInput {
       try {
         document.exitPointerLock();
       } catch {
-        // Ignore exit errors
+        void 0;
       }
     }
   }
@@ -210,18 +305,25 @@ export class PlayerInput {
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.gameplayActive = false;
     this.clearKeys();
+    this.unlockKeyboard();
     this.exitLock();
 
     document.removeEventListener('pointerlockchange', this.handlePointerLockChange);
     document.removeEventListener('pointerlockerror', this.handlePointerLockError);
+    document.removeEventListener('fullscreenchange', this.handleFullscreenChange);
     document.removeEventListener('mousemove', this.handleMouseMove);
-    window.removeEventListener('keydown', this.handleKeyDown);
-    window.removeEventListener('keyup', this.handleKeyUp);
-    window.removeEventListener('mousedown', this.handleMouseDown);
+    window.removeEventListener('keydown', this.handleKeyDown, true);
+    window.removeEventListener('keyup', this.handleKeyUp, true);
+    window.removeEventListener('mousedown', this.handleMouseDown, true);
     window.removeEventListener('mouseup', this.handleMouseUp);
+    window.removeEventListener('auxclick', this.handleAuxClick, true);
+    window.removeEventListener('wheel', this.handleWheel, { capture: true });
+    window.removeEventListener('contextmenu', this.handleContextMenu, true);
+    window.removeEventListener('selectstart', this.handleSelectStart, true);
+    window.removeEventListener('dragstart', this.handleSelectStart, true);
     window.removeEventListener('blur', this.handleWindowBlur);
-    this.canvas.removeEventListener('contextmenu', this.handleContextMenu);
   }
 
   private static wrapYaw(yaw: number): number {
@@ -229,6 +331,49 @@ export class PlayerInput {
     while (y > Math.PI) y -= Math.PI * 2;
     while (y < -Math.PI) y += Math.PI * 2;
     return y;
+  }
+
+  private shouldSuppressBrowserEvents(target: EventTarget | null): boolean {
+    if (this.disposed) return false;
+    if (this.pointerLocked) return true;
+    if (!this.gameplayActive) return false;
+    if (isEditableTarget(target) || hasOpenModal()) return false;
+    return true;
+  }
+
+  private syncKeyboardLock(): void {
+    const kb = (navigator as Navigator & { keyboard?: NavigatorKeyboard }).keyboard;
+    if (!kb) return;
+    const shouldLock =
+      !this.disposed &&
+      this.gameplayActive &&
+      document.fullscreenElement !== null;
+    if (shouldLock && !this.keyboardLocked) {
+      this.keyboardLocked = true;
+      try {
+        const res = kb.lock?.(KEYBOARD_LOCK_CODES);
+        if (res && typeof res.catch === 'function') {
+          res.catch(() => {
+            this.keyboardLocked = false;
+          });
+        }
+      } catch {
+        this.keyboardLocked = false;
+      }
+    } else if (!shouldLock) {
+      this.unlockKeyboard();
+    }
+  }
+
+  private unlockKeyboard(): void {
+    if (!this.keyboardLocked) return;
+    this.keyboardLocked = false;
+    const kb = (navigator as Navigator & { keyboard?: NavigatorKeyboard }).keyboard;
+    try {
+      kb?.unlock?.();
+    } catch {
+      void 0;
+    }
   }
 
   private readonly handlePointerLockChange = (): void => {
@@ -243,6 +388,8 @@ export class PlayerInput {
       this.clearKeys();
     }
 
+    this.syncKeyboardLock();
+
     if (changed && this.onLockChange) {
       this.onLockChange(nowLocked);
     }
@@ -252,13 +399,16 @@ export class PlayerInput {
     this.rawInputActive = false;
   };
 
+  private readonly handleFullscreenChange = (): void => {
+    this.syncKeyboardLock();
+  };
+
   private readonly handleMouseMove = (e: MouseEvent): void => {
     if (!this.pointerLocked) return;
 
     const dx = e.movementX;
     const dy = e.movementY;
 
-    // Guard against Chromium's single-frame pointer-lock acquisition spike
     if (
       performance.now() - this.lockAcquiredAtMs <= LOCK_SPIKE_WINDOW_MS &&
       (Math.abs(dx) > LOCK_SPIKE_THRESHOLD || Math.abs(dy) > LOCK_SPIKE_THRESHOLD)
@@ -272,11 +422,20 @@ export class PlayerInput {
   };
 
   private readonly handleKeyDown = (e: KeyboardEvent): void => {
-    if (!this.pointerLocked) return;
-
-    if (PREVENT_DEFAULT_CODES.has(e.code)) {
-      e.preventDefault();
+    if (this.shouldSuppressBrowserEvents(e.target)) {
+      if (e.code === 'F11') {
+        e.preventDefault();
+        if (!e.repeat) {
+          toggleDocumentFullscreen();
+        }
+        return;
+      }
+      if (e.code !== 'Escape') {
+        e.preventDefault();
+      }
     }
+
+    if (!this.pointerLocked) return;
 
     if (e.code === 'Space' && !e.repeat) {
       this.jumpBufferedUntilMs = performance.now() + JUMP_BUFFER_MS;
@@ -287,9 +446,22 @@ export class PlayerInput {
 
   private readonly handleKeyUp = (e: KeyboardEvent): void => {
     this.keysDown.delete(e.code);
+
+    if (
+      this.shouldSuppressBrowserEvents(e.target) &&
+      e.code !== 'Escape' &&
+      e.code !== 'F11' &&
+      (KEYUP_SUPPRESS_CODES.has(e.code) || e.ctrlKey || e.altKey || e.metaKey)
+    ) {
+      e.preventDefault();
+    }
   };
 
   private readonly handleMouseDown = (e: MouseEvent): void => {
+    if (this.shouldSuppressBrowserEvents(e.target) && e.button !== 0) {
+      e.preventDefault();
+    }
+
     if (!this.pointerLocked) return;
 
     if (e.button === 0) {
@@ -307,11 +479,32 @@ export class PlayerInput {
     }
   };
 
+  private readonly handleAuxClick = (e: MouseEvent): void => {
+    if (this.shouldSuppressBrowserEvents(e.target)) {
+      e.preventDefault();
+    }
+  };
+
+  private readonly handleWheel = (e: WheelEvent): void => {
+    if (this.shouldSuppressBrowserEvents(e.target)) {
+      e.preventDefault();
+    }
+  };
+
   private readonly handleWindowBlur = (): void => {
     this.clearKeys();
+    this.unlockKeyboard();
   };
 
   private readonly handleContextMenu = (e: MouseEvent): void => {
-    e.preventDefault();
+    if (e.target === this.canvas || this.shouldSuppressBrowserEvents(e.target)) {
+      e.preventDefault();
+    }
+  };
+
+  private readonly handleSelectStart = (e: Event): void => {
+    if (this.shouldSuppressBrowserEvents(e.target)) {
+      e.preventDefault();
+    }
   };
 }

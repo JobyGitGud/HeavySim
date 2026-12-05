@@ -13,7 +13,7 @@ import type {
   HudSnapshot,
   KillfeedEntry,
 } from './types';
-import { PlayerInput } from './engine/input';
+import { PlayerInput, toggleDocumentFullscreen } from './engine/input';
 import { PlayerPhysics } from './engine/physics';
 import { initSimWasm, raycastWorldSim, syncWorldColliders, type SimRayHit } from './engine/simWasm';
 import { MinigunController, sampleSpreadDirection } from './weapons/minigun';
@@ -304,7 +304,7 @@ export class HeavyArenaGame {
     window.addEventListener('resize', this.handleResize);
     window.addEventListener('keydown', this.handleGlobalKeyDown);
     window.addEventListener('beforeunload', this.handleBeforeUnload);
-    window.addEventListener('pagehide', this.handleBeforeUnload);
+    window.addEventListener('pagehide', this.handlePageHide);
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
     this.canvas.addEventListener('mousedown', this.handleCanvasMouseDown);
 
@@ -369,6 +369,7 @@ export class HeavyArenaGame {
     this.runSubmitted = false;
     this.runSessionPromise = startRunSession();
     this.mode = 'playing';
+    this.input.setGameplayActive(true);
     this.hud.setGameOverSubmissionState({
       state: 'idle',
       message: 'Auto-submitting run to global leaderboard...',
@@ -387,6 +388,7 @@ export class HeavyArenaGame {
     this.sound.unlock();
     this.sound.setMuted(false);
     this.mode = 'playing';
+    this.input.setGameplayActive(true);
     this.input.requestLock();
     this.hud.update(this.buildHudSnapshot());
   }
@@ -394,6 +396,7 @@ export class HeavyArenaGame {
   public pauseGame(): void {
     if (this.mode !== 'playing') return;
     this.mode = 'paused';
+    this.input.setGameplayActive(false);
     this.input.clearKeys();
     this.sound.setMuted(true);
     if (this.input.isLocked()) {
@@ -423,7 +426,15 @@ export class HeavyArenaGame {
     this.applyGraphicsQuality(this.settings.graphicsQuality);
   }
 
-  private handleBeforeUnload = (): void => {
+  private handleBeforeUnload = (e: BeforeUnloadEvent): void => {
+    saveSettings(this.settings);
+    if (this.mode === 'playing') {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  };
+
+  private handlePageHide = (): void => {
     saveSettings(this.settings);
   };
 
@@ -464,8 +475,8 @@ export class HeavyArenaGame {
 
   private handlePointerLockChange(locked: boolean): void {
     if (this.wasPointerLocked && !locked && this.mode === 'playing') {
-      // User pressed ESC or lost pointer lock while playing -> pause cleanly
       this.mode = 'paused';
+      this.input.setGameplayActive(false);
       this.input.clearKeys();
       this.sound.setMuted(true);
     }
@@ -474,11 +485,21 @@ export class HeavyArenaGame {
   }
 
   private handleGlobalKeyDown = (e: KeyboardEvent): void => {
+    if (!document.body.classList.contains('is-arena-active')) return;
+    const activeTag = document.activeElement?.tagName;
+    if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return;
+    const modalRoot = document.getElementById('hs-modal-root');
+    if (modalRoot && modalRoot.childElementCount > 0) return;
+
+    if (e.code === 'F11' && !e.defaultPrevented) {
+      e.preventDefault();
+      if (!e.repeat) {
+        toggleDocumentFullscreen();
+      }
+      return;
+    }
+
     if (e.code === 'Escape') {
-      const activeTag = document.activeElement?.tagName;
-      if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return;
-      const modalRoot = document.getElementById('hs-modal-root');
-      if (modalRoot && modalRoot.childElementCount > 0) return;
       if (this.mode === 'playing') {
         this.pauseGame();
       } else if (this.mode === 'paused') {
@@ -606,7 +627,8 @@ export class HeavyArenaGame {
       },
       yaw,
       this.minigun.isRevved(),
-      this.arena.colliders
+      this.arena.colliders,
+      this.minigun.canStartJumpRev()
     );
     this.input.consumeJumpPressed();
 
@@ -920,6 +942,7 @@ export class HeavyArenaGame {
 
   private triggerGameOver(): void {
     this.mode = 'gameover';
+    this.input.setGameplayActive(false);
     this.input.clearKeys();
     this.sound.setMuted(true);
     if (this.input.isLocked()) {
@@ -1097,7 +1120,7 @@ export class HeavyArenaGame {
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('keydown', this.handleGlobalKeyDown);
     window.removeEventListener('beforeunload', this.handleBeforeUnload);
-    window.removeEventListener('pagehide', this.handleBeforeUnload);
+    window.removeEventListener('pagehide', this.handlePageHide);
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     this.canvas.removeEventListener('mousedown', this.handleCanvasMouseDown);
     this.input.dispose();
