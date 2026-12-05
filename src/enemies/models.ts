@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { EnemyClassId, EnemyClassSpec, EnemyWeaponSlot } from '../types';
+import { createGlbEnemyModel, hasEnemyGlbAsset, preloadEnemyGlbAssets } from './glbAssets';
+
+export { hasEnemyGlbAsset, preloadEnemyGlbAssets };
 
 export const ENEMY_SPECS: Record<EnemyClassId, EnemyClassSpec> = {
   scout: {
@@ -78,6 +81,13 @@ export interface EnemyAnimParts {
   muzzleGlow?: THREE.Mesh;
 }
 
+export type EnemySkelAnimState = 'idle' | 'run' | 'jump_tuck' | 'death';
+
+export interface EnemySkelAnimController {
+  update: (state: EnemySkelAnimState, dt: number, runTimeScale: number, fireKick: number) => void;
+  reset: () => void;
+}
+
 export interface EnemyModelRig {
   group: THREE.Group;
   hitFlashMeshes: THREE.Mesh[];
@@ -85,6 +95,8 @@ export interface EnemyModelRig {
   healthBarFill: THREE.Mesh;
   healthBarGroup: THREE.Group;
   setWeaponSlot: (slot: EnemyWeaponSlot) => void;
+  skelAnim?: EnemySkelAnimController;
+  isGlb?: boolean;
 }
 
 /* ============================================================================
@@ -2513,15 +2525,79 @@ const HP_BG_MAT = new THREE.MeshBasicMaterial({
 });
 HP_BG_MAT.userData.shared = true;
 
-/**
- * Builds a sculpted TF2-style BLU mercenary rig from cached, merged geometry.
- * Feet rest at y = 0; top of head/headgear aligns with ENEMY_SPECS[classId].height.
- * Local forward is +Z.
- */
+function createEnemyHealthBar(height: number): { group: THREE.Group; fill: THREE.Mesh } {
+  const healthBarGroup = new THREE.Group();
+  healthBarGroup.position.set(0, height + 13, 0);
+  healthBarGroup.visible = false;
+
+  const hpBgMesh = new THREE.Mesh(HP_BG_GEO, HP_BG_MAT);
+  hpBgMesh.renderOrder = 20;
+  healthBarGroup.add(hpBgMesh);
+
+  const hpFillMat = new THREE.MeshBasicMaterial({
+    color: 0x4be36d,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const healthBarFill = new THREE.Mesh(HP_FILL_GEO, hpFillMat);
+  healthBarFill.position.set(-HP_BAR_WIDTH * 0.5, 0, 0.3);
+  healthBarFill.renderOrder = 21;
+  healthBarGroup.add(healthBarFill);
+
+  return { group: healthBarGroup, fill: healthBarFill };
+}
+
 export function createEnemyModel(classId: EnemyClassId): EnemyModelRig {
   const spec = ENEMY_SPECS[classId];
-  const tpl = getTemplate(classId);
   const shared = getSharedMaterials();
+
+  if (hasEnemyGlbAsset(classId)) {
+    const glbRig = createGlbEnemyModel(classId, {
+      height: spec.height,
+      createHealthBar: createEnemyHealthBar,
+      createMuzzleGlow: (pos) => {
+        const glowMat = new THREE.MeshBasicMaterial({
+          color: 0xffa83c,
+          transparent: true,
+          opacity: 0,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        });
+        const mesh = new THREE.Mesh(getProtos().ball, glowMat);
+        mesh.position.set(pos[0], pos[1], pos[2]);
+        mesh.scale.set(4.0, 4.0, 5.0);
+        mesh.castShadow = false;
+        mesh.renderOrder = 5;
+        mesh.updateMatrix();
+        mesh.matrixAutoUpdate = false;
+        return mesh;
+      },
+      populateAltWeapons: (secondary, melee) => {
+        const tpl = getTemplate(classId);
+        for (let i = 0; i < tpl.entries.length; i++) {
+          const e = tpl.entries[i];
+          if (e.group !== 'weaponSecondary' && e.group !== 'weaponMelee') continue;
+          const mat: THREE.Material =
+            e.mat === 'cloth' ? tpl.cloth : e.mat === 'skin' ? tpl.skin : shared[e.mat];
+          const mesh = new THREE.Mesh(e.geo, mat);
+          mesh.castShadow = false;
+          mesh.receiveShadow = false;
+          mesh.matrixAutoUpdate = false;
+          if (e.group === 'weaponSecondary') secondary.add(mesh);
+          else melee.add(mesh);
+        }
+      },
+      styleActorMaterial: (mat) => {
+        applyNorthStarShader(mat, { key: 'glb_actor', rimStrength: 0.34, warmLift: 0.14, coolShadow: 0.16 });
+      },
+      styleWeaponMaterial: (mat) => {
+        applyNorthStarShader(mat, { key: 'glb_weapon', rimStrength: 0.42, warmLift: 0.16, coolShadow: 0.18 });
+      },
+    });
+    if (glbRig) return glbRig;
+  }
+
+  const tpl = getTemplate(classId);
   const L = tpl.layout;
 
   const group = new THREE.Group();
@@ -2586,25 +2662,9 @@ export function createEnemyModel(classId: EnemyClassId): EnemyModelRig {
     weaponPivot.add(muzzleGlow);
   }
 
-  // Floating world-space mini health bar above head (hidden at full HP)
-  const healthBarGroup = new THREE.Group();
-  healthBarGroup.position.set(0, spec.height + 13, 0);
-  healthBarGroup.visible = false;
-
-  const hpBgMesh = new THREE.Mesh(HP_BG_GEO, HP_BG_MAT);
-  hpBgMesh.renderOrder = 20;
-  healthBarGroup.add(hpBgMesh);
-
-  const hpFillMat = new THREE.MeshBasicMaterial({
-    color: 0x4be36d,
-    side: THREE.DoubleSide,
-    depthWrite: false,
-  });
-  const healthBarFill = new THREE.Mesh(HP_FILL_GEO, hpFillMat);
-  healthBarFill.position.set(-HP_BAR_WIDTH * 0.5, 0, 0.3);
-  healthBarFill.renderOrder = 21;
-  healthBarGroup.add(healthBarFill);
-
+  const healthBar = createEnemyHealthBar(spec.height);
+  const healthBarGroup = healthBar.group;
+  const healthBarFill = healthBar.fill;
   group.add(healthBarGroup);
 
   const setWeaponSlot = (slot: EnemyWeaponSlot): void => {

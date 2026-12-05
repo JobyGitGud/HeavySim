@@ -296,6 +296,7 @@ export class HudController {
   private chSizeSliderEl!: HTMLInputElement;
   private chSizeReadoutEl!: HTMLSpanElement;
   private chPreviewEl!: HTMLDivElement;
+  private showHitmarkerCheckEl!: HTMLInputElement;
 
   private masterVolSliderEl!: HTMLInputElement;
   private masterVolReadoutEl!: HTMLSpanElement;
@@ -628,6 +629,13 @@ export class HudController {
                   </div>
                   <input id="tf2-ch-size" class="tf2-range" type="range" min="0.6" max="2.0" step="0.05" data-el="ch-size-slider" />
                 </div>
+
+                <div class="setting-row toggle-row">
+                  <label class="tf2-toggle">
+                    <input type="checkbox" data-el="show-hitmarker-check" />
+                    <span>Show Hitmarker</span>
+                  </label>
+                </div>
               </section>
 
               <section class="settings-section">
@@ -829,6 +837,7 @@ export class HudController {
     this.chSizeSliderEl = q('ch-size-slider');
     this.chSizeReadoutEl = q('ch-size-readout');
     this.chPreviewEl = q('ch-preview');
+    this.showHitmarkerCheckEl = q('show-hitmarker-check');
 
     this.masterVolSliderEl = q('master-vol-slider');
     this.masterVolReadoutEl = q('master-vol-readout');
@@ -1100,6 +1109,10 @@ export class HudController {
       }
     });
 
+    this.listen(this.showHitmarkerCheckEl, 'change', () => {
+      this.emitSettingsUpdate({ showHitmarker: this.showHitmarkerCheckEl.checked });
+    });
+
     this.listen(this.masterVolSliderEl, 'input', () => {
       const val = parseFloat(this.masterVolSliderEl.value);
       if (Number.isFinite(val)) {
@@ -1192,6 +1205,13 @@ export class HudController {
     }
     this.chSizeSliderEl.value = sizeStr;
     this.chSizeReadoutEl.textContent = `${sizeStr}x`;
+    this.showHitmarkerCheckEl.checked = clean.showHitmarker;
+    if (!clean.showHitmarker) {
+      this.lastHitOpacity = '0';
+      this.lastKillOpacity = '0';
+      this.hitmarkerEl.style.opacity = '0';
+      this.killmarkerEl.style.opacity = '0';
+    }
 
     // Sync Graphics Quality selector
     for (const btn of this.gfxBtns) {
@@ -1437,8 +1457,7 @@ export class HudController {
       }
     }
 
-    // 6. Hitmarker & Killmarker
-    const hitA = Math.max(0, Math.min(1, snapshot.hitmarkerAlpha));
+    const hitA = this.settings.showHitmarker ? Math.max(0, Math.min(1, snapshot.hitmarkerAlpha)) : 0;
     const hitOpacityStr = hitA > 0.01 ? hitA.toFixed(2) : '0';
     if (this.lastHitOpacity !== hitOpacityStr) {
       this.lastHitOpacity = hitOpacityStr;
@@ -1452,7 +1471,7 @@ export class HudController {
       }
     }
 
-    const killA = Math.max(0, Math.min(1, snapshot.killmarkerAlpha));
+    const killA = this.settings.showHitmarker ? Math.max(0, Math.min(1, snapshot.killmarkerAlpha)) : 0;
     const killOpacityStr = killA > 0.01 ? killA.toFixed(2) : '0';
     if (this.lastKillOpacity !== killOpacityStr) {
       this.lastKillOpacity = killOpacityStr;

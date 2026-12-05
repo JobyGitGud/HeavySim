@@ -18,6 +18,7 @@ export interface GameSettings {
   crosshairStyle: CrosshairStyle;
   crosshairColor: string;
   crosshairSize: number;
+  showHitmarker: boolean;
   combatTextBatching: boolean;
   screenShake: boolean;
   graphicsQuality: GraphicsQuality;
@@ -37,6 +38,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   crosshairStyle: 'tf2-classic',
   crosshairColor: '#5dff7b',
   crosshairSize: 1.0,
+  showHitmarker: true,
   combatTextBatching: true,
   screenShake: true,
   graphicsQuality: 'balanced',
