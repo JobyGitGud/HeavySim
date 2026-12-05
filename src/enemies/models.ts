@@ -2555,9 +2555,9 @@ export function createEnemyModel(classId: EnemyClassId): EnemyModelRig {
     const glbRig = createGlbEnemyModel(classId, {
       height: spec.height,
       createHealthBar: createEnemyHealthBar,
-      createMuzzleGlow: (pos) => {
+      createMuzzleGlow: (pos, color) => {
         const glowMat = new THREE.MeshBasicMaterial({
-          color: 0xffa83c,
+          color,
           transparent: true,
           opacity: 0,
           depthWrite: false,
@@ -2572,19 +2572,26 @@ export function createEnemyModel(classId: EnemyClassId): EnemyModelRig {
         mesh.matrixAutoUpdate = false;
         return mesh;
       },
-      populateAltWeapons: (secondary, melee) => {
+      populateAltWeapons: (primary, secondary, melee, glbSlot) => {
         const tpl = getTemplate(classId);
         for (let i = 0; i < tpl.entries.length; i++) {
           const e = tpl.entries[i];
-          if (e.group !== 'weaponSecondary' && e.group !== 'weaponMelee') continue;
+          const target =
+            e.group === 'weapon' && glbSlot !== 'primary'
+              ? primary
+              : e.group === 'weaponSecondary' && glbSlot !== 'secondary'
+                ? secondary
+                : e.group === 'weaponMelee' && glbSlot !== 'melee'
+                  ? melee
+                  : null;
+          if (!target) continue;
           const mat: THREE.Material =
             e.mat === 'cloth' ? tpl.cloth : e.mat === 'skin' ? tpl.skin : shared[e.mat];
           const mesh = new THREE.Mesh(e.geo, mat);
           mesh.castShadow = false;
           mesh.receiveShadow = false;
           mesh.matrixAutoUpdate = false;
-          if (e.group === 'weaponSecondary') secondary.add(mesh);
-          else melee.add(mesh);
+          target.add(mesh);
         }
       },
       styleActorMaterial: (mat) => {

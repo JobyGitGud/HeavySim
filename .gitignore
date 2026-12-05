@@ -6,3 +6,5 @@ rust/heavysim-wasm/target/
 *.log
 .DS_Store
 Thumbs.db
+
+assets-src/blender/classes/
