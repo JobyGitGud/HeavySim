@@ -1696,7 +1696,7 @@ function buildSoldier(s: Sculptor): ClassLayout {
     neckBase: 28.5,
   });
   faceFeature(s, p.ball, new THREE.Vector3(0, 33.1, 3.55), [1.7, 1.15, 1.3], faceRect(0.4, 0.6, 0.04, 0.24));
-  s.put(p.helmet, 'metal', C.helmet, [0, 42.3, 0.15], [6.3, 11, 6.9], [0.13, 0, 0]);
+  s.put(p.helmet, 'metal', C.helmet, [0, 43.1, 0.15], [6.3, 10.6, 6.9], [0.04, 0, 0]);
 
   const WP: V3 = [9.8, 30.8, 1.0];
   const shoulderR: V3 = [10.3, 25.6, 0];
@@ -1716,13 +1716,12 @@ function buildSoldier(s: Sculptor): ClassLayout {
   buildArm(s, 'rightArm', { ...arm, shoulder: shoulderR, hand: add3(WP, [0, -5.0, 4.0]), pole: [0.7, -1, 0.1] }, 'soldier');
   buildArm(s, 'leftArm', { ...arm, shoulder: shoulderL, hand: add3(WP, [-0.8, -6.0, 11.0]), pole: [-0.6, -1, -0.2] }, 'soldier');
 
-  // Olive-drab Rocket Launcher on the right shoulder
   s.at('weapon');
-  s.seg(p.cyl, 'metal', C.olive, [0, 0, -13], [0, 0, 17], 3.0);
-  s.seg(p.bell, 'metal', C.darkSteel, [0, 0, -13], [0, 0, -18.5], 3.0);
-  s.seg(p.cyl, 'metal', C.darkSteel, [0, 0, 16], [0, 0, 18], 3.35);
-  s.ringAligned('metal', C.darkSteel, [0, 0, 18.1], [0, 0, 1], 3.1, 1.5);
-  s.seg(p.frustum, 'metal', C.brass, [0, 0, 17.4], [0, 0, 20.6], 1.55);
+  s.seg(p.cyl, 'metal', C.olive, [0, 0, -13], [0, 0, 14], 3.0);
+  s.seg(p.frustum, 'metal', C.darkSteel, [0, 0, -13], [0, 0, -17.5], 2.95);
+  s.seg(p.bell, 'metal', C.darkSteel, [0, 0, 13.5], [0, 0, 18.8], 3.0);
+  s.ringAligned('metal', C.steel, [0, 0, 18.8], [0, 0, 1], 4.35, 0.9);
+  s.seg(p.frustum, 'metal', C.brass, [0, 0, 16.5], [0, 0, 21.2], 1.65);
   for (const z of [-7, 4, 11]) s.band('metal', C.oliveDark, [0, 0, z], [0, 0, 1], 3.12, 1.3);
   s.seg(p.cylLo, 'matte', C.black, [0, -2.6, 4.6], [0, -7.0, 3.6], 0.95);
   s.put(p.torusThin, 'metal', C.darkSteel, [0, -3.7, 5.9], [1.1, 1.1, 1.5], [0, Math.PI / 2, 0]);

@@ -2195,8 +2195,8 @@ export class EnemyManager {
       const airBlend = 1 - Math.exp(-10 * dt);
       const airDamp = Math.exp(-8 * dt);
       if (enemy.crouchTucked) {
-        leftLeg.rotation.x = 0.94;
-        rightLeg.rotation.x = 0.84;
+        leftLeg.rotation.x = -0.94;
+        rightLeg.rotation.x = -0.84;
         leftArm.rotation.x = -0.32;
         rightArm.rotation.x = -0.36;
         torso.position.y = restY - 4.2;
