@@ -12,6 +12,8 @@ import imbuf
 import numpy as np
 from bpy_extras.mesh_utils import mesh_linked_uv_islands
 from mathutils import Matrix, Quaternion, Vector
+from mathutils.bvhtree import BVHTree
+from mathutils.geometry import barycentric_transform
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -34,6 +36,12 @@ COAT_PANEL = re.compile(r'\b(coat|trench(?:coat)?|skirt|tails?|back vent|front f
 LEG_PART = re.compile(r'\b(trousers?|leg|knee|thigh|shin|cargo)\b')
 FACE = re.compile(r'\b(face|sculpted head|head sculpt|continuous.*head|high.resolution.*sculpt)\b')
 
+WEBSITE_FACE = 'continuous high resolution face and neck sculpt'
+HAIR = re.compile(r'hair|fore[ -]?lock|hair[ -]?lock', re.I)
+HAND = re.compile(r'\b(palm|glove|fingerless|finger|thumb|wrist strap|leather cutout rim)\b')
+YOKE = re.compile(r'vest canvas|vest (?:front facing|collar)|collar stitched facing|undershirt')
+WEBSITE_TRIANGLE_LIMIT = 42000
+
 
 @dataclass
 class Part:
@@ -55,6 +63,7 @@ class Grip:
     half_width: float
     half_depth: float
     half_length: float
+    crossbar: bool = False
 
 
 def arguments():
@@ -126,8 +135,13 @@ def snapshot(source, target, floor_limit=None):
         for member in collection.all_objects:
             collection_names.setdefault(member.name, []).append(collection.name.lower())
     for obj in source.objects:
-        if obj.type == 'EMPTY' and obj.name.lower().startswith('stage3.'):
-            markers[obj.name[7:].lower()] = obj.matrix_world.translation.copy()
+        if obj.type == 'EMPTY':
+            name = obj.name.lower()
+            aliases = {'gripmain': 'grip', 'gripfore': 'support_grip', 'muzzle': 'muzzle'}
+            if name.startswith('stage3.'):
+                markers[name[7:]] = obj.matrix_world.translation.copy()
+            elif name in aliases:
+                markers.setdefault(aliases[name], obj.matrix_world.translation.copy())
         collections = ' '.join(collection_names.get(obj.name, ()))
         if obj.type not in {'MESH', 'CURVE', 'SURFACE', 'FONT'} or obj.hide_render:
             continue
@@ -220,6 +234,9 @@ def normalize_weapon(parts, markers, args):
             direction.negate()
     else:
         raise ValueError('Set --weapon-forward or provide a muzzle mesh or stage3.muzzle marker.')
+    wraps = named_centers(parts, r'^(rear control|forward carry) grip wrap$')
+    wraps = {p.name.split()[0]: (p, center) for p, center in wraps}
+    crossbar = set(wraps) == {'rear', 'forward'}
     grips = named_centers(parts, r'\b(pistol grip|control grip|wood handle|trigger grip)\b(?!.*\b(base|panel|stitch|rib|edge|pin)\b)')
     grips.sort(key=lambda item: item[1].dot(direction))
     grip = Vector(args.grip) if args.grip else markers.get('grip')
@@ -233,38 +250,58 @@ def normalize_weapon(parts, markers, args):
     support = Vector(args.support_grip) if args.support_grip else markers.get('support_grip')
     if support is None:
         support = supports[0][1] if supports else grips[-1][1] if len(grips) > 1 else None
-    twist = math.atan2(FORWARD.y, FORWARD.x) - math.atan2(direction.y, direction.x)
-    rotation = Matrix.Rotation(twist, 4, 'Z')
+    if crossbar:
+        rotation = Matrix(((-direction.y, direction.x, 0, 0), (-direction.x, -direction.y, 0, 0),
+                           (0, 0, 1, 0), (0, 0, 0, 1)))
+    else:
+        twist = math.atan2(FORWARD.y, FORWARD.x) - math.atan2(direction.y, direction.x)
+        rotation = Matrix.Rotation(twist, 4, 'Z')
     long_axis = np.asarray(direction)
     length = float(np.ptp(coords @ long_axis))
     transform = Matrix.Scale(args.weapon_length / length, 4) @ rotation @ Matrix.Translation(-grip)
     for part in parts:
         part.high.matrix_world = transform @ part.high.matrix_world
-    def profile(part, center):
+    def profile(part, center, authored_axis=None):
         center = transform @ center
         if part is None:
             scale = args.height / 79
             return Grip(center, UP.copy(), .85 * scale, 1.2 * scale, 2.5 * scale)
         points = vertices(part.high)
-        axis = Vector((0, *np.linalg.eigh(np.cov(points[:, 1:].T))[1][:, -1]))
+        axis = authored_axis if authored_axis is not None else Vector((0, *np.linalg.eigh(np.cov(points[:, 1:].T))[1][:, -1]))
         if axis.z < 0:
             axis.negate()
-        depth = axis.cross(X)
-        widths = [np.ptp(points @ np.asarray(direction)) / 2 for direction in (X, depth, axis)]
-        return Grip(center, axis, *widths)
+        width = UP.cross(axis).normalized() if authored_axis is not None else X
+        depth = axis.cross(width)
+        widths = [np.ptp(points @ np.asarray(direction)) / 2 for direction in (width, depth, axis)]
+        return Grip(center, axis, *widths, crossbar=authored_axis is not None)
 
     front_grip = supports[0][0] if supports else grips[-1][0] if len(grips) > 1 else None
     if support is None:
         support = grip + direction * length * .20 + UP * (2 * length / args.weapon_length)
-    return {'R': profile(grips[0][0] if grips else None, grip), 'L': profile(front_grip, support)}
+    if crossbar:
+        profiles = {'R': profile(wraps['rear'][0], grip, FORWARD.copy()),
+                    'L': profile(wraps['forward'][0], support, X.copy())}
+    else:
+        profiles = {'R': profile(grips[0][0] if grips else None, grip), 'L': profile(front_grip, support)}
+    return profiles, transform @ front if front is not None else None
 
 
-def classify(part, height):
+def classify(part, height, website):
     lo, hi = bounds(vertices(part.high))
     middle = (lo + hi) / 2
     side = '.L' if middle.x >= 0 else '.R'
     name, collection = part.name, part.collection
-    if abs(middle.x) > height * .07 and middle.z > height * .40 and (
+    if website and name == WEBSITE_FACE:
+        part.region = 'face'
+    elif website and HAIR.search(name):
+        part.bone = 'head'
+    elif website and HAND.search(name) and name.startswith(('right ', 'left ')):
+        part.region = 'hand' + side
+    elif website and re.search(r'\b(boot upper|boot eyelet|boot tongue|lace end)\b', name):
+        part.bone = 'foot' + side
+    elif website and re.search(r'\b(undershirt|vest|collar)\b', name):
+        part.region = 'torso'
+    elif abs(middle.x) > height * .07 and middle.z > height * .40 and (
             ARM_PART.search(name) or 'sleeves and gauntlets' in collection or 'sleeve insignia' in collection
             or re.search(r'\b(cuff|shoulder seam|shoulder felled seam|shoulder topstitch)\b', name)):
         part.region = 'arm' + side
@@ -292,10 +329,34 @@ def classify(part, height):
         part.region = 'torso'
 
 
-def decimate(parts, budget, height, actor):
+def website_triangle_floor(part):
+    if part.region == 'face':
+        return 5200
+    if HAIR.search(part.name):
+        return 4600 if 'chestnut' in part.name else part.triangles
+    if part.bone == 'head':
+        return 140
+    if part.region.startswith('hand'):
+        if 'fingerless glove' in part.name:
+            return 1100
+        if 'palm with' in part.name:
+            return 380
+        if HAND.search(part.name) and DIGITS.search(part.name):
+            return 130
+        return 100
+    if 'collar' in part.name or 'undershirt' in part.name:
+        return 650
+    if 'vest canvas' in part.name or 'short sleeve' in part.name:
+        return 1100
+    if 'brachioradialis' in part.name or 'cargo trouser' in part.name:
+        return 850
+    return 0
+
+
+def decimate(parts, budget, height, actor, website=False):
     for part in parts:
         if actor:
-            classify(part, height)
+            classify(part, height, website)
         mesh = part.high.data
         mesh.calc_loop_triangles()
         part.triangles = len(mesh.loop_triangles)
@@ -310,6 +371,10 @@ def decimate(parts, budget, height, actor):
         if part.high.matrix_world.to_3x3().determinant() < 0:
             low.data.flip_normals()
         target = min(part.triangles, minimum + round(remainder * part.budget_weight / total_weight))
+        if website:
+            target = min(part.triangles, max(target, website_triangle_floor(part)))
+        if not actor and part.name.startswith('one of six hollow gunmetal barrels'):
+            target = part.triangles
         if target < part.triangles:
             reduction = low.modifiers.new('Surface simplification', 'DECIMATE')
             reduction.ratio = target / part.triangles
@@ -346,7 +411,7 @@ def join_parts(parts, name):
     return low
 
 
-def unwrap(low, parts, size):
+def unwrap(low, parts, size, website=False):
     mesh = low.data
     layer = mesh.uv_layers.new(name='BakeUV', do_init=False)
     mesh.uv_layers.active = layer
@@ -360,7 +425,10 @@ def unwrap(low, parts, size):
     part_ids = np.array([item.value for item in mesh.attributes['stage3_part'].data])
     face_loops = np.array([face.loop_indices[:] for face in mesh.polygons])
     uv = np.array([item.vector[:] for item in layer.uv])
-    portrait_parts = {i for i, part in enumerate(parts) if part.bone == 'head' and FACE.search(part.name)}
+    portrait_parts = {i for i, part in enumerate(parts)
+                      if part.region == 'face' or (
+                          part.bone == 'head' and (website or FACE.search(part.name)))}
+    goal, minimum, maximum = (.26, .24, .28) if website else (.223, .20, .25)
     portrait = np.isin(part_ids[[face.vertices[0] for face in mesh.polygons]], list(portrait_parts))
 
     def triangle_area(coords):
@@ -378,22 +446,21 @@ def unwrap(low, parts, size):
     for faces in mesh_linked_uv_islands(mesh):
         index = part_ids[mesh.polygons[faces[0]].vertices[0]]
         if index in portrait_parts:
-            portrait_islands.append(face_loops[faces].ravel())
+            face_scale = 1.25 if website and parts[index].region == 'face' else 1
+            portrait_islands.append((face_loops[faces].ravel(), face_scale))
     packed = uv
-    for _ in range(4 if portrait_area else 1):
+    for _ in range((10 if website else 4) if portrait_area else 1):
         layout = uv.copy()
-        for loops in portrait_islands:
-            layout[loops] = uv[loops][0] + (uv[loops] - uv[loops][0]) * face_factor
+        for loops, scale in portrait_islands:
+            layout[loops] = uv[loops][0] + (uv[loops] - uv[loops][0]) * (face_factor * scale)
         mesh.uv_layers['BakeUV'].uv.foreach_set('vector', layout.astype(np.float32).ravel())
         rig.pack_uv(2 / size, 'AABB')
         packed = np.array([item.vector[:] for item in mesh.uv_layers['BakeUV'].uv])
         coverage = triangle_area(packed)[portrait].sum()
-        if not portrait_area or .20 <= coverage <= .25:
+        if not portrait_area or minimum <= coverage <= maximum:
             break
-        face_factor *= np.clip(.223 / max(coverage, .005), .67, 1.5)
+        face_factor *= np.clip(goal / max(coverage, .005), .67, 1.5)
     uv = packed
-    if portrait_area:
-        print(f'{low.name}: face UV coverage {coverage:.1%} of the atlas', flush=True)
     overlap = rig.overlapping_uv_faces(uv[face_loops])
     if overlap:
         for i, face_idx in enumerate(overlap):
@@ -402,6 +469,11 @@ def unwrap(low, parts, size):
         rig.pack_uv(2 / size, 'AABB')
         uv = np.array([item.vector[:] for item in mesh.uv_layers['BakeUV'].uv])
         overlap = rig.overlapping_uv_faces(uv[face_loops])
+    if portrait_area:
+        coverage = triangle_area(uv)[portrait].sum()
+        print(f'{low.name}: portrait UV coverage {coverage:.2%} of the atlas', flush=True)
+        if website and not minimum <= coverage <= maximum:
+            raise RuntimeError(f'Portrait UV coverage {coverage:.2%} is outside {minimum:.0%}–{maximum:.0%}.')
     if uv.min() < -1e-6 or uv.max() > 1.000001 or len(overlap) > 12:
         raise RuntimeError(f'{low.name}: BakeUV has {len(overlap)} overlaps, bounds {uv.min():.6f} to {uv.max():.6f}.')
 
@@ -470,7 +542,22 @@ def compact_bake_sources(objects):
     return [source]
 
 
-def bake_atlas(low, parts, size):
+def grade_face_albedo(part):
+    for slot in part.high.material_slots:
+        material = slot.material.copy()
+        slot.material = material
+        tree = material.node_tree
+        color = next(node for node in tree.nodes if node.type == 'BSDF_PRINCIPLED').inputs['Base Color']
+        grade = tree.nodes.new('ShaderNodeVectorMath')
+        grade.operation = 'MULTIPLY_ADD'
+        gain = np.array((1.02, .96, .90))
+        grade.inputs[1].default_value = gain * 1.15
+        grade.inputs[2].default_value = gain * (-.15 * .26)
+        tree.links.new(color.links[0].from_socket, grade.inputs[0])
+        tree.links.new(grade.outputs['Vector'], color)
+
+
+def bake_atlas(low, parts, size, website=False):
     scene = bpy.context.scene
     mesh = low.data
     target = bpy.data.materials.new(low.name + ' · baked PBR')
@@ -486,11 +573,25 @@ def bake_atlas(low, parts, size):
     nodes.active = node
     coords = vertices(low)
     indices = np.array([item.value for item in mesh.attributes['stage3_part'].data])
-    span = max(np.ptp(coords, axis=0)) * 1.6
+    extent = np.ptp(coords, axis=0).max()
+    if website:
+        extent = np.ptp(np.concatenate((coords, part_points(parts))), axis=0).max()
+    cage_extrusion = extent * .0112
+    ray_distance = extent * .04
+    span = extent + 2 * (cage_extrusion + ray_distance) if website else extent * 1.6
     offsets = np.asarray([(i % 8 * span, i // 8 % 8 * span, i // 64 * span) for i in range(len(parts))])
     mesh.vertices.foreach_set('co', (coords + offsets[indices]).astype(np.float32).ravel())
     mesh.update()
     for part, offset in zip(parts, offsets):
+        if website and part.region == 'face':
+            grade_face_albedo(part)
+        if website and HAIR.search(part.name) and 'forelock' in part.name:
+            attr = part.high.data.color_attributes.get('Swept lock recesses')
+            if attr:
+                colors = np.empty(len(attr.data) * 4, dtype=np.float32)
+                attr.data.foreach_get('color', colors)
+                colors[3::4] = 0
+                attr.data.foreach_set('color', colors)
         part.high.matrix_world = Matrix.Translation(offset) @ part.high.matrix_world
     bpy.context.view_layer.update()
     high_collection, = parts[0].high.users_collection
@@ -502,18 +603,26 @@ def bake_atlas(low, parts, size):
         print(f'Bake {low.name} / {channel} · {size} × {size}', flush=True)
         sampling = 2 if kind == 'DIFFUSE' and size == 1024 else 1
         resolution = size * sampling
+        linear_albedo = website and kind == 'DIFFUSE'
         image = bpy.data.images.new(low.name + ' · ' + channel, resolution, resolution,
-                                    alpha=False, is_data=kind != 'DIFFUSE')
+                                    alpha=False, float_buffer=linear_albedo, is_data=kind != 'DIFFUSE')
+        if linear_albedo:
+            image.colorspace_settings.name = 'Linear Rec.709'
         node.image = image
         bpy.ops.object.bake(type=kind, pass_filter={'COLOR'} if kind == 'DIFFUSE' else set(),
                             use_selected_to_active=True, normal_space='TANGENT', use_clear=True,
-                            margin=2 * sampling, margin_type='EXTEND', cage_extrusion=span * 0.007,
-                            max_ray_distance=span * 0.025, uv_layer='BakeUV')
+                            margin=2 * sampling, margin_type='EXTEND', cage_extrusion=cage_extrusion,
+                            max_ray_distance=ray_distance, uv_layer='BakeUV')
         if sampling > 1:
             samples = np.empty(resolution * resolution * 4, dtype=np.float32)
             image.pixels.foreach_get(samples)
             filtered = samples.reshape(size, sampling, size, sampling, 4).mean(axis=(1, 3))
             filtered_image = bpy.data.images.new(image.name + ' · filtered', size, size, alpha=False)
+            if linear_albedo:
+                filtered_image.colorspace_settings.name = 'sRGB'
+                linear = filtered[:, :, :3].clip(min=0)
+                filtered[:, :, :3] = np.where(linear <= .0031308, 12.92 * linear,
+                                              1.055 * linear ** (1 / 2.4) - .055)
             filtered_image.pixels.foreach_set(filtered.ravel())
             node.image = filtered_image
             bpy.data.images.remove(image)
@@ -534,6 +643,14 @@ def bake_atlas(low, parts, size):
             channels = nodes.new('ShaderNodeSeparateColor')
             links.new(texture.outputs['Color'], channels.inputs[0])
             links.new(channels.outputs['Green'], shader.inputs['Roughness'])
+    if website:
+        hair = target.copy()
+        hair.name = low.name + ' · matte hair'
+        hair.node_tree.nodes.get('Principled BSDF').inputs['Specular IOR Level'].default_value = .04
+        mesh.materials.append(hair)
+        for face in mesh.polygons:
+            if HAIR.search(parts[indices[face.vertices[0]]].name):
+                face.material_index = 1
     mesh.vertices.foreach_set('co', coords.astype(np.float32).ravel())
     mesh.update()
     for uv in list(mesh.uv_layers):
@@ -543,7 +660,7 @@ def bake_atlas(low, parts, size):
     return low
 
 
-def fit_armature(actor, markers, height, class_name):
+def fit_armature(actor, markers, height, class_name, website=False):
     lo, hi = bounds(vertices(actor))
     width = (hi.x - lo.x) / 2
     h = height
@@ -561,6 +678,9 @@ def fit_armature(actor, markers, height, class_name):
 
         arms[side] = [limb('shoulder', .43, .010, .771), limb('elbow', .65, .000, .658),
                       limb('wrist', .855, -.029, .537), limb('palm', .946, -.036, .488)]
+        if website:
+            arms[side][2:] = [limb('wrist', .876, -.014, .531),
+                             limb('palm', .941, -.014, .480)]
         if class_name == 'scout':
             arms[side] = [limb('shoulder', .415, -.020, .794), limb('elbow', .617, -.036, .694),
                           limb('wrist', .871, -.054, .580), limb('palm', .929, -.061, .547)]
@@ -585,6 +705,10 @@ def mix_weights(first, second, amount):
     for bone, value in second.items():
         result[bone] = result.get(bone, 0) + value * amount
     return result
+
+
+def wrist_position(vertex, hand):
+    return (vertex - hand.head_local).dot((hand.tail_local - hand.head_local).normalized())
 
 
 def arm_weights(vertex, side, bones, torso, height):
@@ -613,7 +737,7 @@ def leg_weights(z, side, bones, height):
             'shin' + side: lower * (1 - foot), 'foot' + side: lower * foot}
 
 
-def weights_for(vertex, part, arm, height):
+def weights_for(vertex, part, arm, height, website=False):
     if part.bone:
         return {part.bone: 1.0}
     side = '.L' if vertex.x >= 0 else '.R'
@@ -629,6 +753,19 @@ def weights_for(vertex, part, arm, height):
     torso = {'hips': 1 - spine, 'spine': spine * (1 - chest),
             'chest': spine * chest * (1 - neck), 'neck': spine * chest * neck * (1 - head),
             'head': spine * chest * neck * head}
+    sleeve_cap = 'tailored short sleeve' in part.name
+    if website and x > 0 and (YOKE.search(part.name) or sleeve_cap):
+        shoulder = bones['upper_arm' + side].head_local
+        yoke = (blend_at(z, height * .748, height * .051)
+                * blend_at(abs(x), abs(shoulder.x) * .64, height * .057))
+        if sleeve_cap:
+            yoke = max(yoke, blend_at(x, abs(shoulder.x) * 1.07, height * .053))
+        return mix_weights(torso, arm_weights(vertex, side, bones, torso, height), yoke)
+    if region == 'face':
+        skull = blend_at(z, height * .853, height * .027)
+        return {'head': skull, 'neck': 1 - skull}
+    if region.startswith('hand'):
+        return {'hand' + side: 1.0}
     if region.startswith(('arm', 'shoulder')):
         return arm_weights(vertex, side, bones, torso, height)
     if region.startswith(('leg', 'boot')):
@@ -680,16 +817,172 @@ def smooth_skin_weights(mesh, weights, flexible, height):
         weights[connected] += correction * strength[:, None]
 
 
-def bind_skin(actor, parts, arm, height):
+def attachment_surface(part):
+    name = part.name
+    if part.region.startswith('hand'):
+        if 'open stall' in name:
+            return name.split(' beveled open stall')[0] + ' with rounded pad'
+        if 'cutout rim' in name:
+            return name.split()[0] + ' fitted fingerless glove'
+        if 'palm with' not in name:
+            return name.split()[0] + ' palm with broad knuckle base'
+    if 'undershirt folded collar' in name:
+        return 'charcoal undershirt body'
+    if 'vest collar' in name or 'collar stitched facing' in name:
+        return 'vest canvas main sewn shell'
+    if re.search(r'breast pocket|pocket pleat|vest placket button|vest front facing|vest bottom hem', name):
+        return 'vest canvas main sewn shell'
+    if re.search(r'cargo pocket|cargo flap|trouser seam', name):
+        return 'cargo trouser leg and sculpted folds'
+    if re.search(r'lac(e|ing)|boot eyelet', name) and 'boot upper' not in name:
+        return 'laced leather boot upper with forward toe'
+    if 'buckle' in name and 'chest' not in name:
+        return 'heavy leather belt'
+    if re.search(r'bandolier welt|cartridge|chest buckle', name):
+        return 'continuous cross-body bandolier strap'
+    return None
+
+
+def skin_attachments(actor, parts, part_ids, height):
+    points = vertices(actor)
+    coordinates = points.tolist()
+    faces = np.array([face.vertices[:] for face in actor.data.polygons])
+    face_parts = part_ids[faces[:, 0]]
+    names = [attachment_surface(part) for part in parts]
+    surfaces = {}
+    for name in set(names) - {None}:
+        hosts = [i for i, part in enumerate(parts) if part.name.split('.')[0] == name]
+        if hosts:
+            triangles = faces[np.isin(face_parts, hosts)]
+            surfaces[name] = triangles, BVHTree.FromPolygons(coordinates, triangles.tolist(), all_triangles=True)
+    basis = (X, Vector((0, 1, 0)), UP)
+    attached, faces, barycentric, distances = [], [], [], []
+    for part_id, name in enumerate(names):
+        if name not in surfaces:
+            continue
+        triangles, surface = surfaces[name]
+        for vertex in np.flatnonzero(part_ids == part_id):
+            nearest, _, face, distance = surface.find_nearest(points[vertex], height * .012)
+            if nearest is None:
+                continue
+            triangle = triangles[face]
+            axes = [Vector(points[j]) for j in triangle]
+            weights = barycentric_transform(nearest, *axes, *basis)
+            attached.append(vertex)
+            faces.append(triangle)
+            barycentric.append(weights[:])
+            distances.append(distance)
+    return np.array(attached), np.array(faces), np.array(barycentric), np.array(distances)
+
+
+def attachment_distances(points, attached, triangles, barycentric):
+    surface = np.einsum('ijk,ij->ik', points[triangles], barycentric)
+    return np.linalg.norm(points[attached] - surface, axis=1)
+
+
+def seat_vest_armholes(actor, parts, indices, weights, arm, height):
+    points = vertices(actor)
+    coordinates = points.tolist()
+    faces = np.array([face.vertices[:] for face in actor.data.polygons])
+    vest = np.isin(indices, [i for i, part in enumerate(parts) if part.name == 'vest canvas main sewn shell'])
+    undershirt = np.isin(indices, [i for i, part in enumerate(parts) if part.name == 'charcoal undershirt body'])
+    vest_triangles = faces[np.isin(indices[faces[:, 0]], [i for i, p in enumerate(parts) if p.name == 'vest canvas main sewn shell'])]
+    vest_surface = BVHTree.FromPolygons(coordinates, vest_triangles.tolist(), all_triangles=True)
+    torso_core = Vector((0.0, 0.0, height * .64))
+    for index in np.flatnonzero(undershirt & (np.abs(points[:, 0]) > height * .068) & (points[:, 2] > height * .62)):
+        point = Vector(points[index])
+        side_fade = blend_at(abs(point.x), height * .068, height * .022)
+        inward = torso_core - point
+        if inward.length > 1e-6:
+            actor.data.vertices[index].co = point + inward.normalized() * (height * .038 * side_fade)
+    for side, sign in (('.R', -1), ('.L', 1)):
+        sleeves = [i for i, part in enumerate(parts)
+                   if part.name.startswith('tailored short sleeve') and part.region == 'arm' + side]
+        triangles = faces[np.isin(indices[faces[:, 0]], sleeves)]
+        surface = BVHTree.FromPolygons(coordinates, triangles.tolist(), all_triangles=True)
+        shoulder = abs(arm.data.bones['upper_arm' + side].head_local.x)
+        rim = vest & (sign * points[:, 0] > shoulder * .82) & (points[:, 2] > height * .70)
+        for index in (np.flatnonzero(rim) if side == '.L' else ()):
+            point = Vector(points[index])
+            nearest, _, face, distance = surface.find_nearest(point, height * .055)
+            if nearest is None:
+                continue
+            triangle = triangles[face]
+            barycentric = barycentric_transform(nearest, *(Vector(points[j]) for j in triangle),
+                                                X, Vector((0, 1, 0)), UP)
+            outer = blend_at(sign * point.x, shoulder * .84, shoulder * .12)
+            proximity = 1 - blend_at(distance, height * .040, height * .022)
+            amount = min(1.0, proximity * outer)
+            sleeve_weights = np.asarray(barycentric) @ weights[triangle]
+            weights[index] += amount * (sleeve_weights.clip(min=0) - weights[index])
+            offset = point - nearest
+            gap = offset.length
+            clearance = height * .0024
+            if gap > clearance:
+                seat = blend_at(sign * point.x, shoulder * .86, shoulder * .10) * proximity
+                actor.data.vertices[index].co = nearest + offset * (clearance / gap) * seat + offset * (1 - seat)
+        sleeve_mask = np.isin(indices, sleeves)
+        for index in np.flatnonzero(sleeve_mask & (sign * points[:, 0] < height * .172) & (points[:, 2] > height * .63)):
+            point = Vector(points[index])
+            nearest, _, face, _ = vest_surface.find_nearest(point, height * .060)
+            if nearest is None:
+                continue
+            inner = 1 - blend_at(sign * point.x, height * .152, height * .020)
+            triangle = vest_triangles[face]
+            barycentric = barycentric_transform(nearest, *(Vector(points[j]) for j in triangle),
+                                                X, Vector((0, 1, 0)), UP)
+            vest_weights = np.asarray(barycentric) @ weights[triangle]
+            weights[index] += inner * (vest_weights.clip(min=0) - weights[index])
+            inward = torso_core - point
+            if inward.length > 1e-6:
+                actor.data.vertices[index].co = point + inward.normalized() * (height * .018 * inner)
+    actor.data.update()
+
+
+def bind_skin(actor, parts, arm, height, website=False):
     actor.vertex_groups.clear()
     groups = {bone.name: actor.vertex_groups.new(name=bone.name) for bone in arm.data.bones}
-    indices = [item.value for item in actor.data.attributes['stage3_part'].data]
+    indices = np.array([item.value for item in actor.data.attributes['stage3_part'].data])
     weights = np.zeros((len(indices), len(groups)))
     for vertex in actor.data.vertices:
-        for bone, value in weights_for(vertex.co, parts[indices[vertex.index]], arm, height).items():
+        part = parts[indices[vertex.index]]
+        for bone, value in weights_for(vertex.co, part, arm, height, website).items():
             weights[vertex.index, groups[bone].index] = value
     flexible = np.array([not parts[index].bone for index in indices])
     smooth_skin_weights(actor.data, weights, flexible, height)
+    attachments = None
+    if website:
+        seat_vest_armholes(actor, parts, indices, weights, arm, height)
+        for vertex in actor.data.vertices:
+            part = parts[indices[vertex.index]]
+            if not (part.region.startswith('hand') or 'brachioradialis' in part.name):
+                continue
+            side = part.region[-2:]
+            hand = arm.data.bones['hand' + side]
+            palm = blend_at(wrist_position(vertex.co, hand), -height * .033, height * .064)
+            hand_group = groups[hand.name].index
+            forearm_group = groups['forearm' + side].index
+            total = weights[vertex.index, hand_group] + weights[vertex.index, forearm_group]
+            weights[vertex.index, hand_group] = total * palm
+            weights[vertex.index, forearm_group] = total * (1 - palm)
+        coords = vertices(actor)
+        attachments = skin_attachments(actor, parts, indices, height)
+        attached, triangles, barycentric, distance = attachments
+        surface_weights = np.einsum('ijk,ij->ik', weights[triangles], barycentric).clip(min=0)
+        for part_id in np.unique(indices[attached]):
+            part = parts[part_id]
+            if not re.search(r'cargo pocket|cargo flap|trouser seam|button|buckle', part.name):
+                continue
+            matches = indices[attached] == part_id
+            if 'button' in part.name or 'buckle' in part.name:
+                nearest = np.flatnonzero(matches)[distance[matches].argmin()]
+                weights[indices == part_id] = surface_weights[nearest]
+            else:
+                vertices_in_part = np.flatnonzero(indices == part_id)
+                mapped = attached[matches]
+                for vertex in vertices_in_part:
+                    nearest = np.argmin(np.sum((coords[mapped] - coords[vertex]) ** 2, axis=1))
+                    weights[vertex] = surface_weights[matches][nearest]
     for index, row in enumerate(weights):
         strongest = np.argsort(row)[-4:]
         strongest = strongest[row[strongest] > 1e-5]
@@ -702,6 +995,7 @@ def bind_skin(actor, parts, arm, height):
     actor.parent = arm
     modifier = actor.modifiers.new('HeavySim skin', 'ARMATURE')
     modifier.object = arm
+    return attachments
 
 
 def set_delta(bone, xyz):
@@ -718,12 +1012,17 @@ def point_bone(bone, where, direction, base):
 
 def grip_hand(grip, side, hand, rotation):
     sign = 1 if side == 'L' else -1
-    axis = rotation @ grip.axis
-    lateral = rotation @ (X * sign)
-    target = rotation @ grip.center + lateral * (grip.half_width + .48)
-    direction = rotation @ (Vector((-sign * .59, -.78, -.20)) if side == 'L' else
-                            Vector((-sign * .43, -.86, -.26))).normalized()
-    thumb = (axis - direction * axis.dot(direction)).normalized()
+    if grip.crossbar:
+        direction = rotation @ (FORWARD if side == 'L' else X)
+        thumb = rotation @ (-X if side == 'L' else -FORWARD)
+        target = rotation @ (grip.center + UP * (grip.half_depth + 1.45))
+    else:
+        axis = rotation @ grip.axis
+        lateral = rotation @ (X * sign)
+        target = rotation @ grip.center + lateral * (grip.half_width + .48)
+        direction = rotation @ (Vector((-sign * .59, -.78, -.20)) if side == 'L' else
+                                Vector((-sign * .43, -.86, -.26))).normalized()
+        thumb = (axis - direction * axis.dot(direction)).normalized()
     rest = hand.bone.matrix_local.to_quaternion()
     rest_direction = rest @ Vector((0, 1, 0))
     rest_thumb = (FORWARD - rest_direction * FORWARD.dot(rest_direction)).normalized()
@@ -751,8 +1050,13 @@ def hold_weapon(arm, origin, rotation, grips):
         elbow = shoulder + direction * along + pole * math.sqrt(max(0, a * a - along * along))
         point_bone(upper, shoulder, (elbow - shoulder).normalized(), upper.bone.matrix_local.to_quaternion())
         transport = upper.matrix.to_quaternion() @ upper.bone.matrix_local.to_quaternion().inverted()
-        point_bone(lower, upper.tail.copy(), (shoulder + direction * distance - elbow).normalized(),
-                   transport @ lower.bone.matrix_local.to_quaternion())
+        forearm_direction = (shoulder + direction * distance - elbow).normalized()
+        forearm_base = transport @ lower.bone.matrix_local.to_quaternion()
+        if grip.crossbar:
+            natural = (forearm_base @ Vector((0, 1, 0))).rotation_difference(forearm_direction) @ forearm_base
+            hand_roll = direction_to_palm.rotation_difference(forearm_direction) @ hand_rotation
+            forearm_base = natural.slerp(hand_roll, .72 if side == 'L' else .26)
+        point_bone(lower, upper.tail.copy(), forearm_direction, forearm_base)
         hand.matrix = Matrix.Translation(lower.tail) @ hand_rotation.to_matrix().to_4x4()
         bpy.context.view_layer.update()
         max_gap = max(max_gap, (hand.tail - origin - target).length)
@@ -762,12 +1066,39 @@ def hold_weapon(arm, origin, rotation, grips):
     return max_gap
 
 
+def curl_grip_surface(coords, hand, grip, side):
+    target, direction, rotation = grip_hand(grip, side, hand, Quaternion())
+    rest = hand.bone.matrix_local.to_quaternion()
+    into_grip = np.asarray((rotation @ rest.inverted()).to_matrix())
+    knuckles = np.asarray(hand.bone.tail_local)
+    positions = (coords - knuckles) @ into_grip.T + np.asarray(target)
+    forward = np.asarray(direction)
+    up = np.asarray(UP)
+    hinge = np.asarray(grip.center)
+    relative = positions - hinge
+    reach = relative @ forward
+    tall = relative @ up
+    distance = np.maximum(reach, 0)
+    radius = grip.half_depth + (1.33 if side == 'L' else 1.0)
+    angle = distance / radius
+    clearance = np.clip(distance / 1.55, 0, 1)
+    clearance *= clearance * (3 - 2 * clearance)
+    radial = tall + clearance * (.48 if side == 'L' else .32)
+    positions += np.outer(radial * np.sin(angle) - distance, forward)
+    positions += np.outer(radial * np.cos(angle) - tall, up)
+    return (positions - np.asarray(target)) @ into_grip + knuckles
+
+
 def curl_digits(actor, parts, arm, grips, height):
     mesh = actor.data
     coords = vertices(actor).astype(np.float64)
     indices = np.array([item.value for item in mesh.attributes['stage3_part'].data])
     for side, grip in grips.items():
         hand = arm.pose.bones[f'hand.{side}']
+        if grip.crossbar:
+            mask = np.isin(indices, [i for i, part in enumerate(parts) if part.region == 'hand.' + side])
+            coords[mask] = curl_grip_surface(coords[mask], hand, grip, side)
+            continue
         sign = 1 if side == 'L' else -1
         target, direction, rotation = grip_hand(grip, side, hand, Quaternion())
         wrist = target - direction * hand.length
@@ -876,22 +1207,22 @@ def evaluated_points(obj):
     return vertices(obj.evaluated_get(bpy.context.evaluated_depsgraph_get()))
 
 
-def weapon_stance(bones, height):
+def weapon_stance(bones, height, crossbar=False):
     shoulder = bones['upper_arm.R'].bone.head_local
-    return Vector((shoulder.x * .29, -height * .159, shoulder.z - height * .153))
+    return Vector((shoulder.x * (.12 if crossbar else .29), -height * .159, shoulder.z - height * (.183 if crossbar else .153)))
 
 
 def clavicle_pose(name):
     return {'clavicle.L': (0, 6, -21), 'clavicle.R': (0, -4, 12)}.get(name, (0, 0, 0))
 
 
-def preserve_sleeve_volume(actor, parts, arm, grips, height):
+def preserve_sleeve_volume(actor, parts, arm, grips, height, website=False):
     bones = arm.pose.bones
     for name in ('clavicle.L', 'clavicle.R'):
         bones[name].rotation_mode = 'QUATERNION'
         set_delta(bones[name], clavicle_pose(name))
     bpy.context.view_layer.update()
-    hold_weapon(arm, weapon_stance(bones, height), Quaternion(), grips)
+    hold_weapon(arm, weapon_stance(bones, height, grips['L'].crossbar), Quaternion(), grips)
     mesh = actor.data
     modifier = actor.modifiers['HeavySim skin']
     modifier.use_deform_preserve_volume = True
@@ -903,10 +1234,16 @@ def preserve_sleeve_volume(actor, parts, arm, grips, height):
     indices = mesh.attributes['stage3_part'].data
     for vertex in mesh.vertices:
         part = parts[indices[vertex.index].value]
-        if not (part.region.startswith(('arm', 'shoulder')) or 'lapel' in part.name):
+        wrist = website and (part.region.startswith('hand') or 'brachioradialis' in part.name)
+        outer_yoke = website and vertex.co.x > 0 and vertex.co.x < height * .120 and YOKE.search(part.name)
+        if not (wrist or part.region.startswith(('arm', 'shoulder')) or 'lapel' in part.name or outer_yoke):
             continue
         blend = sum(transforms[group.group] * group.weight for group in vertex.groups)
         displacement = rounded[vertex.index] - linear[vertex.index]
+        if wrist:
+            side = part.region[-2:]
+            position = wrist_position(vertex.co, arm.data.bones['hand' + side])
+            displacement *= blend_at(position, -height * .057, height * .030) * (.90 if side == '.R' else 1)
         if part.region.startswith('shoulder'):
             displacement -= np.asarray(UP) * height * .006
         if 'lapel' in part.name:
@@ -921,7 +1258,7 @@ def preserve_sleeve_volume(actor, parts, arm, grips, height):
     bpy.context.view_layer.update()
 
 
-def animate(arm, actor, grips, height, class_name):
+def animate(arm, actor, grips, height, class_name, attachments=None):
     scene = bpy.context.scene
     scene.render.fps = 40
     scene.render.fps_base = 1
@@ -932,10 +1269,16 @@ def animate(arm, actor, grips, height, class_name):
     lengths = np.linalg.norm(bind[edges[:, 1]] - bind[edges[:, 0]], axis=1)
     nonzero_edges = lengths > 1e-6
     long_edges = lengths > height * .002
+    if attachments is not None:
+        attached, triangles, barycentric, _ = attachments
+        rest_gaps = attachment_distances(bind, attached, triangles, barycentric)
+        attachment_limit = height * .012
+        edge_limit = height * .009 + lengths
+        maximum_attachment_growth = {}
     percentile_stretch, maximum_stretch, maximum_growth = {}, {}, {}
     grip_gap = 0.0
     weapon_bone = bones['weapon_R']
-    stance = weapon_stance(bones, height)
+    stance = weapon_stance(bones, height, grips['L'].crossbar)
     for name, seconds in DURATIONS.items():
         action = bpy.data.actions.new(name)
         slot = action.slots.new('OBJECT', arm.name)
@@ -943,7 +1286,7 @@ def animate(arm, actor, grips, height, class_name):
         action.use_fake_user = True
         frames = round(seconds * scene.render.fps)
         previous = {}
-        percentile, maximum, growth = 1.0, 1.0, 0.0
+        percentile, maximum, growth, attachment_growth = 1.0, 1.0, 0.0, 0.0
         for step in range(frames + 1):
             scene.frame_set(step + 1)
             angles, offset, pitch, kick = animation_pose(name, step / frames, height, bones)
@@ -978,6 +1321,18 @@ def animate(arm, actor, grips, height, class_name):
             points = evaluated_points(actor)
             distance = np.linalg.norm(points[edges[:, 1]] - points[edges[:, 0]], axis=1)
             assert np.isfinite(points).all()
+            if attachments is not None:
+                gaps = attachment_distances(points, attached, triangles, barycentric) - rest_gaps
+                attachment_growth = max(attachment_growth, float(gaps.max()))
+                edge_growth = distance - lengths
+                bad_attachments = np.count_nonzero(gaps > attachment_limit)
+                bad_edges = np.count_nonzero(edge_growth > edge_limit)
+                if bad_attachments or bad_edges:
+                    worst_edge = np.argmax(edge_growth - edge_limit)
+                    raise RuntimeError(f'{name} frame {step + 1}: {bad_attachments} detached links '
+                                       f'(worst {gaps.max():.3f} HU at vertex {attached[gaps.argmax()]}) '
+                                       f'and {bad_edges} overextended edges (growth {edge_growth[worst_edge]:.3f} HU '
+                                       f'at vertices {edges[worst_edge].tolist()}).')
             ratios = distance[nonzero_edges] / lengths[nonzero_edges]
             percentile = max(percentile, float(np.quantile(distance[long_edges] / lengths[long_edges], .99)))
             maximum = max(maximum, float(ratios.max()))
@@ -993,17 +1348,64 @@ def animate(arm, actor, grips, height, class_name):
         percentile_stretch[name] = round(percentile, 3)
         maximum_stretch[name] = round(maximum, 3)
         maximum_growth[name] = round(growth, 3)
+        if attachments is not None:
+            maximum_attachment_growth[name] = round(attachment_growth, 3)
         action.use_frame_range = True
         action.frame_start, action.frame_end = 1, frames + 1
     print(f'Pose verification, 99th-percentile edge ratios: {percentile_stretch}', flush=True)
     print(f'Pose verification, maximum edge ratios: {maximum_stretch}', flush=True)
     print(f'Pose verification, maximum edge growth in HU: {maximum_growth}', flush=True)
     print(f'Maximum grip pose offset: {grip_gap:.2f} HU', flush=True)
+    if attachments is not None:
+        print(f'Pose verification: zero detached links across {len(attached):,} attachment vertices '
+              f'(limit {attachment_limit:.3f} HU), maximum growth {maximum_attachment_growth}; '
+              f'zero edges grew beyond their rest length plus {height * .009:.3f} HU.', flush=True)
+        if grip_gap > .05:
+            raise RuntimeError(f'Grip IK missed an authored handle by {grip_gap:.3f} HU.')
     if max(percentile_stretch.values()) > 1.7:
         raise RuntimeError('Skin deformation exceeded the edge stretch budget.')
     if class_name == 'demoman' and max(maximum_stretch[name] for name in ('run', 'jump_tuck')) > 3:
         raise RuntimeError('Demoman run or jump_tuck exceeded the maximum edge stretch budget.')
     arm.animation_data_clear()
+
+
+def verify_weapon_markers(path, parts, weapon, muzzle, grips):
+    doc, _, read = rig.read_glb(path)
+    primitive, = doc['meshes'][0]['primitives']
+    xyz = read(primitive['attributes']['POSITION'])
+    markers = {'GripMain': grips['R'].center, 'GripFore': grips['L'].center}
+    if muzzle is not None:
+        if grips['L'].crossbar:
+            if not np.isclose((rig.Y_UP @ muzzle).z, xyz[:, 2].max(), atol=.05):
+                raise RuntimeError('Authored muzzle marker is away from the exported muzzle plane.')
+            muzzle = Vector((muzzle.x, -float(xyz[:, 2].max()), muzzle.z))
+        markers['Muzzle'] = muzzle
+    for name, marker in markers.items():
+        local = Vector((marker.x, marker.z, -marker.y))
+        print(f'{path.name} {name} (glTF): ({local.x:.8f}, {local.y:.8f}, {local.z:.8f})', flush=True)
+    if not grips['L'].crossbar:
+        return
+    if muzzle is None:
+        raise RuntimeError('The minigun requires an authored muzzle marker.')
+    part_ids = np.array([item.value for item in weapon.data.attributes['stage3_part'].data])
+    positions = vertices(weapon)
+    tubes = []
+    for i, part in enumerate(parts):
+        if not part.name.startswith('one of six hollow gunmetal barrels'):
+            continue
+        points = positions[part_ids == i]
+        lo, hi = points[:, 1].min(), points[:, 1].max()
+        base = points[np.isclose(points[:, 1], hi, atol=1e-4)]
+        tip = points[np.isclose(points[:, 1], lo, atol=1e-4)]
+        tubes.append(tuple((sum(bounds(section), Vector()) / 2) for section in (base, tip)))
+    if len(tubes) != 6:
+        raise RuntimeError(f'Expected six barrel meshes, found {len(tubes)}.')
+    base, tip = (sum(end, Vector()) / len(tubes) for end in zip(*tubes))
+    axis = tip - base
+    direction = Vector((axis.x, axis.z, -axis.y)).normalized()
+    if not np.allclose(direction, (0, 0, 1), atol=1e-4):
+        raise RuntimeError(f'Barrel cluster points along {tuple(direction)}, expected +Z.')
+    print(f'{path.name} barrel cluster axis (glTF): {tuple(direction)}', flush=True)
 
 
 def export(path, obj, arm=None):
@@ -1051,30 +1453,47 @@ def verify_weapon_aim(doc, read, socket):
             assert aim.z > .9999, (clip['name'], aim)
 
 
-def verify_glb(path, model, length, atlas_size, arm=None):
+def verify_glb(path, model, length, atlas_size, arm=None, website=False):
     doc, blob, read = rig.read_glb(path)
-    material, = doc['materials']
+    material = doc['materials'][0]
     mesh, = doc['meshes']
-    primitive, = mesh['primitives']
     assert sum('mesh' in node for node in doc['nodes']) == 1
-    attrs = primitive['attributes']
-    assert {'POSITION', 'NORMAL', 'TANGENT', 'TEXCOORD_0'} <= attrs.keys()
-    assert 'TEXCOORD_1' not in attrs
-    count = len(read(primitive['indices'])) // 3
+    assert len(mesh['primitives']) == len(doc['materials']) == (2 if website else 1)
+    position, skinned_weights = [], []
+    count = 0
+    for primitive in mesh['primitives']:
+        attrs = primitive['attributes']
+        assert {'POSITION', 'NORMAL', 'TANGENT', 'TEXCOORD_0'} <= attrs.keys()
+        assert 'TEXCOORD_1' not in attrs
+        count += len(read(primitive['indices'])) // 3
+        position.append(read(attrs['POSITION']))
+        if arm:
+            assert 'JOINTS_0' in attrs and 'WEIGHTS_1' not in attrs
+            skinned_weights.append(read(attrs['WEIGHTS_0']))
     assert count == len(model.data.polygons)
-    xyz = read(attrs['POSITION'])
+    xyz = np.concatenate(position)
     assert np.isfinite(xyz).all()
     print(f'{path.name}: {count:,} triangles, glTF bounds {xyz.min(0)} to {xyz.max(0)}', flush=True)
     pbr = material['pbrMetallicRoughness']
     references = (pbr['baseColorTexture'], material['normalTexture'], pbr['metallicRoughnessTexture'])
-    assert len(doc['images']) == len(doc['textures']) == 3
-    for reference in references:
+    def embedded_image(reference):
         texture = doc['textures'][reference['index']]
         image = doc['images'][texture['extensions']['EXT_texture_webp']['source']]
         assert 'source' not in texture and image['mimeType'] == 'image/webp'
         view = doc['bufferViews'][image['bufferView']]
         begin = view.get('byteOffset', 0)
-        raw = bytes(blob[begin:begin + view['byteLength']])
+        return bytes(blob[begin:begin + view['byteLength']])
+
+    atlases = tuple(map(embedded_image, references))
+    if website:
+        hair = doc['materials'][1]
+        assert hair['extensions']['KHR_materials_specular']['specularFactor'] <= .08001
+        hair_pbr = hair['pbrMetallicRoughness']
+        hair_references = (hair_pbr['baseColorTexture'], hair['normalTexture'], hair_pbr['metallicRoughnessTexture'])
+        assert atlases == tuple(map(embedded_image, hair_references))
+    else:
+        assert len(doc['images']) == len(doc['textures']) == 3
+    for raw in atlases:
         decoded = imbuf.load_from_buffer(raw)
         assert tuple(decoded.size) == (atlas_size, atlas_size)
         with decoded.with_buffer() as pixels:
@@ -1085,22 +1504,21 @@ def verify_glb(path, model, length, atlas_size, arm=None):
         assert np.isclose(np.ptp(xyz[:, 2]), length, atol=.001)
         assert all(xyz.min(0) < 0) and all(xyz.max(0) > 0)
         return
-    assert 7000 <= count <= 16500
+    assert 7000 <= count <= (WEBSITE_TRIANGLE_LIMIT if website else 16500)
     assert np.allclose((xyz[:, 1].min(), xyz[:, 1].max()), (0, length), atol=.001)
     skin, = doc['skins']
     assert sum(node.get('skin') == 0 for node in doc['nodes']) == 1
     joints = {doc['nodes'][i]['name']: i for i in skin['joints']}
     assert len(joints) == 22 and set(joints) == {bone.name for bone in arm.data.bones}
     assert joints['weapon_R'] in doc['nodes'][joints['hand.R']]['children']
-    weights = read(attrs['WEIGHTS_0'])
-    assert weights.shape[1] == 4 and 'WEIGHTS_1' not in attrs
+    weights = np.concatenate(skinned_weights)
+    assert weights.shape[1] == 4
     assert np.allclose(weights.sum(axis=1), 1, atol=2e-5)
     assert set(clip['name'] for clip in doc['animations']) == DURATIONS.keys()
     for clip in doc['animations']:
         times = [read(sampler['input']) for sampler in clip['samplers']]
         assert min(t.min() for t in times) == 0
         assert abs(max(t.max() for t in times) - DURATIONS[clip['name']]) < 1e-5
-    assert 'JOINTS_0' in attrs
     verify_weapon_aim(doc, read, joints['weapon_R'])
 
 
@@ -1112,7 +1530,9 @@ def exact_extent(obj, axis, length, floor=False):
         shift = Matrix.Translation(-pivot)
     else:
         shift = Matrix.Identity(4)
-    obj.data.transform(Matrix.Scale(length / (hi[axis] - lo[axis]), 4) @ shift)
+    scale = length / (hi[axis] - lo[axis])
+    obj.data.transform(Matrix.Scale(scale, 4) @ shift)
+    return scale
 
 
 def compose(path, plates, title):
@@ -1156,7 +1576,77 @@ def compose(path, plates, title):
     sheet.free()
 
 
-def render_sheet(path, actor, arm, weapon, height, title, staging):
+def compose_zooms(path, sheet_path, rear_plates):
+    sheet = imbuf.load(str(sheet_path))
+    zooms = imbuf.new((956, 1484))
+    crops = [
+        ('Idle grip and waist', (180, 278, 485, 536), (12, 34)),
+        ('Run grips and legs', (758, 278, 1218, 663), (484, 34)),
+        ('Face, collar and gloves', (24, 774, 620, 1360), (12, 530)),
+        ('Airborne tuck', (750, 755, 1188, 1345), (484, 530)),
+    ]
+    labels = [(label, x, y) for label, _, (x, y) in crops]
+    with zooms.with_buffer(write=True) as target:
+        canvas = np.asarray(target)[::-1]
+        canvas[:] = (28, 28, 28, 255)
+        with sheet.with_buffer() as source:
+            for _, (left, top, right, bottom), (x, y) in crops:
+                tile = np.asarray(source)[::-1][top:bottom, left:right]
+                scale = min(1, 460 / tile.shape[1], 458 / tile.shape[0])
+                rows = (np.arange(int(tile.shape[0] * scale)) / scale).astype(int)
+                cols = (np.arange(int(tile.shape[1] * scale)) / scale).astype(int)
+                canvas[y:y + len(rows), x:x + len(cols)] = tile[rows[:, None], cols]
+        for index, plate_path in enumerate(rear_plates):
+            x, y = 12 + 472 * index, 1020
+            plate = imbuf.load(str(plate_path))
+            with plate.with_buffer() as source:
+                rgba = np.asarray(source)[::-1].astype(np.float32)
+                alpha = rgba[..., 3:] / 255
+                canvas[y:y + 460, x:x + 460, :3] = rgba[..., :3] * alpha + (41, 54, 66) * (1 - alpha)
+            plate.free()
+            pose = ('Idle', 'Run')[index]
+            labels.append((f'Right-Side Rear Grip · {pose} · Left forearm hidden', x, y))
+    with blf.bind_imbuf(0, zooms):
+        blf.color(0, .89, .93, .93, 1)
+        blf.size(0, 15)
+        for label, x, y in labels:
+            blf.position(0, x + 4, 1484 - y + 8, 0)
+            blf.draw_buffer(0, label)
+    imbuf.write(zooms, filepath=str(path))
+    zooms.free()
+    sheet.free()
+
+
+def render_rear_grip(scene, path, actor, arm, weapon, camera, height, staging, rear_grip):
+    occluding = {actor.vertex_groups[name].index for name in ('forearm.L', 'hand.L')}
+    cutaway = actor.vertex_groups.new(name='Rear grip inspection cutaway')
+    cutaway.add([v.index for v in actor.data.vertices
+                 if sum(g.weight for g in v.groups if g.group in occluding) > .5], 1, 'REPLACE')
+    mask = actor.modifiers.new('Rear grip inspection cutaway', 'MASK')
+    mask.vertex_group = cutaway.name
+    mask.invert_vertex_group = True
+    try:
+        rear_plates = []
+        scene.render.resolution_x = scene.render.resolution_y = 460
+        direction = Vector((-.5, -1, 1.85)).normalized()
+        camera.rotation_euler = direction.to_track_quat('Z', 'Y').to_euler()
+        camera.data.ortho_scale = height * .19
+        for name, frame in (('idle', 1), ('run', 16)):
+            rig.set_action(arm, bpy.data.actions[name], frame)
+            weapon.matrix_world = arm.matrix_world @ arm.pose.bones['weapon_R'].matrix @ rig.Y_UP
+            camera.location = weapon.matrix_world @ rear_grip.center + UP * .9 + direction * 170
+            plate = staging / f'rear-grip-{name}.png'
+            scene.render.filepath = str(plate)
+            print(f'Render GripMain: {name} frame {frame}', flush=True)
+            bpy.ops.render.render(write_still=True)
+            rear_plates.append(plate)
+        compose_zooms(path.with_name('rigged_zooms.png'), path, rear_plates)
+    finally:
+        actor.modifiers.remove(mask)
+        actor.vertex_groups.remove(cutaway)
+
+
+def render_sheet(path, actor, arm, weapon, height, title, staging, rear_grip=None):
     scene = bpy.context.scene
     scene.world = bpy.data.worlds.new('Inspection studio')
     scene.world.use_nodes = True
@@ -1206,6 +1696,9 @@ def render_sheet(path, actor, arm, weapon, height, title, staging):
         bpy.ops.render.render(write_still=True)
         plates.append(plate)
     compose(path, plates, title)
+    if rear_grip is not None:
+        floor.hide_render = True
+        render_rear_grip(scene, path, actor, arm, weapon, camera, height, staging, rear_grip)
 
 
 def new_scene(name):
@@ -1215,15 +1708,16 @@ def new_scene(name):
     return scene
 
 
-def build_low(parts, name, height, budget, atlas_size, extent_axis, extent, actor=False):
-    decimate(parts, budget, height, actor)
+def build_low(parts, name, height, budget, atlas_size, extent_axis, extent, actor=False, website=False):
+    decimate(parts, budget, height, actor, website)
     low = join_parts(parts, name)
-    if actor and not 7000 <= len(low.data.polygons) <= 16500:
-        raise RuntimeError(f'Actor simplification produced {len(low.data.polygons):,} triangles outside the 7,000–16,500 budget.')
-    unwrap(low, parts, atlas_size)
-    bake_atlas(low, parts, atlas_size)
-    exact_extent(low, extent_axis, extent, floor=actor)
-    return low
+    limit = WEBSITE_TRIANGLE_LIMIT if website else 16500
+    if actor and not 7000 <= len(low.data.polygons) <= limit:
+        raise RuntimeError(f'Actor simplification produced {len(low.data.polygons):,} triangles outside the 7,000–{limit:,} budget.')
+    unwrap(low, parts, atlas_size, website)
+    bake_atlas(low, parts, atlas_size, website)
+    scale = exact_extent(low, extent_axis, extent, floor=actor)
+    return low, scale
 
 
 def main():
@@ -1240,35 +1734,54 @@ def main():
     markers = normalize_actor(actor_parts, markers, args.height, args.actor_forward)
     weapon_parts, prop_markers = snapshot(weapon_source, prop_scene)
     print(f'Captured {len(weapon_parts)} evaluated prop parts', flush=True)
-    grips = normalize_weapon(weapon_parts, prop_markers, args)
+    grips, muzzle = normalize_weapon(weapon_parts, prop_markers, args)
+    website = any(part.name == WEBSITE_FACE for part in actor_parts)
+    class_name = args.class_name.lower()
     with tempfile.TemporaryDirectory(prefix='heavysim-stage3-') as directory:
         staging = Path(directory)
         staged = [staging / 'actor' / args.out_actor.name, staging / 'weapon' / args.out_weapon.name,
                   staging / 'sheet' / args.out_sheet.name]
         for path in staged:
             path.parent.mkdir()
-        weapon = build_low(weapon_parts, 'LOW_WEAPON', args.height, 2500, 512, 1, args.weapon_length)
+        weapon, scale = build_low(weapon_parts, 'LOW_WEAPON', args.height, 2500, 512, 1, args.weapon_length)
+        if muzzle is not None:
+            muzzle *= scale
+        for grip in grips.values():
+            grip.center *= scale
+            grip.half_width *= scale
+            grip.half_depth *= scale
+            grip.half_length *= scale
         export(staged[1], weapon)
         verify_glb(staged[1], weapon, args.weapon_length, 512)
+        verify_weapon_markers(staged[1], weapon_parts, weapon, muzzle, grips)
         bpy.context.window.scene = scene
-        actor = build_low(actor_parts, 'LOW_ACTOR', args.height, 11100, 1024, 2, args.height, actor=True)
-        class_name = args.class_name.lower()
-        arm = fit_armature(actor, markers, args.height, class_name)
-        bind_skin(actor, actor_parts, arm, args.height)
+        actor, _ = build_low(actor_parts, 'LOW_ACTOR', args.height, 11100, 1024, 2, args.height, actor=True, website=website)
+        arm = fit_armature(actor, markers, args.height, class_name, website)
+        attachments = bind_skin(actor, actor_parts, arm, args.height, website)
         if class_name not in {'scout', 'demoman', 'medic'}:
             curl_digits(actor, actor_parts, arm, grips, args.height)
-        preserve_sleeve_volume(actor, actor_parts, arm, grips, args.height)
+        preserve_sleeve_volume(actor, actor_parts, arm, grips, args.height, website)
         actor.data.attributes.remove(actor.data.attributes['stage3_part'])
         weapon.data.attributes.remove(weapon.data.attributes['stage3_part'])
-        animate(arm, actor, grips, args.height, class_name)
+        animate(arm, actor, grips, args.height, class_name, attachments)
         rig.set_action(arm, bpy.data.actions['idle'], 1)
         export(staged[0], actor, arm)
-        verify_glb(staged[0], actor, args.height, 1024, arm)
+        verify_glb(staged[0], actor, args.height, 1024, arm, website)
         rig.use_exported_atlas(actor, staged[0], staging)
+        if website:
+            cloth, hair = actor.data.materials
+            for node in cloth.node_tree.nodes:
+                if node.type == 'TEX_IMAGE':
+                    hair.node_tree.nodes[node.name].image = node.image
         rig.use_exported_atlas(weapon, staged[1], staging)
         scene.collection.objects.link(weapon)
-        render_sheet(staged[2], actor, arm, weapon, args.height, args.class_name, staging)
-        for source, dest in zip(staged, (args.out_actor, args.out_weapon, args.out_sheet)):
+        render_sheet(staged[2], actor, arm, weapon, args.height, args.class_name, staging,
+                     rear_grip=grips['R'] if website else None)
+        destinations = [args.out_actor, args.out_weapon, args.out_sheet]
+        if website:
+            staged.append(staged[2].with_name('rigged_zooms.png'))
+            destinations.append(args.out_sheet.with_name('rigged_zooms.png'))
+        for source, dest in zip(staged, destinations):
             dest.parent.mkdir(parents=True, exist_ok=True)
             temp_file = None
             try:
