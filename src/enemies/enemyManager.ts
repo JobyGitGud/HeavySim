@@ -50,8 +50,10 @@ interface EnemyEntity {
   maxHp: number;
   state: 'alive' | 'dying';
   pos: THREE.Vector3;
+  prevPos: THREE.Vector3;
   vel: THREE.Vector3;
   yaw: number;
+  prevYaw: number;
   grounded: boolean;
   wasGrounded: boolean;
   age: number;
@@ -111,6 +113,7 @@ interface EnemyProjectile {
   kind: ProjectileKind;
   mesh: THREE.Object3D;
   pos: THREE.Vector3;
+  prevPos: THREE.Vector3;
   vel: THREE.Vector3;
   age: number;
   maxAge: number;
@@ -142,6 +145,7 @@ const SCOUT_AIRDASH_Z = 268.328;
 const SCOUT_AIRDASH_SPEED = 400.0;
 const STICKY_JUMP_ARM_SEC = 0.7;
 const ROCKET_BOMB_INTERVAL_SEC = 0.8;
+const SOLDIER_ROCKET_INTERVAL_SEC = 0.8;
 
 // Shared projectile geometries & materials
 const ROCKET_BODY_GEO = new THREE.CylinderGeometry(2.6, 2.2, 16, 8);
@@ -414,6 +418,209 @@ export class EnemyManager {
     return info;
   }
 
+  public capturePrevTransforms(): void {
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      e.prevPos.copy(e.pos);
+      e.prevYaw = e.yaw;
+    }
+    for (let i = 0; i < this.projectiles.length; i++) {
+      const p = this.projectiles[i];
+      p.prevPos.copy(p.pos);
+    }
+  }
+
+  public interpolateVisuals(alpha: number, playerEyePos: THREE.Vector3): void {
+    const t = Math.max(0, Math.min(1, alpha));
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (e.state !== 'alive') continue;
+      e.rig.group.position.set(
+        e.prevPos.x + (e.pos.x - e.prevPos.x) * t,
+        e.prevPos.y + (e.pos.y - e.prevPos.y) * t,
+        e.prevPos.z + (e.pos.z - e.prevPos.z) * t
+      );
+      let yawDelta = e.yaw - e.prevYaw;
+      while (yawDelta > Math.PI) yawDelta -= Math.PI * 2;
+      while (yawDelta < -Math.PI) yawDelta += Math.PI * 2;
+      e.rig.group.rotation.set(0, e.prevYaw + yawDelta * t, 0);
+      if (e.rig.healthBarGroup.visible) {
+        e.rig.healthBarGroup.lookAt(playerEyePos);
+      }
+    }
+    for (let i = 0; i < this.projectiles.length; i++) {
+      const p = this.projectiles[i];
+      p.mesh.position.set(
+        p.prevPos.x + (p.pos.x - p.prevPos.x) * t,
+        p.prevPos.y + (p.pos.y - p.prevPos.y) * t,
+        p.prevPos.z + (p.pos.z - p.prevPos.z) * t
+      );
+    }
+  }
+
+  public resolvePlayerAgainstEnemies(
+    playerPos: THREE.Vector3,
+    playerVel: THREE.Vector3,
+    playerHullHeight: number,
+    colliders: MapCollider[]
+  ): void {
+    const arenaLimit = TF2.ARENA_HALF_SIZE - TF2.PLAYER_HALF_WIDTH;
+    for (let i = 0; i < this.enemies.length; i++) {
+      const enemy = this.enemies[i];
+      if (enemy.state !== 'alive') continue;
+      const enemyHeight = enemy.crouchTucked
+        ? Math.max(44, enemy.spec.height - 18)
+        : enemy.spec.height;
+      if (
+        enemy.pos.y >= playerPos.y + playerHullHeight ||
+        enemy.pos.y + enemyHeight <= playerPos.y
+      ) {
+        continue;
+      }
+      const dx = playerPos.x - enemy.pos.x;
+      const dz = playerPos.z - enemy.pos.z;
+      const minDist = TF2.PLAYER_HALF_WIDTH + enemy.spec.radius;
+      const distSq = dx * dx + dz * dz;
+      if (distSq >= minDist * minDist) continue;
+
+      let nx: number;
+      let nz: number;
+      const dist = Math.sqrt(distSq);
+      if (dist > 1e-4) {
+        nx = dx / dist;
+        nz = dz / dist;
+      } else {
+        const vLen = Math.hypot(playerVel.x, playerVel.z);
+        if (vLen > 1e-4) {
+          nx = -playerVel.x / vLen;
+          nz = -playerVel.z / vLen;
+        } else {
+          nx = 1;
+          nz = 0;
+        }
+      }
+      const pen = minDist - dist;
+      const nextX = Math.max(-arenaLimit, Math.min(arenaLimit, playerPos.x + nx * (pen + 0.25)));
+      const nextZ = Math.max(-arenaLimit, Math.min(arenaLimit, playerPos.z + nz * (pen + 0.25)));
+      if (!this.isHorizontalHullBlocked(nextX, playerPos.y, nextZ, TF2.PLAYER_HALF_WIDTH, playerHullHeight, colliders)) {
+        playerPos.x = nextX;
+        playerPos.z = nextZ;
+      }
+      const vn = playerVel.x * nx + playerVel.z * nz;
+      if (vn < 0) {
+        playerVel.x -= vn * nx;
+        playerVel.z -= vn * nz;
+      }
+    }
+  }
+
+  private isHorizontalHullBlocked(
+    x: number,
+    y: number,
+    z: number,
+    radius: number,
+    height: number,
+    colliders: MapCollider[]
+  ): boolean {
+    const minY = y + TF2.STEP_HEIGHT * 0.5;
+    const maxY = y + height;
+    for (let i = 0; i < colliders.length; i++) {
+      const c = colliders[i];
+      if (c.kind === 'ramp') continue;
+      if (maxY <= c.minY + 0.5 || minY >= c.maxY - 0.5) continue;
+      if (
+        x + radius > c.minX &&
+        x - radius < c.maxX &&
+        z + radius > c.minZ &&
+        z - radius < c.maxZ
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private resolveEnemyPlayerCollision(
+    enemy: EnemyEntity,
+    playerFeetPos: THREE.Vector3,
+    playerHullHeight: number,
+    playerVel: THREE.Vector3 | undefined,
+    colliders: MapCollider[]
+  ): void {
+    const enemyHeight = enemy.crouchTucked
+      ? Math.max(44, enemy.spec.height - 18)
+      : enemy.spec.height;
+    const playerTop = playerFeetPos.y + playerHullHeight;
+    if (enemy.pos.y >= playerTop || enemy.pos.y + enemyHeight <= playerFeetPos.y) {
+      return;
+    }
+
+    const dx = enemy.pos.x - playerFeetPos.x;
+    const dz = enemy.pos.z - playerFeetPos.z;
+    const minDist = TF2.PLAYER_HALF_WIDTH + enemy.spec.radius;
+    const distSq = dx * dx + dz * dz;
+    if (distSq >= minDist * minDist) {
+      return;
+    }
+
+    let nx: number;
+    let nz: number;
+    const dist = Math.sqrt(distSq);
+    if (dist > 1e-4) {
+      nx = dx / dist;
+      nz = dz / dist;
+    } else {
+      const vLen = Math.hypot(enemy.vel.x, enemy.vel.z);
+      if (vLen > 1e-4) {
+        nx = -enemy.vel.x / vLen;
+        nz = -enemy.vel.z / vLen;
+      } else {
+        nx = Math.sin(enemy.yaw);
+        nz = Math.cos(enemy.yaw);
+      }
+    }
+
+    if (enemy.pos.y >= playerTop - 16 && enemy.vel.y <= 0) {
+      enemy.pos.y = playerTop;
+      enemy.vel.y = Math.max(0, enemy.vel.y);
+      enemy.vel.x += nx * 130;
+      enemy.vel.z += nz * 130;
+      return;
+    }
+
+    const pen = minDist - dist;
+    const arenaLimit = TF2.ARENA_HALF_SIZE - enemy.spec.radius;
+    const targetX = Math.max(-arenaLimit, Math.min(arenaLimit, enemy.pos.x + nx * (pen + 0.5)));
+    const targetZ = Math.max(-arenaLimit, Math.min(arenaLimit, enemy.pos.z + nz * (pen + 0.5)));
+
+    if (!this.isHorizontalHullBlocked(targetX, enemy.pos.y, targetZ, enemy.spec.radius, enemyHeight, colliders)) {
+      enemy.pos.x = targetX;
+      enemy.pos.z = targetZ;
+    } else {
+      const playerLimit = TF2.ARENA_HALF_SIZE - TF2.PLAYER_HALF_WIDTH;
+      const altPlayerX = Math.max(-playerLimit, Math.min(playerLimit, playerFeetPos.x - nx * (pen + 0.5)));
+      const altPlayerZ = Math.max(-playerLimit, Math.min(playerLimit, playerFeetPos.z - nz * (pen + 0.5)));
+      if (!this.isHorizontalHullBlocked(altPlayerX, playerFeetPos.y, altPlayerZ, TF2.PLAYER_HALF_WIDTH, playerHullHeight, colliders)) {
+        playerFeetPos.x = altPlayerX;
+        playerFeetPos.z = altPlayerZ;
+      }
+    }
+
+    const pvx = playerVel ? playerVel.x : 0;
+    const pvz = playerVel ? playerVel.z : 0;
+    const relVx = enemy.vel.x - pvx;
+    const relVz = enemy.vel.z - pvz;
+    const vn = relVx * nx + relVz * nz;
+    if (vn < 0) {
+      enemy.vel.x -= vn * nx;
+      enemy.vel.z -= vn * nz;
+      if (!enemy.grounded && (enemy.aerialMode === 'rj_bomb' || enemy.aerialMode === 'sticky_jump')) {
+        enemy.vel.x *= 0.65;
+        enemy.vel.z *= 0.65;
+      }
+    }
+  }
+
   update(
     dt: number,
     playerFeetPos: THREE.Vector3,
@@ -421,7 +628,9 @@ export class EnemyManager {
     colliders: MapCollider[],
     spawnPoints: SpawnPoint[],
     callbacks: EnemyManagerCallbacks,
-    playerAimDir?: THREE.Vector3
+    playerAimDir?: THREE.Vector3,
+    playerHullHeight: number = TF2.PLAYER_STAND_HEIGHT,
+    playerVel?: THREE.Vector3
   ): void {
     const clampedDt = Math.min(dt, 0.05);
 
@@ -500,6 +709,13 @@ export class EnemyManager {
       } else {
         hitWall = this.moveAndCollideEnemy(enemy, clampedDt, colliders);
       }
+      this.resolveEnemyPlayerCollision(
+        enemy,
+        playerFeetPos,
+        playerHullHeight,
+        playerVel,
+        colliders
+      );
       this.finishLivingEnemyUpdate(
         enemy,
         clampedDt,
@@ -890,8 +1106,10 @@ export class EnemyManager {
       maxHp: spec.maxHp,
       state: 'alive',
       pos: new THREE.Vector3(sp.x, sp.y, sp.z),
+      prevPos: new THREE.Vector3(sp.x, sp.y, sp.z),
       vel: new THREE.Vector3(),
       yaw: sp.facingYaw,
+      prevYaw: sp.facingYaw,
       grounded: true,
       wasGrounded: true,
       age: 0,
@@ -1462,6 +1680,8 @@ export class EnemyManager {
       if (
         enemy.grounded &&
         enemy.jumpCooldown <= 0 &&
+        enemy.attackCooldown <= 0 &&
+        enemy.reloadTimer <= 0 &&
         enemy.hp > 75 &&
         enemy.primaryClip >= 2 &&
         horizDist > 250 &&
@@ -1521,8 +1741,8 @@ export class EnemyManager {
         enemy.airSpeedCap = horizSpeed + 40;
         enemy.airTime = 0;
         enemy.bombShotsLeft = Math.min(2, enemy.primaryClip);
-        enemy.bombShotCooldown = 0.28;
-        enemy.attackCooldown = 0.35;
+        enemy.bombShotCooldown = SOLDIER_ROCKET_INTERVAL_SEC;
+        enemy.attackCooldown = SOLDIER_ROCKET_INTERVAL_SEC;
         enemy.jumpCooldown = 5.2 + Math.random() * 3.2;
 
         const distToPlayer = blastPos.distanceTo(playerEyePos);
@@ -1623,14 +1843,10 @@ export class EnemyManager {
     callbacks: EnemyManagerCallbacks
   ): void {
     if (enemy.grounded && !enemy.wasGrounded) {
-      const wasSoldierBomb = enemy.classId === 'soldier' && enemy.aerialMode === 'rj_bomb';
       enemy.aerialMode = 'none';
       enemy.crouchTucked = false;
       enemy.bombShotsLeft = 0;
       enemy.bombShotCooldown = 0;
-      if (wasSoldierBomb && enemy.primaryClip <= 1 && horizDist < 460) {
-        enemy.attackCooldown = Math.min(enemy.attackCooldown, 0.32);
-      }
     }
 
     const hasLos = this.hasLineOfSight(
@@ -2262,12 +2478,12 @@ export class EnemyManager {
         );
         callbacks.onEnemyFire?.(enemy.classId, muzzlePos.distanceTo(playerEyePos), 'primary');
         enemy.bombShotCooldown = ROCKET_BOMB_INTERVAL_SEC;
-        enemy.attackCooldown = ROCKET_BOMB_INTERVAL_SEC;
+        enemy.attackCooldown = SOLDIER_ROCKET_INTERVAL_SEC;
         if (enemy.primaryClip <= 0) {
           enemy.reloadTimer = 2.6;
         }
-        return;
       }
+      return;
     }
 
     if (
@@ -2309,8 +2525,8 @@ export class EnemyManager {
         if (enemy.primaryClip <= 0) {
           enemy.reloadTimer = 2.4;
         }
-        return;
       }
+      return;
     }
 
     enemy.attackCooldown -= dt;
@@ -2386,7 +2602,10 @@ export class EnemyManager {
         }
       }
     } else if (enemy.classId === 'soldier') {
-      const useShotgun = enemy.primaryClip <= 0 || (horizDist < 210 && Math.random() < 0.65);
+      const useShotgun =
+        enemy.primaryClip <= 0 ||
+        enemy.reloadTimer > 0 ||
+        (horizDist < 210 && Math.random() < 0.65);
       if (useShotgun) {
         if (horizDist > 780) {
           enemy.attackCooldown = 0.25;
@@ -2663,6 +2882,7 @@ export class EnemyManager {
     p.armTime = kind === 'sticky' ? 0.7 : 0;
     p.attackerName = attackerName;
     p.pos.copy(pos);
+    p.prevPos.copy(pos);
     p.vel.copy(vel);
 
     const mesh = p.mesh;
@@ -2732,6 +2952,7 @@ export class EnemyManager {
       kind,
       mesh,
       pos: new THREE.Vector3(),
+      prevPos: new THREE.Vector3(),
       vel: new THREE.Vector3(),
       age: 0,
       maxAge,
