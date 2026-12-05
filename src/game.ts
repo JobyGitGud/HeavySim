@@ -51,9 +51,9 @@ const FPS_SAMPLE_INTERVAL_SEC = 0.25;
 const ENEMY_PAIN_SOUND_MIN_GAP_SEC = 0.2;
 const IDLE_RENDER_INTERVAL_MS = 50;
 const TRAUMA_DECAY_PER_SEC = 1.85;
-const SIM_TICK_RATE = 128;
+const SIM_TICK_RATE = 200;
 const SIM_FIXED_DT = 1 / SIM_TICK_RATE;
-const MAX_SIM_TICKS_PER_FRAME = 8;
+const MAX_SIM_TICKS_PER_FRAME = 10;
 
 function hash1D(n: number): number {
   let x = (n | 0) * 374761393;
@@ -457,6 +457,9 @@ export class HeavyArenaGame {
   private handleVisibilityChange = (): void => {
     if (document.visibilityState === 'hidden') {
       saveSettings(this.settings);
+      if (this.mode === 'playing') {
+        this.pauseGame();
+      }
     }
   };
 
@@ -703,7 +706,6 @@ export class HeavyArenaGame {
       this.didFireVolleyThisFrame = true;
     }
 
-    this.arena.update(dt, this.elapsedSec);
     this.checkMedkitPickups();
 
     if (this.hp > TF2.MAX_HP) {
@@ -769,7 +771,8 @@ export class HeavyArenaGame {
     this.camera.rotation.set(pitch + shakePitch, yaw + shakeYaw, shakeRoll, 'YXZ');
     this.camera.updateMatrixWorld();
 
-    this.enemies.interpolateVisuals(alpha, this.interpEyePos);
+    this.enemies.interpolateVisuals(alpha, dt, this.interpEyePos);
+    this.arena.update(dt, this.elapsedSec);
 
     const moveSpeedRatio = Math.min(1, this.physics.getHorizontalSpeed() / TF2.SPEED_WALK);
     this.viewmodel.update(

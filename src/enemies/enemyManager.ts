@@ -430,7 +430,7 @@ export class EnemyManager {
     }
   }
 
-  public interpolateVisuals(alpha: number, playerEyePos: THREE.Vector3): void {
+  public interpolateVisuals(alpha: number, renderDt: number, playerEyePos: THREE.Vector3): void {
     const t = Math.max(0, Math.min(1, alpha));
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
@@ -444,6 +444,7 @@ export class EnemyManager {
       while (yawDelta > Math.PI) yawDelta -= Math.PI * 2;
       while (yawDelta < -Math.PI) yawDelta += Math.PI * 2;
       e.rig.group.rotation.set(0, e.prevYaw + yawDelta * t, 0);
+      this.animateEnemyRig(e, renderDt);
       if (e.rig.healthBarGroup.visible) {
         e.rig.healthBarGroup.lookAt(playerEyePos);
       }
@@ -1847,6 +1848,7 @@ export class EnemyManager {
       enemy.crouchTucked = false;
       enemy.bombShotsLeft = 0;
       enemy.bombShotCooldown = 0;
+      enemy.landBounce = 1.0;
     }
 
     const hasLos = this.hasLineOfSight(
@@ -1923,7 +1925,6 @@ export class EnemyManager {
 
     enemy.rig.group.position.copy(enemy.pos);
     enemy.rig.group.rotation.set(0, enemy.yaw, 0);
-    this.animateEnemyRig(enemy, dt);
 
     if (enemy.rig.healthBarGroup.visible) {
       enemy.rig.healthBarGroup.lookAt(playerEyePos);
@@ -2144,10 +2145,6 @@ export class EnemyManager {
     const horizSpeed = Math.hypot(enemy.vel.x, enemy.vel.z);
     const { leftLeg, rightLeg, leftArm, rightArm, torso, weaponPivot } = enemy.rig.animParts;
     const restY = this.rigTorsoRestY.get(enemy.rig) ?? 30;
-
-    if (!enemy.wasGrounded && enemy.grounded) {
-      enemy.landBounce = 1.0;
-    }
 
     const fwdX = Math.sin(enemy.yaw);
     const fwdZ = Math.cos(enemy.yaw);
