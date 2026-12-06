@@ -15,6 +15,8 @@ export interface GameSettings {
   minigunVolume: number;
   hitsoundEnabled: boolean;
   hitsoundVolume: number;
+  deathSoundEnabled: boolean;
+  deathSoundVolume: number;
   crosshairStyle: CrosshairStyle;
   crosshairColor: string;
   crosshairSize: number;
@@ -35,6 +37,8 @@ export const DEFAULT_SETTINGS: GameSettings = {
   minigunVolume: 0.35,
   hitsoundEnabled: true,
   hitsoundVolume: 0.45,
+  deathSoundEnabled: true,
+  deathSoundVolume: 0.6,
   crosshairStyle: 'tf2-classic',
   crosshairColor: '#5dff7b',
   crosshairSize: 1.0,

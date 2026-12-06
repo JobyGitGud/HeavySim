@@ -101,9 +101,9 @@ export class SoundEngine {
   private transGain: GainNode | null = null;
   private lastMinigunState: MinigunState = 'idle';
 
-  // Enemy audio
   private enemyBus: GainNode | null = null;
   private voiceBus: GainNode | null = null;
+  private deathSoundBus: GainNode | null = null;
   private activeEnemyVoices = 0;
   private lastEnemyWeaponMs = -1000;
   private lastEnemyWeaponByClass: Record<EnemyClassId, number> = {
@@ -199,6 +199,8 @@ export class SoundEngine {
   private minigunVolume = DEFAULT_SETTINGS.minigunVolume;
   private hitsoundEnabled = DEFAULT_SETTINGS.hitsoundEnabled;
   private hitsoundVolume = DEFAULT_SETTINGS.hitsoundVolume;
+  private deathSoundEnabled = DEFAULT_SETTINGS.deathSoundEnabled;
+  private deathSoundVolume = DEFAULT_SETTINGS.deathSoundVolume;
 
   // Master bus nodes
   private masterGain: GainNode | null = null;
@@ -249,6 +251,7 @@ export class SoundEngine {
         this.ctx = null;
         this.enemyBus = null;
         this.voiceBus = null;
+        this.deathSoundBus = null;
         this.decodeStarted = false;
         return;
       }
@@ -305,7 +308,6 @@ export class SoundEngine {
     this.sfxBus.gain.setValueAtTime(0.55, now);
     this.sfxBus.connect(this.masterGain);
 
-    // Enemy weapon + enemy voice buses (quiet by design, distance-attenuated per voice)
     this.enemyBus = ctx.createGain();
     this.enemyBus.gain.setValueAtTime(0.5, now);
     this.enemyBus.connect(this.masterGain);
@@ -313,6 +315,13 @@ export class SoundEngine {
     this.voiceBus = ctx.createGain();
     this.voiceBus.gain.setValueAtTime(0.62, now);
     this.voiceBus.connect(this.masterGain);
+
+    this.deathSoundBus = ctx.createGain();
+    this.deathSoundBus.gain.setValueAtTime(
+      this.deathSoundEnabled ? this.deathSoundVolume * 0.62 : 0.0001,
+      now
+    );
+    this.deathSoundBus.connect(this.masterGain);
 
     // Pre-generate warm smoothed noise buffer (1.5s, 2-pass low-passed in sample domain)
     this.warmNoiseBuffer = this.createWarmNoiseBuffer(ctx, 1.5);
@@ -377,13 +386,17 @@ export class SoundEngine {
     this.minigunVolume = clamp(settings.minigunVolume, 0, 1);
     this.hitsoundEnabled = settings.hitsoundEnabled;
     this.hitsoundVolume = clamp(settings.hitsoundVolume, 0, 1);
+    this.deathSoundEnabled = settings.deathSoundEnabled;
+    this.deathSoundVolume = clamp(settings.deathSoundVolume, 0, 1);
 
     if (!this.ctx || this.disposed) return;
     const now = this.ctx.currentTime;
     const effectiveHitsound = this.hitsoundEnabled ? this.hitsoundVolume * 0.58 : 0.0001;
+    const effectiveDeathSound = this.deathSoundEnabled ? this.deathSoundVolume * 0.62 : 0.0001;
     this.masterGain?.gain.setTargetAtTime(this.masterVolume, now, 0.025);
     this.minigunBus?.gain.setTargetAtTime(this.minigunVolume * 0.45, now, 0.025);
     this.hitsoundBus?.gain.setTargetAtTime(effectiveHitsound, now, 0.025);
+    this.deathSoundBus?.gain.setTargetAtTime(effectiveDeathSound, now, 0.025);
   }
 
   /**
@@ -1339,11 +1352,10 @@ export class SoundEngine {
     this.playEnemyVoice(name, classId, atten, 0.78, false);
   }
 
-  /**
-   * Enemy death yell (real male voice, pitch-shifted per TF2 class). Cooldown >= 180 ms.
-   */
   public playEnemyDeath(classId: EnemyClassId, distanceHU: number): void {
-    if (!this.canPlayOneShot() || !this.voiceBus) return;
+    if (!this.deathSoundEnabled || this.deathSoundVolume <= 0.001 || !this.canPlayOneShot() || !this.deathSoundBus) {
+      return;
+    }
     if (distanceHU > 2800) return;
     const atten = this.enemyAttenuation(distanceHU);
     if (atten < 0.05) return;
@@ -1365,11 +1377,11 @@ export class SoundEngine {
     death: boolean
   ): void {
     const ctx = this.ctx;
-    if (!ctx || !this.voiceBus) return;
+    const bus = death ? this.deathSoundBus : this.voiceBus;
+    if (!ctx || !bus) return;
     const now = ctx.currentTime;
     const rate = (CLASS_VOICE_RATE[classId] ?? 1) * (0.98 + Math.random() * 0.04);
 
-    // Pyro's gas mask: muffled bandpass. Others: distance low-pass.
     let filter: BiquadFilterNode;
     let makeup = 1;
     if (classId === 'pyro') {
@@ -1383,7 +1395,7 @@ export class SoundEngine {
     }
 
     const ok = this.playSample(name, {
-      bus: this.voiceBus,
+      bus,
       filter,
       gain: baseGain * atten * makeup,
       rate,
@@ -1395,9 +1407,9 @@ export class SoundEngine {
     }
   }
 
-  /** Procedural fallback grunt / yell: low-passed detuned saws with a falling pitch contour. */
   private playProceduralVoice(ctx: AudioContext, rate: number, atten: number, death: boolean): void {
-    if (!this.voiceBus) return;
+    const bus = death ? this.deathSoundBus : this.voiceBus;
+    if (!bus) return;
     const now = ctx.currentTime;
     const dur = death ? 0.7 : 0.22;
     const f0 = (death ? 190 : 150) * rate;
@@ -1430,7 +1442,7 @@ export class SoundEngine {
     oscB.connect(formant);
     formant.connect(lp);
     lp.connect(env);
-    env.connect(this.voiceBus);
+    env.connect(bus);
     oscA.start(now);
     oscB.start(now);
     oscA.stop(now + dur + 0.02);
@@ -1478,6 +1490,7 @@ export class SoundEngine {
     this.transGain?.disconnect();
     this.enemyBus?.disconnect();
     this.voiceBus?.disconnect();
+    this.deathSoundBus?.disconnect();
 
     this.motorOscMain?.disconnect();
     this.motorOscSub?.disconnect();
@@ -1506,6 +1519,7 @@ export class SoundEngine {
     this.transGain = null;
     this.enemyBus = null;
     this.voiceBus = null;
+    this.deathSoundBus = null;
     this.buffers.clear();
     this.rawSamples.clear();
     this.motorOscMain = null;
