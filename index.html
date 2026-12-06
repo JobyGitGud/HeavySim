@@ -6,11 +6,11 @@
     <title>HeavySim — Free 3D Heavy Minigun Tracking Arena in Your Browser</title>
     <meta
       name="description"
-      content="Play HeavySim free in your browser: a fast 3D Heavy Minigun tracking arena with 1:1 TF2-style sensitivity and raw mouse input, 450 HP overheal sustain, full stock-loadout enemy squads with Medics, and a Rust/WebAssembly physics engine."
+      content="Play HeavySim free in your browser: a fast 3D Heavy Minigun tracking arena with 1:1 Source-style sensitivity and raw mouse input, 450 HP overheal sustain, 6-class enemy squads with Medics, and a Rust/WebAssembly physics engine."
     />
     <meta
       name="keywords"
-      content="HeavySim, heavy minigun trainer, TF2 tracking trainer, browser FPS aim trainer, minigun arena, Source engine sensitivity, raw input aim practice, 3D browser shooter"
+      content="HeavySim, heavy minigun trainer, rotary minigun tracking trainer, browser FPS aim trainer, minigun arena, Source engine sensitivity, raw input aim practice, 3D browser shooter"
     />
     <meta name="theme-color" content="#1a1410" />
     <link rel="canonical" href="https://playheavysim.com/" />
@@ -21,7 +21,7 @@
     <meta property="og:title" content="HeavySim — Free 3D Heavy Minigun Tracking Arena" />
     <meta
       property="og:description"
-      content="Spin up Sasha in your browser. Exact Source-style movement, 1:1 m_yaw raw input, 450 HP overheal sustain, Medics, and full stock-loadout bot squads."
+      content="Spin up the Ironclad rotary minigun in your browser. Exact Source-style movement, 1:1 m_yaw raw input, 450 HP overheal sustain, Medics, and 6-class enemy squads."
     />
     <meta property="og:image" content="https://playheavysim.com/images/og-card.jpg" />
     <meta property="og:image:width" content="1200" />
@@ -43,7 +43,7 @@
     <link
       rel="icon"
       type="image/svg+xml"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%23c84b31' stroke='%23f2c14e' stroke-width='4'/%3E%3Ccircle cx='32' cy='32' r='10' fill='%231e1b18'/%3E%3Cpath d='M32 6v14M32 44v14M6 32h14M44 32h14' stroke='%23ece3d2' stroke-width='6'/%3E%3C/svg%3E"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%23c84b31' stroke='%23f2c14e' stroke-width='4'/%3E%3Ccircle cx='32' cy='32' r='22' fill='%231e1b18'/%3E%3Ccircle cx='47.5' cy='32' r='4.6' fill='%23ece3d2'/%3E%3Ccircle cx='39.75' cy='45.4' r='4.6' fill='%23ece3d2'/%3E%3Ccircle cx='24.25' cy='45.4' r='4.6' fill='%23ece3d2'/%3E%3Ccircle cx='16.5' cy='32' r='4.6' fill='%23ece3d2'/%3E%3Ccircle cx='24.25' cy='18.6' r='4.6' fill='%23ece3d2'/%3E%3Ccircle cx='39.75' cy='18.6' r='4.6' fill='%23ece3d2'/%3E%3Ccircle cx='47.5' cy='32' r='2.3' fill='%231e1b18'/%3E%3Ccircle cx='39.75' cy='45.4' r='2.3' fill='%231e1b18'/%3E%3Ccircle cx='24.25' cy='45.4' r='2.3' fill='%231e1b18'/%3E%3Ccircle cx='16.5' cy='32' r='2.3' fill='%231e1b18'/%3E%3Ccircle cx='24.25' cy='18.6' r='2.3' fill='%231e1b18'/%3E%3Ccircle cx='39.75' cy='18.6' r='2.3' fill='%231e1b18'/%3E%3Ccircle cx='32' cy='32' r='4.2' fill='%23f2c14e'/%3E%3C/svg%3E"
     />
 
     <script type="application/ld+json">
@@ -176,14 +176,14 @@
             <span class="lp-kicker">BUILT FOR REAL TRACKING PRACTICE</span>
             <h2>Source-Engine Feel Without Launching a 25 GB Client</h2>
             <p>
-              HeavySim reproduces the exact Heavy hull, 0.87s Sasha spin-up, Love &amp; War ramp-up,
-              and unsmoothed raw mouse counts so your muscle memory transfers directly.
+              HeavySim reproduces the exact Heavy hull, 0.87s rotary spin-up, 1.0s spin-up accuracy
+              and damage ramp, and unsmoothed raw mouse counts so your muscle memory transfers directly.
             </p>
             <div class="lp-feature-list">
               <article class="lp-feature-card">
-                <h3>1:1 TF2 Sensitivity &amp; Persistent Settings</h3>
+                <h3>1:1 Source Sensitivity &amp; Persistent Settings</h3>
                 <p>
-                  Dial in sensitivity from <strong>0.05 to 30.00</strong>, customize
+                  Dial in Source / TF2 compatible sensitivity from <strong>0.05 to 30.00</strong>, customize
                   <code>m_yaw</code>, pick your mouse DPI for instant <code>cm/360°</code> math, and
                   toggle or lower the hit sound ping. Every setting saves automatically between visits.
                 </p>
@@ -212,8 +212,8 @@
             <span class="lp-kicker">6-CLASS ENEMY FLEET · FULL STOCK LOADOUTS</span>
             <h2>Exact Hammer-Unit Proportions &amp; Smart Weapon Switching</h2>
             <p>
-              Every class matches its exact TF2-scale height and movement speed, fights with primary
-              and stock secondary weapons, and pulls stock melee in rare close-quarters scrambles.
+              Every class uses exact Hammer-Unit scale height and movement speed, fights with primary
+              and secondary weapons, and switches to melee in close-quarters scrambles.
             </p>
           </div>
           <div class="lp-roster-grid">
@@ -285,7 +285,7 @@
             <dl class="lp-keybinds">
               <div>
                 <dt>Left Click (LMB)</dt>
-                <dd>Spin up &amp; fire Sasha (40 hitscan bullets/sec)</dd>
+                <dd>Spin up &amp; fire the Ironclad minigun (40 hitscan bullets/sec)</dd>
               </div>
               <div>
                 <dt>Right Click (RMB)</dt>
@@ -326,7 +326,7 @@
               </p>
             </article>
             <article class="lp-faq-item">
-              <h3>Does HeavySim match my TF2 mouse sensitivity?</h3>
+              <h3>Does HeavySim match my Source / TF2 mouse sensitivity?</h3>
               <p>
                 Yes. HeavySim uses Chromium's unadjusted raw mouse input and the exact Source formula
                 (<code>counts × sensitivity × m_yaw</code>) with 4:3 Hor+ <code>fov_desired</code> so
@@ -353,8 +353,8 @@
 
       <footer class="lp-footer">
         <div class="lp-footer-inner">
-          <span><strong>HEAVYSIM</strong> · playheavysim.com · <a href="/privacy" style="color:var(--tf2-gold);text-decoration:none">Privacy</a></span>
-          <span>Original fan-inspired 3D browser tracking arena. Not affiliated with Valve Corporation.</span>
+          <span><strong>HEAVYSIM</strong> · playheavysim.com · <a href="/privacy" style="color:var(--tf2-gold);text-decoration:none">Privacy</a> · <button type="button" class="lp-footer-link" data-open-credits>Credits &amp; Licenses</button></span>
+          <span>Independent 3D browser tracking arena. Not affiliated with or endorsed by Valve Corporation.</span>
         </div>
       </footer>
     </div>

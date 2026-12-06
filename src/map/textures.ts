@@ -714,17 +714,40 @@ export function createCapturePointEmblemTexture(): THREE.CanvasTexture {
 
   ctx.save();
   ctx.translate(cx, cy);
-  for (let i = 0; i < 4; i++) {
-    ctx.rotate(Math.PI / 2);
+  ctx.beginPath();
+  for (let i = 0; i < 6; i++) {
+    const angle = (i / 6) * Math.PI * 2 - Math.PI / 6;
+    const px = Math.cos(angle) * 144;
+    const py = Math.sin(angle) * 144;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fillStyle = '#312c28';
+  ctx.fill();
+  ctx.strokeStyle = '#c88c42';
+  ctx.lineWidth = 6;
+  ctx.stroke();
+
+  const barrelRingRadius = 88;
+  const barrelRadius = 29;
+  for (let i = 0; i < 6; i++) {
+    const angle = (i / 6) * Math.PI * 2;
+    const bx = Math.cos(angle) * barrelRingRadius;
+    const by = Math.sin(angle) * barrelRingRadius;
+
     ctx.beginPath();
-    ctx.arc(0, 0, 114, 0.16, Math.PI / 2 - 0.16);
-    ctx.arc(0, 0, 56, Math.PI / 2 - 0.2, 0.2, true);
-    ctx.closePath();
+    ctx.arc(bx, by, barrelRadius + 5, 0, Math.PI * 2);
     ctx.fillStyle = '#7c3d2e';
     ctx.fill();
-    ctx.strokeStyle = '#332d29';
+    ctx.strokeStyle = '#d8b482';
     ctx.lineWidth = 3;
     ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(bx, by, barrelRadius - 7, 0, Math.PI * 2);
+    ctx.fillStyle = '#1b1815';
+    ctx.fill();
   }
   ctx.restore();
 

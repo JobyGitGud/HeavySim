@@ -1,5 +1,6 @@
 import './style.css';
 import { HeavyArenaGame } from './game';
+import { CreditsModalController } from './ui/creditsModal';
 import { LeaderboardUiController } from './ui/leaderboardUi';
 
 const landingEl = document.getElementById('landing-page') as HTMLElement | null;
@@ -9,6 +10,9 @@ const hudRoot = document.getElementById('hud-root') as HTMLElement | null;
 const leaderboardRoot = document.getElementById('leaderboard-root') as HTMLElement | null;
 const accountButtons = Array.from(
   document.querySelectorAll<HTMLButtonElement>('[data-open-account]')
+);
+const creditsButtons = Array.from(
+  document.querySelectorAll<HTMLButtonElement>('[data-open-credits]')
 );
 const backToGameButtons = Array.from(
   document.querySelectorAll<HTMLButtonElement>('[data-back-to-game-btn]')
@@ -20,6 +24,7 @@ if (!appEl || !canvas || !hudRoot) {
 }
 
 const leaderboardUi = new LeaderboardUiController(leaderboardRoot, accountButtons);
+const creditsModal = new CreditsModalController(creditsButtons);
 
 let game: HeavyArenaGame | null = null;
 let hasEnteredArena = false;
@@ -56,6 +61,7 @@ function showLanding(scrollToLeaderboard = false): void {
 function enterArena(mode: 'play' | 'settings'): void {
   hasEnteredArena = true;
   leaderboardUi.closeModal();
+  creditsModal.close();
   landingEl?.classList.add('is-hidden');
   appEl!.classList.remove('app-hidden');
   document.body.classList.add('is-arena-active');
@@ -65,6 +71,7 @@ function enterArena(mode: 'play' | 'settings'): void {
       onReturnToLanding: landingEl ? () => showLanding(false) : undefined,
       onViewLeaderboard: landingEl ? () => showLanding(true) : undefined,
       onOpenAccountModal: () => leaderboardUi.openAccountModal(),
+      onOpenCreditsModal: () => creditsModal.open(),
     });
   }
 
@@ -83,7 +90,13 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
   const activeTag = document.activeElement?.tagName;
   if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return;
   const modalRoot = document.getElementById('hs-modal-root');
-  if (modalRoot && modalRoot.childElementCount > 0) return;
+  const creditsModalRoot = document.getElementById('hs-credits-modal-root');
+  if (
+    (modalRoot && modalRoot.childElementCount > 0) ||
+    (creditsModalRoot && creditsModalRoot.childElementCount > 0)
+  ) {
+    return;
+  }
   enterArena('play');
 });
 
