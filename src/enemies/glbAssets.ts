@@ -1,6 +1,7 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import type { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { createGltfLoader } from '../utils/gltfLoader';
 import type { EnemyClassId, EnemyWeaponSlot } from '../types';
 import type { EnemyModelRig, EnemySkelAnimController, EnemySkelAnimState } from './models';
 
@@ -78,7 +79,7 @@ let sharedLoader: GLTFLoader | null = null;
 
 function getLoader(): GLTFLoader {
   if (!sharedLoader) {
-    sharedLoader = new GLTFLoader();
+    sharedLoader = createGltfLoader();
   }
   return sharedLoader;
 }

@@ -10,7 +10,7 @@ import type {
   SpawnPoint,
 } from '../types';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { createGltfLoader } from '../utils/gltfLoader';
 import { createArenaTextures } from './textures';
 
 function createWorldMappedBoxGeometry(
@@ -1605,7 +1605,7 @@ export function buildArenaMap(): ArenaMap {
 
   if (typeof window !== 'undefined' && typeof fetch !== 'undefined') {
     const texLoader = new THREE.TextureLoader();
-    const gltfLoader = new GLTFLoader();
+    const gltfLoader = createGltfLoader();
     Promise.all([
       gltfLoader.loadAsync('/models/arena_static.glb'),
       texLoader.loadAsync('/models/arena_lightmap.webp'),
