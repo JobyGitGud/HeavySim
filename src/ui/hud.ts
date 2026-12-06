@@ -305,6 +305,9 @@ export class HudController {
   private hitsoundToggleEl!: HTMLInputElement;
   private hitsoundVolSliderEl!: HTMLInputElement;
   private hitsoundVolReadoutEl!: HTMLSpanElement;
+  private deathSoundToggleEl!: HTMLInputElement;
+  private deathSoundVolSliderEl!: HTMLInputElement;
+  private deathSoundVolReadoutEl!: HTMLSpanElement;
 
   // Cached state to avoid redundant DOM writes
   private lastMode: GameModeState | null = null;
@@ -668,6 +671,17 @@ export class HudController {
                   <input id="tf2-hitsound-vol" class="tf2-range" type="range" min="0" max="1" step="0.01" data-el="hitsound-vol-slider" />
                 </div>
 
+                <div class="setting-row">
+                  <div class="setting-label-line">
+                    <label class="tf2-toggle tf2-inline-toggle">
+                      <input type="checkbox" data-el="deathsound-toggle" />
+                      <span>Death Sounds</span>
+                    </label>
+                    <span class="setting-value-readout" data-el="deathsound-vol-readout">60%</span>
+                  </div>
+                  <input id="tf2-deathsound-vol" class="tf2-range" type="range" min="0" max="1" step="0.01" data-el="deathsound-vol-slider" />
+                </div>
+
                 <div class="audio-note">Warm low-pass + master limiter active</div>
               </section>
             </div>
@@ -846,6 +860,9 @@ export class HudController {
     this.hitsoundToggleEl = q('hitsound-toggle');
     this.hitsoundVolSliderEl = q('hitsound-vol-slider');
     this.hitsoundVolReadoutEl = q('hitsound-vol-readout');
+    this.deathSoundToggleEl = q('deathsound-toggle');
+    this.deathSoundVolSliderEl = q('deathsound-vol-slider');
+    this.deathSoundVolReadoutEl = q('deathsound-vol-readout');
 
     // Pre-allocate pooled Killfeed rows (6 slots)
     const kfContainer = q<HTMLDivElement>('killfeed');
@@ -1140,6 +1157,20 @@ export class HudController {
         });
       }
     });
+
+    this.listen(this.deathSoundToggleEl, 'change', () => {
+      this.emitSettingsUpdate({ deathSoundEnabled: this.deathSoundToggleEl.checked });
+    });
+
+    this.listen(this.deathSoundVolSliderEl, 'input', () => {
+      const val = parseFloat(this.deathSoundVolSliderEl.value);
+      if (Number.isFinite(val)) {
+        this.emitSettingsUpdate({
+          deathSoundVolume: val,
+          deathSoundEnabled: val > 0 ? true : this.settings.deathSoundEnabled,
+        });
+      }
+    });
   }
 
   public applySettings(settings: GameSettings): void {
@@ -1220,7 +1251,6 @@ export class HudController {
     const gfxOpt = GRAPHICS_QUALITY_OPTIONS.find((o) => o.id === clean.graphicsQuality);
     this.gfxHintEl.textContent = gfxOpt ? gfxOpt.hint : '';
 
-    // Sync Audio controls
     this.masterVolSliderEl.value = clean.masterVolume.toFixed(2);
     this.masterVolReadoutEl.textContent = `${Math.round(clean.masterVolume * 100)}%`;
     this.minigunVolSliderEl.value = clean.minigunVolume.toFixed(2);
@@ -1230,6 +1260,12 @@ export class HudController {
     this.hitsoundVolSliderEl.disabled = !clean.hitsoundEnabled;
     this.hitsoundVolReadoutEl.textContent = clean.hitsoundEnabled
       ? `${Math.round(clean.hitsoundVolume * 100)}%`
+      : 'OFF';
+    this.deathSoundToggleEl.checked = clean.deathSoundEnabled;
+    this.deathSoundVolSliderEl.value = clean.deathSoundVolume.toFixed(2);
+    this.deathSoundVolSliderEl.disabled = !clean.deathSoundEnabled;
+    this.deathSoundVolReadoutEl.textContent = clean.deathSoundEnabled
+      ? `${Math.round(clean.deathSoundVolume * 100)}%`
       : 'OFF';
   }
 

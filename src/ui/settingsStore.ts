@@ -145,6 +145,8 @@ export function sanitizeSettings(input: Partial<GameSettings> | null | undefined
     minigunVolume: Math.round(readNumber(raw.minigunVolume, DEFAULT_SETTINGS.minigunVolume, 0, 1) * 100) / 100,
     hitsoundEnabled: readBoolean(raw.hitsoundEnabled, DEFAULT_SETTINGS.hitsoundEnabled),
     hitsoundVolume: Math.round(readNumber(raw.hitsoundVolume, DEFAULT_SETTINGS.hitsoundVolume, 0, 1) * 100) / 100,
+    deathSoundEnabled: readBoolean(raw.deathSoundEnabled, DEFAULT_SETTINGS.deathSoundEnabled),
+    deathSoundVolume: Math.round(readNumber(raw.deathSoundVolume, DEFAULT_SETTINGS.deathSoundVolume, 0, 1) * 100) / 100,
     crosshairStyle: readCrosshairStyle(raw.crosshairStyle, DEFAULT_SETTINGS.crosshairStyle),
     crosshairColor: readCrosshairColor(raw.crosshairColor, DEFAULT_SETTINGS.crosshairColor),
     crosshairSize: Math.round(readNumber(raw.crosshairSize, DEFAULT_SETTINGS.crosshairSize, 0.6, 2.0) * 100) / 100,
