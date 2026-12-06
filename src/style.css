@@ -1389,8 +1389,33 @@ body.is-arena-active {
    RESPONSIVE ADJUSTMENTS
    ========================================================= */
 @media (max-width: 780px) {
+  .overlay-card {
+    padding: 16px;
+    overflow-x: hidden;
+  }
+
+  .overlay-actions {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+
+  .overlay-actions .tf2-btn {
+    padding: 9px 16px;
+    font-size: 16px;
+  }
+
   .settings-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .settings-col,
+  .settings-section,
+  .setting-row {
+    min-width: 0;
+  }
+
+  .setting-label-line {
+    flex-wrap: wrap;
   }
 
   .hud-bottom-left {
