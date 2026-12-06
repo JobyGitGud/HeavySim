@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { createGltfLoader } from '../utils/gltfLoader';
 import { TF2, tf2DesiredFovToVerticalFov } from '../constants/tf2';
 import type { MinigunState } from '../types';
 
@@ -264,7 +264,7 @@ export class MinigunViewmodel {
   }
 
   private loadPovModel(): void {
-    const loader = new GLTFLoader();
+    const loader = createGltfLoader();
     loader.load(MODEL_URL, (gltf) => {
       if (this.disposed) {
         this.disposeObjectTree(gltf.scene);
