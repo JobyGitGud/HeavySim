@@ -36,6 +36,7 @@ export interface HudCallbacks {
   onReturnToLanding?: () => void;
   onViewLeaderboard?: () => void;
   onOpenAccountModal?: () => void;
+  onOpenCreditsModal?: () => void;
 }
 
 interface KillfeedSlot {
@@ -72,14 +73,14 @@ const GRAPHICS_QUALITY_OPTIONS: ReadonlyArray<{ id: GraphicsQuality; label: stri
 ];
 
 const CROSSHAIR_STYLES: ReadonlyArray<{ id: CrosshairStyle; label: string }> = [
-  { id: 'tf2-classic', label: 'TF2 Classic' },
+  { id: 'tf2-classic', label: 'Classic Bracket' },
   { id: 'cross', label: 'Cross' },
   { id: 'dot', label: 'Dot' },
   { id: 'circle-dot', label: 'Circle+Dot' },
 ];
 
 const CROSSHAIR_SWATCHES = [
-  { color: '#5dff7b', name: 'TF2 Green' },
+  { color: '#5dff7b', name: 'Arcade Green' },
   { color: '#5ce1e6', name: 'Overheal Cyan' },
   { color: '#ffe44d', name: 'Combat Gold' },
   { color: '#ffffff', name: 'Crisp White' },
@@ -252,6 +253,7 @@ export class HudController {
   private btnResumeEl!: HTMLButtonElement;
   private btnRestartEl!: HTMLButtonElement;
   private btnHomeEl!: HTMLButtonElement;
+  private btnCreditsEl!: HTMLButtonElement;
 
   private gameoverOverlayEl!: HTMLDivElement;
   private goWaveEl!: HTMLSpanElement;
@@ -458,7 +460,7 @@ export class HudController {
           <div class="ammo-card" data-el="ammo-card">
             <div class="ammo-inf-block">
               <span class="ammo-inf-symbol">&infin;</span>
-              <span class="ammo-weapon-name">SASHA</span>
+              <span class="ammo-weapon-name">IRONCLAD</span>
             </div>
             <div class="spin-meters">
               <div class="spin-header">
@@ -491,14 +493,13 @@ export class HudController {
         </div>
       </div>
 
-      <!-- MAIN MENU / PAUSE OVERLAY -->
       <div class="hud-overlay is-visible" data-el="menu-overlay">
         <div class="overlay-card">
           <div class="overlay-header">
             <div class="overlay-title-group">
-              <span class="overlay-kicker" data-el="menu-kicker">SOURCE ENGINE 1:1 TRACKING ARENA</span>
-              <h1 class="overlay-title">TF2 HEAVY MINIGUN ARENA</h1>
-              <p class="overlay-subtitle">Exact TF2 Heavy hull, Sasha ramp-up, raw mouse input &amp; heal-on-hit tracking combat.</p>
+              <span class="overlay-kicker" data-el="menu-kicker">SOURCE-COMPATIBLE 1:1 TRACKING ARENA</span>
+              <h1 class="overlay-title">HEAVYSIM</h1>
+              <p class="overlay-subtitle">6-barrel rotary minigun tracking arena with 1:1 raw mouse input &amp; heal-on-hit sustain.</p>
             </div>
             <div class="overlay-actions">
               <button type="button" class="tf2-btn tf2-btn-primary" data-el="btn-play">PLAY</button>
@@ -512,7 +513,7 @@ export class HudController {
             <div class="settings-col">
               <section class="settings-section">
                 <h2 class="section-heading">
-                  <span>TF2 1:1 Aiming &amp; Raw Input</span>
+                  <span>1:1 Source Aiming &amp; Raw Input</span>
                 </h2>
 
                 <div class="setting-row">
@@ -686,15 +687,19 @@ export class HudController {
               </section>
             </div>
           </div>
+
+          <div class="overlay-legal-bar">
+            <span class="overlay-legal-copy">Independent 3D arena · Not affiliated with or endorsed by Valve Corporation.</span>
+            <button type="button" class="overlay-credits-btn" data-el="btn-credits">Audio Credits &amp; Licenses</button>
+          </div>
         </div>
       </div>
 
-      <!-- GAME OVER OVERLAY -->
       <div class="hud-overlay" data-el="gameover-overlay">
         <div class="overlay-card gameover-card">
           <span class="overlay-kicker">ARENA RUN COMPLETE</span>
           <h1 class="overlay-title">MISSION OVER</h1>
-          <p class="overlay-subtitle">Sasha cooled down. Review your tracking stats and jump right back in.</p>
+          <p class="overlay-subtitle">Barrels cooled down. Review your tracking stats and jump right back in.</p>
 
           <div class="gameover-stats">
             <div class="go-stat-box">
@@ -808,6 +813,7 @@ export class HudController {
     this.btnResumeEl = q('btn-resume');
     this.btnRestartEl = q('btn-restart');
     this.btnHomeEl = q('btn-home');
+    this.btnCreditsEl = q('btn-credits');
 
     this.gameoverOverlayEl = q('gameover-overlay');
     this.goWaveEl = q('go-wave');
@@ -925,6 +931,7 @@ export class HudController {
     this.listen(this.btnResumeEl, 'click', () => this.callbacks.onResume());
     this.listen(this.btnRestartEl, 'click', () => this.callbacks.onRestart());
     this.listen(this.btnHomeEl, 'click', () => this.callbacks.onReturnToLanding?.());
+    this.listen(this.btnCreditsEl, 'click', () => this.callbacks.onOpenCreditsModal?.());
     this.listen(this.btnPlayAgainEl, 'click', () => this.callbacks.onRestart());
     this.listen(this.btnGoLeaderboardEl, 'click', () => {
       if (this.callbacks.onViewLeaderboard) {
@@ -1003,6 +1010,9 @@ export class HudController {
     }
     if (!this.callbacks.onOpenAccountModal) {
       this.btnGoAccountEl.style.display = 'none';
+    }
+    if (!this.callbacks.onOpenCreditsModal) {
+      this.btnCreditsEl.style.display = 'none';
     }
 
     this.listen(this.sensSliderEl, 'input', () => {
@@ -1288,7 +1298,7 @@ export class HudController {
       this.btnHomeEl.style.display = this.callbacks.onReturnToLanding ? '' : 'none';
       this.menuKickerEl.textContent = isPaused
         ? 'GAME PAUSED — SETTINGS LIVE'
-        : 'SOURCE ENGINE 1:1 TRACKING ARENA';
+        : 'SOURCE-COMPATIBLE 1:1 TRACKING ARENA';
 
       if (isGameOver) {
         this.goWaveEl.textContent = String(snapshot.wave);
@@ -1403,7 +1413,6 @@ export class HudController {
       this.hpCrouchEl.classList.toggle('is-visible', snapshot.isCrouching);
     }
 
-    // 4. Sasha Spin-Up & Ramp-Up Bars
     const spinClamped = Math.max(0, Math.min(1, snapshot.spinProgress));
     const rampClamped = Math.max(0, Math.min(1, snapshot.rampProgress));
     const spinFillStr = `scaleX(${spinClamped.toFixed(3)})`;

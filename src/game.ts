@@ -35,6 +35,7 @@ export interface HeavyArenaNavigationCallbacks {
   onReturnToLanding?: () => void;
   onViewLeaderboard?: () => void;
   onOpenAccountModal?: () => void;
+  onOpenCreditsModal?: () => void;
 }
 
 interface DamageSample {
@@ -301,6 +302,7 @@ export class HeavyArenaGame {
       onReturnToLanding: navCallbacks.onReturnToLanding,
       onViewLeaderboard: navCallbacks.onViewLeaderboard,
       onOpenAccountModal: navCallbacks.onOpenAccountModal,
+      onOpenCreditsModal: navCallbacks.onOpenCreditsModal,
     });
 
     // Reset player at spawn for initial scene
@@ -508,7 +510,13 @@ export class HeavyArenaGame {
     const activeTag = document.activeElement?.tagName;
     if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return;
     const modalRoot = document.getElementById('hs-modal-root');
-    if (modalRoot && modalRoot.childElementCount > 0) return;
+    const creditsModalRoot = document.getElementById('hs-credits-modal-root');
+    if (
+      (modalRoot && modalRoot.childElementCount > 0) ||
+      (creditsModalRoot && creditsModalRoot.childElementCount > 0)
+    ) {
+      return;
+    }
 
     if (e.code === 'F11' && !e.defaultPrevented) {
       e.preventDefault();
