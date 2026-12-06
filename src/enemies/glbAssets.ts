@@ -3,11 +3,17 @@ import type { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { createGltfLoader } from '../utils/gltfLoader';
 import type { EnemyClassId, EnemyWeaponSlot } from '../types';
-import type { EnemyModelRig, EnemySkelAnimController, EnemySkelAnimState } from './models';
+import type {
+  EnemyModelRig,
+  EnemySkelAnimController,
+  EnemySkelAnimInput,
+  EnemySkelAnimState,
+} from './models';
 
 interface LoadedClassAsset {
   actorScene: THREE.Object3D;
   clips: Map<string, THREE.AnimationClip>;
+  additiveRecoilClip: THREE.AnimationClip | null;
   weaponScene: THREE.Object3D;
 }
 
@@ -19,6 +25,33 @@ interface AssetBundleConfig {
   muzzleColor: number;
   weaponSlot: EnemyWeaponSlot;
 }
+
+interface BoneSnapshot {
+  bone: THREE.Object3D;
+  pos: THREE.Vector3;
+  quat: THREE.Quaternion;
+}
+
+interface ArmChain {
+  upper: THREE.Object3D;
+  forearm: THREE.Object3D;
+  hand: THREE.Object3D;
+  gripLocalPos: THREE.Vector3;
+}
+
+const LOWER_BODY_PREFIXES = [
+  'root',
+  'pelvis',
+  'thigh',
+  'shin',
+  'foot',
+  'toe',
+  'kneepad',
+  'shorts_hem',
+  'coat_',
+  'apron',
+  'satchel',
+];
 
 const CLASS_ASSET_CONFIGS: Record<EnemyClassId, AssetBundleConfig> = {
   scout: {
@@ -77,11 +110,106 @@ const readyCallbacks: Array<(classId: EnemyClassId) => void> = [];
 
 let sharedLoader: GLTFLoader | null = null;
 
+const _axisX = new THREE.Vector3(1, 0, 0);
+const _axisY = new THREE.Vector3(0, 1, 0);
+const _axisZ = new THREE.Vector3(0, 0, 1);
+const _qActorWorld = new THREE.Quaternion();
+const _qActorWorldInv = new THREE.Quaternion();
+const _qParentWorld = new THREE.Quaternion();
+const _qParentInActor = new THREE.Quaternion();
+const _qParentInActorInv = new THREE.Quaternion();
+const _qDelta = new THREE.Quaternion();
+const _qPitch = new THREE.Quaternion();
+const _qYaw = new THREE.Quaternion();
+const _qRoll = new THREE.Quaternion();
+const _qLocalDelta = new THREE.Quaternion();
+const _qTorsoCombined = new THREE.Quaternion();
+const _vPivotWorld = new THREE.Vector3();
+const _vGripWorld = new THREE.Vector3();
+const _vOffset = new THREE.Vector3();
+const _vTargetWorld = new THREE.Vector3();
+const _vA = new THREE.Vector3();
+const _vB = new THREE.Vector3();
+const _vC = new THREE.Vector3();
+const _vAB = new THREE.Vector3();
+const _vABUnit = new THREE.Vector3();
+const _vAT = new THREE.Vector3();
+const _vBC = new THREE.Vector3();
+const _vBT = new THREE.Vector3();
+const _vPole = new THREE.Vector3();
+const _vPlaneNormal = new THREE.Vector3();
+const _vPerp = new THREE.Vector3();
+const _vDesiredAB = new THREE.Vector3();
+const _qIkStep = new THREE.Quaternion();
+const _qParentInv = new THREE.Quaternion();
+const _mActorInv = new THREE.Matrix4();
+
 function getLoader(): GLTFLoader {
   if (!sharedLoader) {
     sharedLoader = createGltfLoader();
   }
   return sharedLoader;
+}
+
+function isLowerBodyBone(boneName: string): boolean {
+  const lower = boneName.toLowerCase();
+  for (let i = 0; i < LOWER_BODY_PREFIXES.length; i++) {
+    if (lower === LOWER_BODY_PREFIXES[i] || lower.startsWith(LOWER_BODY_PREFIXES[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function extractTrackBoneName(trackName: string): string {
+  const propIdx = trackName.lastIndexOf('.');
+  const nodePath = propIdx > 0 ? trackName.slice(0, propIdx) : trackName;
+  const slashIdx = nodePath.lastIndexOf('/');
+  return slashIdx >= 0 ? nodePath.slice(slashIdx + 1) : nodePath;
+}
+
+function buildAdditiveUpperRecoilClip(
+  recoilClip: THREE.AnimationClip | undefined,
+  idleClip: THREE.AnimationClip | undefined
+): THREE.AnimationClip | null {
+  if (!recoilClip) return null;
+  const upperTracks: THREE.KeyframeTrack[] = [];
+  for (let i = 0; i < recoilClip.tracks.length; i++) {
+    const src = recoilClip.tracks[i];
+    if (src.name.endsWith('.scale')) continue;
+    const boneName = extractTrackBoneName(src.name);
+    if (isLowerBodyBone(boneName)) continue;
+    const cloned = src.clone();
+    cloned.setInterpolation(THREE.InterpolateLinear);
+    upperTracks.push(cloned);
+  }
+  if (upperTracks.length === 0) return null;
+
+  const upperClip = new THREE.AnimationClip(
+    'fire_recoil_additive',
+    recoilClip.duration,
+    upperTracks
+  );
+
+  let refClip = upperClip;
+  if (idleClip) {
+    const refTracks: THREE.KeyframeTrack[] = [];
+    for (let i = 0; i < idleClip.tracks.length; i++) {
+      const src = idleClip.tracks[i];
+      if (src.name.endsWith('.scale')) continue;
+      const boneName = extractTrackBoneName(src.name);
+      if (isLowerBodyBone(boneName)) continue;
+      const cloned = src.clone();
+      cloned.setInterpolation(THREE.InterpolateLinear);
+      refTracks.push(cloned);
+    }
+    if (refTracks.length > 0) {
+      refClip = new THREE.AnimationClip('idle_upper_ref', idleClip.duration, refTracks);
+    }
+  }
+
+  THREE.AnimationUtils.makeClipAdditive(upperClip, 0, refClip, 30);
+  return upperClip;
 }
 
 function padSkinnedBounds(root: THREE.Object3D): void {
@@ -109,6 +237,10 @@ function loadClassAsset(classId: EnemyClassId, config: AssetBundleConfig): Promi
       for (const clip of actorGltf.animations) {
         clips.set(clip.name, clip);
       }
+      const additiveRecoilClip = buildAdditiveUpperRecoilClip(
+        clips.get('fire_recoil'),
+        clips.get('idle')
+      );
       weaponGltf.scene.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
           obj.castShadow = false;
@@ -122,6 +254,7 @@ function loadClassAsset(classId: EnemyClassId, config: AssetBundleConfig): Promi
       loadedAssets.set(classId, {
         actorScene: actorGltf.scene,
         clips,
+        additiveRecoilClip,
         weaponScene: weaponGltf.scene,
       });
       for (let i = 0; i < readyCallbacks.length; i++) {
@@ -171,31 +304,234 @@ export interface GlbRigBuildHooks {
   styleWeaponMaterial: (mat: THREE.MeshStandardMaterial) => void;
 }
 
+function findBoneByNames(root: THREE.Object3D, names: string[]): THREE.Object3D | null {
+  for (let i = 0; i < names.length; i++) {
+    const found = root.getObjectByName(names[i]);
+    if (found) return found;
+  }
+  return null;
+}
+
+function isDescendantOf(node: THREE.Object3D, ancestor: THREE.Object3D): boolean {
+  let cur: THREE.Object3D | null = node.parent;
+  while (cur) {
+    if (cur === ancestor) return true;
+    cur = cur.parent;
+  }
+  return false;
+}
+
+function composeActorDelta(pitchRad: number, yawRad: number, rollRad: number, out: THREE.Quaternion): void {
+  out.identity();
+  if (Math.abs(yawRad) > 1e-5) {
+    _qYaw.setFromAxisAngle(_axisY, yawRad);
+    out.multiply(_qYaw);
+  }
+  if (Math.abs(pitchRad) > 1e-5) {
+    _qPitch.setFromAxisAngle(_axisX, -pitchRad);
+    out.multiply(_qPitch);
+  }
+  if (Math.abs(rollRad) > 1e-5) {
+    _qRoll.setFromAxisAngle(_axisZ, rollRad);
+    out.multiply(_qRoll);
+  }
+}
+
+function applyActorSpaceRotation(
+  bone: THREE.Object3D,
+  actorWorldQuatInv: THREE.Quaternion,
+  deltaInActor: THREE.Quaternion
+): void {
+  const parent = bone.parent;
+  if (!parent) return;
+  parent.getWorldQuaternion(_qParentWorld);
+  _qParentInActor.copy(actorWorldQuatInv).multiply(_qParentWorld);
+  _qParentInActorInv.copy(_qParentInActor).invert();
+  _qLocalDelta.copy(_qParentInActorInv).multiply(deltaInActor).multiply(_qParentInActor);
+  bone.quaternion.premultiply(_qLocalDelta);
+}
+
+function solveTwoBoneIk(chain: ArmChain, weaponSocket: THREE.Object3D): void {
+  _vTargetWorld.copy(chain.gripLocalPos).applyMatrix4(weaponSocket.matrixWorld);
+  chain.upper.getWorldPosition(_vA);
+  chain.forearm.getWorldPosition(_vB);
+  chain.hand.getWorldPosition(_vC);
+
+  if (_vC.distanceToSquared(_vTargetWorld) < 0.0064) return;
+
+  _vAB.subVectors(_vB, _vA);
+  _vBC.subVectors(_vC, _vB);
+  const len1 = _vAB.length();
+  const len2 = _vBC.length();
+  if (len1 < 0.5 || len2 < 0.5) return;
+
+  _vAT.subVectors(_vTargetWorld, _vA);
+  const rawDist = _vAT.length();
+  if (rawDist < 0.1) return;
+  const minDist = Math.abs(len1 - len2) + 0.5;
+  const maxDist = (len1 + len2) * 0.992;
+  const d = Math.max(minDist, Math.min(maxDist, rawDist));
+
+  _vAT.multiplyScalar(1 / rawDist);
+  _vABUnit.copy(_vAB).multiplyScalar(1 / len1);
+
+  _vPole.copy(_vABUnit).addScaledVector(_vAT, -_vABUnit.dot(_vAT));
+  if (_vPole.lengthSq() < 1e-5) {
+    _vPlaneNormal.crossVectors(_vAT, _axisY);
+    if (_vPlaneNormal.lengthSq() < 1e-5) _vPlaneNormal.set(1, 0, 0);
+    _vPole.crossVectors(_vPlaneNormal, _vAT);
+  }
+  _vPole.normalize();
+
+  const cosAlpha = Math.max(-1, Math.min(1, (len1 * len1 + d * d - len2 * len2) / (2 * len1 * d)));
+  const sinAlpha = Math.sqrt(Math.max(0, 1 - cosAlpha * cosAlpha));
+  _vDesiredAB.copy(_vAT).multiplyScalar(cosAlpha).addScaledVector(_vPole, sinAlpha).normalize();
+
+  _qIkStep.setFromUnitVectors(_vABUnit, _vDesiredAB);
+  if (chain.upper.parent) {
+    chain.upper.parent.getWorldQuaternion(_qParentWorld);
+    _qParentInv.copy(_qParentWorld).invert();
+    _qLocalDelta.copy(_qParentInv).multiply(_qIkStep).multiply(_qParentWorld);
+    chain.upper.quaternion.premultiply(_qLocalDelta);
+    chain.upper.updateMatrixWorld(true);
+  }
+
+  chain.forearm.getWorldPosition(_vB);
+  chain.hand.getWorldPosition(_vC);
+  _vBC.subVectors(_vC, _vB);
+  _vBT.subVectors(_vTargetWorld, _vB);
+  const bcLen = _vBC.length();
+  const btLen = _vBT.length();
+  if (bcLen < 0.1 || btLen < 0.1) return;
+  _vBC.multiplyScalar(1 / bcLen);
+  _vBT.multiplyScalar(1 / btLen);
+
+  _qIkStep.setFromUnitVectors(_vBC, _vBT);
+  if (chain.forearm.parent) {
+    chain.forearm.parent.getWorldQuaternion(_qParentWorld);
+    _qParentInv.copy(_qParentWorld).invert();
+    _qLocalDelta.copy(_qParentInv).multiply(_qIkStep).multiply(_qParentWorld);
+    chain.forearm.quaternion.premultiply(_qLocalDelta);
+    chain.forearm.updateMatrixWorld(true);
+  }
+}
+
 function createSkelController(
+  classId: EnemyClassId,
   root: THREE.Object3D,
-  clips: Map<string, THREE.AnimationClip>
+  clips: Map<string, THREE.AnimationClip>,
+  additiveRecoilClip: THREE.AnimationClip | null,
+  socketName: string
 ): EnemySkelAnimController {
   const mixer = new THREE.AnimationMixer(root);
   const actions = new Map<string, THREE.AnimationAction>();
 
   for (const [name, clip] of clips.entries()) {
+    if (name === 'fire_recoil' && additiveRecoilClip) continue;
     const action = mixer.clipAction(clip);
-    if (name === 'fire_recoil') {
-      action.setLoop(THREE.LoopOnce, 1);
-      action.clampWhenFinished = false;
-    } else if (name === 'death') {
+    if (name === 'death') {
       action.setLoop(THREE.LoopOnce, 1);
       action.clampWhenFinished = true;
+    } else if (name === 'fire_recoil') {
+      action.setLoop(THREE.LoopOnce, 1);
+      action.clampWhenFinished = false;
     } else {
       action.setLoop(THREE.LoopRepeat, Infinity);
     }
     actions.set(name, action);
   }
 
+  let additiveRecoilAction: THREE.AnimationAction | null = null;
+  if (additiveRecoilClip) {
+    additiveRecoilAction = mixer.clipAction(additiveRecoilClip);
+    additiveRecoilAction.blendMode = THREE.AdditiveAnimationBlendMode;
+    additiveRecoilAction.setLoop(THREE.LoopOnce, 1);
+    additiveRecoilAction.clampWhenFinished = false;
+  }
+
+  const pelvisBone = findBoneByNames(root, ['pelvis']);
+  const spineBone = findBoneByNames(root, ['spine']);
+  const chestBone = findBoneByNames(root, ['chest']);
+  const neckBone = findBoneByNames(root, ['neck']);
+  const headBone = findBoneByNames(root, ['head']);
+  const weaponSocket = findBoneByNames(root, [socketName]);
+  const propGripBone = findBoneByNames(root, ['prop.grip', 'propgrip']);
+  const propSpinBone = findBoneByNames(root, ['prop.spin', 'propspin']);
+  const upperArmL = findBoneByNames(root, ['upper_arm_L', 'upper_arm.L', 'upper_armL']);
+  const forearmL = findBoneByNames(root, ['forearm_L', 'forearm.L', 'forearmL']);
+  const handL = findBoneByNames(root, ['hand_L', 'hand.L', 'handL']);
+  const upperArmR = findBoneByNames(root, ['upper_arm_R', 'upper_arm.R', 'upper_armR']);
+  const forearmR = findBoneByNames(root, ['forearm_R', 'forearm.R', 'forearmR']);
+  const handR = findBoneByNames(root, ['hand_R', 'hand.R', 'handR']);
+
+  const weaponUnderChest = Boolean(weaponSocket && chestBone && isDescendantOf(weaponSocket, chestBone));
+  const couplePropGrip = Boolean(!weaponUnderChest && propGripBone && chestBone);
+  const boostArmPitch = Boolean(weaponUnderChest && classId === 'medic' && upperArmR);
+
+  const snapshotBones: BoneSnapshot[] = [];
+  const seen = new Set<THREE.Object3D>();
+  const registerBone = (bone: THREE.Object3D | null): void => {
+    if (!bone || seen.has(bone)) return;
+    seen.add(bone);
+    snapshotBones.push({
+      bone,
+      pos: bone.position.clone(),
+      quat: bone.quaternion.clone(),
+    });
+  };
+  registerBone(pelvisBone);
+  registerBone(spineBone);
+  registerBone(chestBone);
+  registerBone(neckBone);
+  registerBone(headBone);
+  registerBone(propGripBone);
+  registerBone(propSpinBone);
+  registerBone(upperArmL);
+  registerBone(forearmL);
+  registerBone(handL);
+  if (couplePropGrip || boostArmPitch) {
+    registerBone(upperArmR);
+    registerBone(forearmR);
+    registerBone(handR);
+  }
+
   let currentBase: EnemySkelAnimState | null = null;
-  let recoilRemaining = 0;
   let wasRecoiling = false;
   let deathStarted = false;
+  let hasSnapshot = false;
+
+  let smoothedAimPitch = 0;
+  let smoothedStrafeBank = 0;
+  let flinchPitch = 0;
+  let flinchPitchVel = 0;
+  let flinchRoll = 0;
+  let flinchRollVel = 0;
+  let flinchYaw = 0;
+  let flinchYawVel = 0;
+  let landDip = 0;
+  let landDipVel = 0;
+  let propSpinAngle = 0;
+
+  let offHandIk: ArmChain | null = null;
+  let mainHandIk: ArmChain | null = null;
+
+  const restoreSnapshots = (): void => {
+    if (!hasSnapshot) return;
+    for (let i = 0; i < snapshotBones.length; i++) {
+      const s = snapshotBones[i];
+      s.bone.position.copy(s.pos);
+      s.bone.quaternion.copy(s.quat);
+    }
+  };
+
+  const captureSnapshots = (): void => {
+    for (let i = 0; i < snapshotBones.length; i++) {
+      const s = snapshotBones[i];
+      s.pos.copy(s.bone.position);
+      s.quat.copy(s.bone.quaternion);
+    }
+    hasSnapshot = true;
+  };
 
   const activateBase = (state: EnemySkelAnimState, fadeSec: number): void => {
     const nextAction = actions.get(state) ?? actions.get('idle');
@@ -218,75 +554,236 @@ function createSkelController(
     currentBase = state;
   };
 
+  const initIkAnchors = (): void => {
+    if (!weaponSocket) return;
+    root.updateMatrixWorld(true);
+    if (upperArmL && forearmL && handL) {
+      handL.getWorldPosition(_vC);
+      const localPos = weaponSocket.worldToLocal(_vC.clone());
+      offHandIk = { upper: upperArmL, forearm: forearmL, hand: handL, gripLocalPos: localPos };
+    }
+    if (couplePropGrip && upperArmR && forearmR && handR) {
+      handR.getWorldPosition(_vC);
+      const localPos = weaponSocket.worldToLocal(_vC.clone());
+      mainHandIk = { upper: upperArmR, forearm: forearmR, hand: handR, gripLocalPos: localPos };
+    }
+  };
+
   const reset = (): void => {
+    restoreSnapshots();
     mixer.stopAllAction();
     currentBase = null;
-    recoilRemaining = 0;
     wasRecoiling = false;
     deathStarted = false;
+    hasSnapshot = false;
+    smoothedAimPitch = 0;
+    smoothedStrafeBank = 0;
+    flinchPitch = 0;
+    flinchPitchVel = 0;
+    flinchRoll = 0;
+    flinchRollVel = 0;
+    flinchYaw = 0;
+    flinchYawVel = 0;
+    landDip = 0;
+    landDipVel = 0;
+    propSpinAngle = 0;
     activateBase('idle', 0);
     mixer.update(0);
+    captureSnapshots();
+    if (!offHandIk) {
+      initIkAnchors();
+    }
   };
 
   reset();
 
+  const stepSpring = (value: number, vel: number, stiffness: number, damping: number, dt: number): [number, number] => {
+    const accel = -stiffness * value - damping * vel;
+    const nextVel = vel + accel * dt;
+    const nextVal = value + nextVel * dt;
+    return [nextVal, nextVel];
+  };
+
+  const triggerHitFlinch = (localDirX: number, localDirZ: number, strength: number): void => {
+    const s = Math.max(0.15, Math.min(1.4, strength));
+    flinchPitchVel = Math.max(-7.5, Math.min(7.5, flinchPitchVel - localDirZ * 5.2 * s));
+    flinchRollVel = Math.max(-6.5, Math.min(6.5, flinchRollVel - localDirX * 4.4 * s));
+    flinchYawVel = Math.max(-5.5, Math.min(5.5, flinchYawVel + localDirX * 3.1 * s));
+  };
+
+  const triggerLanding = (impactStrength: number): void => {
+    const s = Math.max(0.2, Math.min(1.2, impactStrength));
+    landDipVel = Math.min(landDipVel, -42 * s);
+  };
+
+  const update = (input: EnemySkelAnimInput): void => {
+    const safeDt = Math.min(0.05, Math.max(0, input.dt));
+    restoreSnapshots();
+
+    if (input.state === 'death') {
+      if (!deathStarted) {
+        deathStarted = true;
+        additiveRecoilAction?.fadeOut(0.06);
+        const deathAction = actions.get('death');
+        if (deathAction) {
+          for (const [name, act] of actions.entries()) {
+            if (name !== 'death') act.fadeOut(0.08);
+          }
+          deathAction.enabled = true;
+          deathAction.reset();
+          deathAction.setEffectiveWeight(1);
+          deathAction.setEffectiveTimeScale(1);
+          deathAction.play();
+        }
+      }
+      mixer.update(safeDt);
+      captureSnapshots();
+      return;
+    }
+
+    if (currentBase !== input.state) {
+      const fade = input.state === 'jump_tuck' || currentBase === 'jump_tuck' ? 0.1 : 0.14;
+      activateBase(input.state, fade);
+    }
+
+    for (const [name, act] of actions.entries()) {
+      if (name !== currentBase && act.getEffectiveWeight() < 0.001 && act.enabled) {
+        act.enabled = false;
+      }
+    }
+
+    const runAction = actions.get('run');
+    if (runAction && input.state === 'run') {
+      runAction.setEffectiveTimeScale(input.runTimeScale);
+    }
+
+    if (input.fireKick > 0.78 && !wasRecoiling) {
+      wasRecoiling = true;
+      if (additiveRecoilAction) {
+        additiveRecoilAction.enabled = true;
+        additiveRecoilAction.reset();
+        additiveRecoilAction.setEffectiveWeight(0.85);
+        additiveRecoilAction.setEffectiveTimeScale(1);
+        additiveRecoilAction.play();
+      }
+    } else if (input.fireKick < 0.42) {
+      wasRecoiling = false;
+    }
+
+    mixer.update(safeDt);
+    captureSnapshots();
+
+    const aimAlpha = 1 - Math.exp(-14 * safeDt);
+    const clampedAimPitch = Math.max(-0.52, Math.min(0.56, input.aimPitch));
+    smoothedAimPitch += (clampedAimPitch - smoothedAimPitch) * aimAlpha;
+
+    const bankAlpha = 1 - Math.exp(-10 * safeDt);
+    const targetBank = Math.max(-0.085, Math.min(0.085, -input.localMoveX * 0.085));
+    smoothedStrafeBank += (targetBank - smoothedStrafeBank) * bankAlpha;
+
+    [flinchPitch, flinchPitchVel] = stepSpring(flinchPitch, flinchPitchVel, 210, 17, safeDt);
+    [flinchRoll, flinchRollVel] = stepSpring(flinchRoll, flinchRollVel, 210, 17, safeDt);
+    [flinchYaw, flinchYawVel] = stepSpring(flinchYaw, flinchYawVel, 190, 16, safeDt);
+    [landDip, landDipVel] = stepSpring(landDip, landDipVel, 260, 20, safeDt);
+
+    flinchPitch = Math.max(-0.26, Math.min(0.26, flinchPitch));
+    flinchRoll = Math.max(-0.22, Math.min(0.22, flinchRoll));
+    flinchYaw = Math.max(-0.2, Math.min(0.2, flinchYaw));
+    landDip = Math.max(-4.5, Math.min(1.5, landDip));
+
+    if (propSpinBone && input.fireKick > 0.05) {
+      propSpinAngle = (propSpinAngle + safeDt * 24 * Math.min(1, input.fireKick)) % (Math.PI * 2);
+      _qDelta.setFromAxisAngle(_axisY, propSpinAngle);
+      propSpinBone.quaternion.multiply(_qDelta);
+    }
+
+    const totalPitch = smoothedAimPitch + flinchPitch;
+    const totalRoll = smoothedStrafeBank + flinchRoll;
+    const totalYaw = flinchYaw;
+    const hasTorsoOverlay =
+      Math.abs(totalPitch) > 0.002 ||
+      Math.abs(totalRoll) > 0.002 ||
+      Math.abs(totalYaw) > 0.002;
+    const hasLandDip = Math.abs(landDip) > 0.02;
+
+    if (!hasTorsoOverlay && !hasLandDip && !(additiveRecoilAction && additiveRecoilAction.isRunning())) {
+      return;
+    }
+
+    root.updateMatrixWorld(true);
+    root.getWorldQuaternion(_qActorWorld);
+    _qActorWorldInv.copy(_qActorWorld).invert();
+
+    if (hasLandDip && pelvisBone && pelvisBone.parent) {
+      _vOffset.set(0, landDip, 0);
+      pelvisBone.parent.getWorldQuaternion(_qParentWorld);
+      _qParentInActor.copy(_qActorWorldInv).multiply(_qParentWorld);
+      _qParentInActorInv.copy(_qParentInActor).invert();
+      _vOffset.applyQuaternion(_qParentInActorInv);
+      pelvisBone.position.add(_vOffset);
+      pelvisBone.updateMatrixWorld(true);
+    }
+
+    if (hasTorsoOverlay) {
+      if (spineBone) {
+        composeActorDelta(totalPitch * 0.35, totalYaw * 0.3, totalRoll * 0.45, _qDelta);
+        applyActorSpaceRotation(spineBone, _qActorWorldInv, _qDelta);
+        spineBone.updateMatrixWorld(true);
+      }
+      if (chestBone) {
+        composeActorDelta(totalPitch * 0.5, totalYaw * 0.4, totalRoll * 0.35, _qDelta);
+        applyActorSpaceRotation(chestBone, _qActorWorldInv, _qDelta);
+        chestBone.updateMatrixWorld(true);
+      }
+      if (neckBone) {
+        composeActorDelta(totalPitch * 0.075, totalYaw * 0.15, -smoothedStrafeBank * 0.2, _qDelta);
+        applyActorSpaceRotation(neckBone, _qActorWorldInv, _qDelta);
+        neckBone.updateMatrixWorld(true);
+      }
+      if (headBone) {
+        composeActorDelta(totalPitch * 0.075, totalYaw * 0.15, -smoothedStrafeBank * 0.3, _qDelta);
+        applyActorSpaceRotation(headBone, _qActorWorldInv, _qDelta);
+        headBone.updateMatrixWorld(true);
+      }
+      if (boostArmPitch && upperArmR && smoothedAimPitch > 0.02) {
+        composeActorDelta(smoothedAimPitch * 0.45, 0, 0, _qDelta);
+        applyActorSpaceRotation(upperArmR, _qActorWorldInv, _qDelta);
+        upperArmR.updateMatrixWorld(true);
+      }
+
+      if (couplePropGrip && propGripBone && chestBone) {
+        composeActorDelta(totalPitch * 0.85, totalYaw * 0.7, totalRoll * 0.8, _qTorsoCombined);
+        _mActorInv.copy(root.matrixWorld).invert();
+        chestBone.getWorldPosition(_vPivotWorld).applyMatrix4(_mActorInv);
+        propGripBone.getWorldPosition(_vGripWorld).applyMatrix4(_mActorInv);
+        _vOffset.subVectors(_vGripWorld, _vPivotWorld).applyQuaternion(_qTorsoCombined);
+        _vGripWorld.copy(_vPivotWorld).add(_vOffset);
+        _vGripWorld.applyMatrix4(root.matrixWorld);
+        if (propGripBone.parent) {
+          propGripBone.parent.worldToLocal(_vGripWorld);
+          propGripBone.position.copy(_vGripWorld);
+        }
+        applyActorSpaceRotation(propGripBone, _qActorWorldInv, _qTorsoCombined);
+        propGripBone.updateMatrixWorld(true);
+      }
+    }
+
+    if (weaponSocket) {
+      weaponSocket.updateMatrixWorld(true);
+      if (offHandIk) {
+        solveTwoBoneIk(offHandIk, weaponSocket);
+      }
+      if (mainHandIk) {
+        solveTwoBoneIk(mainHandIk, weaponSocket);
+      }
+    }
+  };
+
   return {
     reset,
-    update(state, dt, runTimeScale, fireKick) {
-      const safeDt = Math.min(0.05, Math.max(0, dt));
-      if (state === 'death') {
-        if (!deathStarted) {
-          deathStarted = true;
-          const deathAction = actions.get('death');
-          if (deathAction) {
-            for (const [name, act] of actions.entries()) {
-              if (name !== 'death') act.fadeOut(0.08);
-            }
-            deathAction.reset();
-            deathAction.setEffectiveWeight(1);
-            deathAction.setEffectiveTimeScale(1);
-            deathAction.play();
-          }
-        }
-        mixer.update(safeDt);
-        return;
-      }
-
-      if (fireKick > 0.78 && !wasRecoiling) {
-        wasRecoiling = true;
-        const recoil = actions.get('fire_recoil');
-        if (recoil) {
-          recoilRemaining = recoil.getClip().duration;
-          recoil.reset();
-          recoil.setEffectiveWeight(1);
-          recoil.setEffectiveTimeScale(1);
-          recoil.play();
-          if (currentBase) {
-            actions.get(currentBase)?.fadeOut(0.04);
-          }
-        }
-      } else if (fireKick < 0.42) {
-        wasRecoiling = false;
-      }
-
-      if (recoilRemaining > 0) {
-        recoilRemaining -= safeDt;
-        if (recoilRemaining <= 0) {
-          actions.get('fire_recoil')?.fadeOut(0.08);
-          activateBase(state, 0.08);
-        }
-      } else if (currentBase !== state) {
-        const fade = state === 'jump_tuck' || currentBase === 'jump_tuck' ? 0.1 : 0.14;
-        activateBase(state, fade);
-      }
-
-      const runAction = actions.get('run');
-      if (runAction && state === 'run') {
-        runAction.setEffectiveTimeScale(runTimeScale);
-      }
-
-      mixer.update(safeDt);
-    },
+    update,
+    triggerHitFlinch,
+    triggerLanding,
   };
 }
 
@@ -360,7 +857,13 @@ export function createGlbEnemyModel(
   const healthBar = hooks.createHealthBar(hooks.height);
   group.add(healthBar.group);
 
-  const skelAnim = createSkelController(actorClone, asset.clips);
+  const skelAnim = createSkelController(
+    classId,
+    actorClone,
+    asset.clips,
+    asset.additiveRecoilClip,
+    config.socketName
+  );
 
   const setWeaponSlot = (slot: EnemyWeaponSlot): void => {
     weaponPrimary.visible = slot === 'primary';

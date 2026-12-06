@@ -482,7 +482,7 @@ export class EnemyManager {
       while (yawDelta > Math.PI) yawDelta -= Math.PI * 2;
       while (yawDelta < -Math.PI) yawDelta += Math.PI * 2;
       e.rig.group.rotation.set(0, e.prevYaw + yawDelta * t, 0);
-      this.animateEnemyRig(e, renderDt);
+      this.animateEnemyRig(e, renderDt, playerEyePos);
       if (e.rig.healthBarGroup.visible) {
         e.rig.healthBarGroup.lookAt(playerEyePos);
       }
@@ -880,7 +880,6 @@ export class EnemyManager {
     bestEnemy.hitFlashTimer = HIT_FLASH_DURATION;
     this.setEnemyHitFlash(bestEnemy, 1.0);
 
-    // Apply subtle TF2 minigun knockback (extra punchy for airborne juggling!)
     const massScale =
       bestEnemy.classId === 'heavy'
         ? 0.42
@@ -889,6 +888,15 @@ export class EnemyManager {
           : bestEnemy.classId === 'soldier'
             ? 0.95
             : 1.0;
+
+    if (bestEnemy.rig.skelAnim) {
+      const cosY = Math.cos(bestEnemy.yaw);
+      const sinY = Math.sin(bestEnemy.yaw);
+      const localHitX = dx * cosY - dz * sinY;
+      const localHitZ = dx * sinY + dz * cosY;
+      const flinchStrength = Math.min(1.2, (0.38 + resolvedDamage / 55) * massScale);
+      bestEnemy.rig.skelAnim.triggerHitFlinch(localHitX, localHitZ, flinchStrength);
+    }
 
     const airMult = bestEnemy.grounded ? 1.0 : 1.12;
     const kb = knockbackStrength * massScale * airMult;
@@ -1887,6 +1895,7 @@ export class EnemyManager {
       enemy.bombShotsLeft = 0;
       enemy.bombShotCooldown = 0;
       enemy.landBounce = 1.0;
+      enemy.rig.skelAnim?.triggerLanding(Math.min(1.2, Math.max(0.25, Math.abs(enemy.vel.y) / 380)));
     }
 
     const hasLos = this.hasLineOfSight(
@@ -2179,7 +2188,7 @@ export class EnemyManager {
     return best;
   }
 
-  private animateEnemyRig(enemy: EnemyEntity, dt: number): void {
+  private animateEnemyRig(enemy: EnemyEntity, dt: number, playerEyePos: THREE.Vector3): void {
     const horizSpeed = Math.hypot(enemy.vel.x, enemy.vel.z);
     if (enemy.rig.skelAnim) {
       const state: EnemySkelAnimState =
@@ -2189,7 +2198,25 @@ export class EnemyManager {
             ? 'run'
             : 'idle';
       const runTimeScale = Math.max(0.75, Math.min(1.6, horizSpeed / Math.max(120, enemy.spec.moveSpeed)));
-      enemy.rig.skelAnim.update(state, dt, runTimeScale, enemy.weaponKick);
+      const chestY = enemy.pos.y + enemy.spec.height * 0.68;
+      const toPlayerX = playerEyePos.x - enemy.pos.x;
+      const toPlayerZ = playerEyePos.z - enemy.pos.z;
+      const horizDist = Math.max(24, Math.hypot(toPlayerX, toPlayerZ));
+      const aimPitch = Math.atan2(playerEyePos.y - chestY, horizDist);
+      const maxSpeed = Math.max(120, enemy.spec.moveSpeed);
+      const cosY = Math.cos(enemy.yaw);
+      const sinY = Math.sin(enemy.yaw);
+      const localMoveX = (enemy.vel.x * cosY - enemy.vel.z * sinY) / maxSpeed;
+      const localMoveZ = (enemy.vel.x * sinY + enemy.vel.z * cosY) / maxSpeed;
+      enemy.rig.skelAnim.update({
+        state,
+        dt,
+        runTimeScale,
+        fireKick: enemy.weaponKick,
+        aimPitch,
+        localMoveX,
+        localMoveZ,
+      });
       if (enemy.rig.animParts.muzzleGlow) {
         const glowMat = enemy.rig.animParts.muzzleGlow.material as THREE.MeshBasicMaterial;
         glowMat.opacity = enemy.weaponKick > 0.55 ? ((enemy.weaponKick - 0.55) / 0.45) * 0.92 : 0;
@@ -3262,7 +3289,15 @@ export class EnemyManager {
     enemy.rig.group.position.copy(enemy.pos);
     if (enemy.rig.skelAnim) {
       enemy.rig.group.rotation.set(0, enemy.yaw, 0);
-      enemy.rig.skelAnim.update('death', dt, 1, 0);
+      enemy.rig.skelAnim.update({
+        state: 'death',
+        dt,
+        runTimeScale: 1,
+        fireKick: 0,
+        aimPitch: 0,
+        localMoveX: 0,
+        localMoveZ: 0,
+      });
       if (progress > 0.8) {
         const shrinkT = (progress - 0.8) / 0.2;
         enemy.rig.group.scale.setScalar(Math.max(0.02, 1 - shrinkT));
