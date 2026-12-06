@@ -4,10 +4,13 @@ set -euo pipefail
 CLASS_ID="$1"
 CLASS_TITLE="$2"
 PORT="$3"
+MODEL="${BLENDER_MODEL:-gpt-6.2-astra}"
+EFFORT="${BLENDER_EFFORT:-medium}"
 REPO="/var/lib/openbot/OpenBot/Shared/workspace/heavysim/HeavySim"
 CLASS_DIR="$REPO/assets-src/blender/classes/$CLASS_ID"
 MCP_BIN="/var/lib/openbot/.local/share/mcp-for-blender/bin/mcp-for-blender"
 VENV_BIN="/var/lib/openbot/.local/share/mcp-for-blender/bin"
+MEASURE_BIN="/var/lib/openbot/.codex/skills/blender-3d-modeling/scripts/measure_render.py"
 
 mkdir -p "$CLASS_DIR/work" "$CLASS_DIR/outputs"
 export PATH="$VENV_BIN:/var/lib/openbot/.local/bin:$PATH"
@@ -37,8 +40,8 @@ if ! grep -q "HEADLESS_BLENDER_MCP_READY" "$CLASS_DIR/work/blender-mcp-server.lo
 fi
 
 env -u OPENAI_API_KEY -u ANTHROPIC_API_KEY codex exec \
-  -m gpt-6.2-sol \
-  -c model_reasoning_effort="medium" \
+  -m "$MODEL" \
+  -c model_reasoning_effort="$EFFORT" \
   -c approval_policy="never" \
   -c "mcp_servers.blender.command=\"$MCP_BIN\"" \
   -c "mcp_servers.blender.args=[\"--host\",\"127.0.0.1\",\"--port\",\"$PORT\"]" \
@@ -49,9 +52,45 @@ env -u OPENAI_API_KEY -u ANTHROPIC_API_KEY codex exec \
   -i "$REPO/public/images/arena-art.webp" \
   -i "$REPO/public/images/hero-art.webp" \
   - <<PROMPT
-Use the Blender MCP (already running headlessly and connected via your \`blender\` MCP server on port $PORT) to fully model this HeavySim character ($CLASS_TITLE) and its separate primary weapon prop in a second Blender scene, matching the attached A-pose sheet (${CLASS_ID}_apose.jpg), 3-view turnaround sheet (${CLASS_ID}_turnaround.jpg), and the bold 1960s painterly industrial-desert art direction of the attached HeavySim website North Star artwork (arena-art.webp and hero-art.webp).
+Follow the installed \`blender-3d-modeling\` skill strictly while using the headless Blender MCP connected on port $PORT to model this HeavySim character ($CLASS_TITLE) and its separate primary weapon prop in a second Blender scene, matching the attached orthographic A-pose sheet (${CLASS_ID}_apose.jpg), 3-view turnaround sheet (${CLASS_ID}_turnaround.jpg), and the 1960s painterly industrial-desert art direction of arena-art.webp and hero-art.webp.
 
-Focus 100% on modeling quality, heroic proportions, sculpted cloth folds, fitted straps/gear, stitching, rich painterly material shading, and accurate facial likeness (if the face is visible, sculpt a smooth high-res head mesh and UV-project/blend a clean crop of the front concept art face from ${CLASS_ID}_apose.jpg onto the face; PIL is available via \`python\` on PATH). Keep the character in a clean symmetrical A-pose matching the turnaround. Do NOT rig or export glTF yet — we handle rigging and game export in a separate pass.
+Required modeling sequence:
+1. Numbers before geometry: write \`work/parts.json\` first listing measured part bounds in cm (height, width, depth, parent attachment, and weapon sub-parts) with empty hands in a clean symmetrical A-pose, facing -Y with feet at Z=0.
+2. Gray-clay silhouette lock first: deform continuous sculpted clay meshes (never stack bare primitives for organic anatomy). Render synchronized Front, Side, Rear, and 3/4 gray-clay viewport previews into \`work/${CLASS_TITLE}_clay.png\` and match proportions/silhouette before any color or shading.
+3. Materials and details second: only after the gray silhouette matches, apply painterly materials, cloth folds, fitted straps/gear, stitching, and clean UV-projected facial likeness from ${CLASS_ID}_apose.jpg. Split logical parts cleanly (head, torso, arms, hands, legs, coat/gear) so downstream rigging can assign 0% arm weight to torso/coat and 100% hand weight to hands.
+4. Safety and hygiene: if any MCP call times out, inspect existing scene objects before retrying so no duplicate geometry is created. Cap visual refinement loops at 3 rounds. Do NOT rig or export glTF in this pass. Write zero explanatory source comments in any saved Python files.
 
-Save the final editable Blender file (with the static A-pose character in the main scene and the separate weapon prop in a second scene) to \`outputs/${CLASS_TITLE}.blend\` and save a crisp multi-view inspection render sheet (Front, Side Profile, Rear, Close-Up Portrait/Head, and Separate Weapon Prop) to \`outputs/${CLASS_TITLE} Preview.png\`. Inspect your renders using Blender MCP and run one polish/refinement pass on cloth folds, gear fit, face/profile likeness, and shading before finishing. Write no explanatory source comments in any saved Python files.
+Save the final editable Blender file (static A-pose character in main scene, separate weapon prop in second scene) to \`outputs/${CLASS_TITLE}.blend\`, a front-only clean render on flat dark background to \`outputs/${CLASS_TITLE}_front.png\`, and the multi-view inspection sheet (Front, Side Profile, Rear, Close-Up Portrait/Head, Separate Weapon Prop) to \`outputs/${CLASS_TITLE} Preview.png\`.
 PROMPT
+
+if [ -x "$MEASURE_BIN" ] && [ -f "$CLASS_DIR/outputs/${CLASS_TITLE}_front.png" ]; then
+  python3 "$MEASURE_BIN" \
+    --reference "$CLASS_DIR/${CLASS_ID}_apose.jpg" \
+    --render "$CLASS_DIR/outputs/${CLASS_TITLE}_front.png" \
+    >"$CLASS_DIR/outputs/${CLASS_TITLE}.metrics.json" || true
+fi
+
+if [ -f "$CLASS_DIR/outputs/${CLASS_TITLE} Preview.png" ]; then
+  METRICS_JSON="(not generated)"
+  if [ -f "$CLASS_DIR/outputs/${CLASS_TITLE}.metrics.json" ]; then
+    METRICS_JSON="$(cat "$CLASS_DIR/outputs/${CLASS_TITLE}.metrics.json")"
+  fi
+  env -u OPENAI_API_KEY -u ANTHROPIC_API_KEY codex exec \
+    -m "$MODEL" \
+    -c model_reasoning_effort="$EFFORT" \
+    -c approval_policy="never" \
+    -s read-only \
+    -C "$CLASS_DIR" \
+    -i "$CLASS_DIR/${CLASS_ID}_apose.jpg" \
+    -i "$CLASS_DIR/${CLASS_ID}_turnaround.jpg" \
+    -i "$CLASS_DIR/outputs/${CLASS_TITLE} Preview.png" \
+    -o "$CLASS_DIR/outputs/${CLASS_TITLE}.critic.md" \
+    - <<CRITIC
+You are a fresh independent 3D art critic who did NOT build this model. Compare \`outputs/${CLASS_TITLE} Preview.png\` directly against \`${CLASS_ID}_apose.jpg\` and \`${CLASS_ID}_turnaround.jpg\`.
+
+Automated silhouette metrics:
+$METRICS_JSON
+
+Return \`VERDICT: PASS\` or \`VERDICT: FAIL\`, followed by at most 5 concrete defects, each stated with a specific measurement (cm, mm, ratio, or degrees). Do not soften failures or accept floating parts, primitive-looking limbs, or silhouette drift.
+CRITIC
+fi
