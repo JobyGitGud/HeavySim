@@ -1,9 +1,21 @@
 import { sha256Hex } from './crypto';
+import { analyzeInputKinematics } from './inputKinematics';
 import type { RunSubmissionPayload, WaveCheckpoint } from './types';
+
+export const CURRENT_SIM_VERSION = 'sim-2026-12-v1';
+export const CURRENT_MAP_VERSION = 'arena-v1';
+
+export function generateRunSeed(): number {
+  const buf = new Uint32Array(1);
+  crypto.getRandomValues(buf);
+  return buf[0] >>> 0;
+}
 
 export interface AntiCheatVerdict {
   trustStatus: 'verified' | 'flagged';
   flagReasons: string[];
+  riskScore: number;
+  signals: Record<string, number>;
   normalized: {
     wave: number;
     kills: number;
@@ -107,9 +119,13 @@ export async function evaluateRunAntiCheat(
   sessionContext: {
     nonce: string;
     serverElapsedSec: number;
+    runSeed?: number | null;
+    simVersion?: string | null;
+    mapVersion?: string | null;
   }
 ): Promise<AntiCheatVerdict> {
   const flags: string[] = [];
+  const signals: Record<string, number> = {};
 
   const wave = toBoundedInt(payload.wave, 1, 500);
   const kills = toBoundedInt(payload.kills, 0, 50000);
@@ -259,9 +275,66 @@ export async function evaluateRunAntiCheat(
     }
   }
 
+  if (payload.runSeed !== undefined && payload.runSeed !== null) {
+    const validSeed =
+      typeof payload.runSeed === 'number' &&
+      Number.isInteger(payload.runSeed) &&
+      payload.runSeed >= 0 &&
+      payload.runSeed <= 0xffffffff;
+    if (!validSeed) {
+      flags.push('run_seed_mismatch');
+    } else if (sessionContext.runSeed !== undefined && sessionContext.runSeed !== null) {
+      if (payload.runSeed !== Number(sessionContext.runSeed)) {
+        flags.push('run_seed_mismatch');
+        signals.seedMatched = 0;
+      } else {
+        signals.seedMatched = 1;
+      }
+    }
+  }
+
+  if (payload.simVersion !== undefined && payload.simVersion !== null) {
+    const validVersion =
+      typeof payload.simVersion === 'string' &&
+      payload.simVersion.trim().length > 0 &&
+      payload.simVersion.length <= 64;
+    if (!validVersion) {
+      flags.push('sim_version_mismatch');
+    } else if (sessionContext.simVersion && payload.simVersion !== sessionContext.simVersion) {
+      flags.push('sim_version_mismatch');
+    }
+  }
+
+  const kinematics = analyzeInputKinematics(
+    {
+      inputSamples: payload.inputSamples,
+      kinematicsSummary: payload.kinematicsSummary,
+    },
+    {
+      serverElapsedSec: sessionContext.serverElapsedSec,
+      durationSec,
+    }
+  );
+
+  for (const [key, value] of Object.entries(kinematics.signals)) {
+    signals[key] = value;
+  }
+  for (let i = 0; i < kinematics.flags.length; i++) {
+    if (!flags.includes(kinematics.flags[i])) {
+      flags.push(kinematics.flags[i]);
+    }
+  }
+
+  let riskScore = kinematics.riskScore;
+  if (flags.includes('run_seed_mismatch')) {
+    riskScore = Math.min(100, riskScore + 50);
+  }
+
   return {
     trustStatus: flags.length === 0 ? 'verified' : 'flagged',
     flagReasons: flags,
+    riskScore,
+    signals,
     normalized: {
       wave,
       kills,

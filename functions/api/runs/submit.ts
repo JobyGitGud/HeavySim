@@ -4,7 +4,6 @@ import {
   hashClientIp,
   isRateLimited,
   jsonResponse,
-  readJsonBody,
   resolveIdentity,
 } from '../../_lib/auth';
 import { sha256Hex } from '../../_lib/crypto';
@@ -13,14 +12,31 @@ import type { PagesHandler, RunSubmissionPayload } from '../../_lib/types';
 interface RunSessionRow {
   token_hash: string;
   nonce: string;
+  run_seed: number | null;
+  sim_version: string | null;
+  map_version: string | null;
   account_id: string | null;
   guest_id: string;
   created_at: number;
   used_at: number | null;
 }
 
+const MAX_SUBMISSION_BODY_BYTES = 512 * 1024;
+
+async function readSubmissionBody(request: Request): Promise<RunSubmissionPayload | null> {
+  try {
+    const raw = await request.text();
+    if (!raw || raw.length > MAX_SUBMISSION_BODY_BYTES) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return parsed as RunSubmissionPayload;
+  } catch {
+    return null;
+  }
+}
+
 export const onRequestPost: PagesHandler = async ({ request, env }) => {
-  const body = await readJsonBody<RunSubmissionPayload>(request);
+  const body = await readSubmissionBody(request);
   if (!body || typeof body.runToken !== 'string' || body.runToken.length < 24) {
     return jsonResponse({ error: 'Invalid or missing run session token.' }, 400);
   }
@@ -34,7 +50,7 @@ export const onRequestPost: PagesHandler = async ({ request, env }) => {
 
   const tokenHash = await sha256Hex(body.runToken);
   const session = await env.DB.prepare(
-    `SELECT token_hash, nonce, account_id, guest_id, created_at, used_at
+    `SELECT token_hash, nonce, run_seed, sim_version, map_version, account_id, guest_id, created_at, used_at
      FROM run_sessions
      WHERE token_hash = ?
      LIMIT 1`
@@ -61,6 +77,9 @@ export const onRequestPost: PagesHandler = async ({ request, env }) => {
   const verdict = await evaluateRunAntiCheat(body, {
     nonce: session.nonce,
     serverElapsedSec,
+    runSeed: session.run_seed,
+    simVersion: session.sim_version,
+    mapVersion: session.map_version,
   });
 
   const effectiveGuestId = identity.guestId || session.guest_id;
@@ -92,13 +111,27 @@ export const onRequestPost: PagesHandler = async ({ request, env }) => {
   const runId = crypto.randomUUID();
   const norm = verdict.normalized;
 
+  const persistedRunSeed =
+    session.run_seed !== null && session.run_seed !== undefined ? Number(session.run_seed) : null;
+  const persistedSimVersion =
+    session.sim_version ??
+    (typeof body.simVersion === 'string' && body.simVersion.trim().length > 0
+      ? body.simVersion.trim().slice(0, 64)
+      : null);
+  const anticheatSignalsJson = JSON.stringify({
+    riskScore: verdict.riskScore,
+    signals: verdict.signals,
+  });
+
   await env.DB.prepare(
     `INSERT INTO runs (
        id, account_id, guest_id, player_name, is_account,
        wave, kills, score, total_damage, shots_fired, shots_hit,
        accuracy_pct, best_streak, duration_sec, avg_dps,
-       trust_status, flag_reasons, checkpoints_json, ip_hash, created_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       trust_status, flag_reasons, checkpoints_json,
+       run_seed, sim_version, anticheat_signals_json,
+       ip_hash, created_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
     .bind(
       runId,
@@ -119,6 +152,9 @@ export const onRequestPost: PagesHandler = async ({ request, env }) => {
       verdict.trustStatus,
       JSON.stringify(verdict.flagReasons),
       JSON.stringify(norm.checkpoints),
+      persistedRunSeed,
+      persistedSimVersion,
+      anticheatSignalsJson,
       ipHash,
       now
     )
