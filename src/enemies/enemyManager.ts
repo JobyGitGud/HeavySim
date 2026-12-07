@@ -138,8 +138,6 @@ interface EnemyProjectile {
   stuck: boolean;
   armTime: number;
   flameMaterial?: THREE.SpriteMaterial;
-  visualMuzzle?: THREE.Object3D;
-  launchOffset: THREE.Vector3;
   attackerName: string;
   radius: number;
 }
@@ -176,6 +174,11 @@ const STICKY_GEO = new THREE.IcosahedronGeometry(4.2, 0);
 let flameTexture: THREE.CanvasTexture | undefined;
 const BOLT_GEO = new THREE.CylinderGeometry(0.9, 0.9, 18, 5);
 BOLT_GEO.rotateX(Math.PI * 0.5);
+const HEAVY_TRACER_LENGTH = 52;
+const TRACER_CORE_GEO = new THREE.CylinderGeometry(1.5, 0.8, 40, 10);
+TRACER_CORE_GEO.rotateX(Math.PI / 2).translate(0, 0, -20);
+const TRACER_GLOW_GEO = new THREE.CylinderGeometry(3.1, 1.0, HEAVY_TRACER_LENGTH, 12);
+TRACER_GLOW_GEO.rotateX(Math.PI / 2).translate(0, 0, -HEAVY_TRACER_LENGTH / 2);
 const SYRINGE_GEO = new THREE.CylinderGeometry(0.75, 0.75, 11, 5);
 SYRINGE_GEO.rotateX(Math.PI * 0.5);
 const HEAL_BEAM_GEO = new THREE.CylinderGeometry(1.75, 2.2, 1, 8, 1, true);
@@ -232,8 +235,14 @@ const PELLET_MAT = new THREE.MeshBasicMaterial({
 const PISTOL_MAT = new THREE.MeshBasicMaterial({
   color: 0xfff0b8,
 });
-const BULLET_MAT = new THREE.MeshBasicMaterial({
-  color: 0x99d1ff,
+const TRACER_CORE_MAT = new THREE.MeshBasicMaterial({ color: 0xfff3bd, toneMapped: false });
+const TRACER_GLOW_MAT = new THREE.MeshBasicMaterial({
+  color: 0xff921f,
+  blending: THREE.AdditiveBlending,
+  transparent: true,
+  opacity: 0.82,
+  depthWrite: false,
+  toneMapped: false,
 });
 const SYRINGE_MAT = new THREE.MeshBasicMaterial({
   color: 0x7ae8ff,
@@ -266,6 +275,8 @@ const MEDIC_HEAL_PRIORITY: Record<EnemyClassId, number> = {
 };
 
 // Scratch vectors to avoid per-frame allocations
+const _shotChest = new THREE.Vector3();
+const _shotTip = new THREE.Vector3();
 const _vA = new THREE.Vector3();
 const _vB = new THREE.Vector3();
 const _vC = new THREE.Vector3();
@@ -535,11 +546,10 @@ export class EnemyManager {
         p.prevPos.y + (p.pos.y - p.prevPos.y) * t,
         p.prevPos.z + (p.pos.z - p.prevPos.z) * t
       );
-      if (p.visualMuzzle) {
-        p.launchOffset.add(p.visualMuzzle.getWorldPosition(_vA));
-        p.visualMuzzle = undefined;
+      if (p.kind === 'bullet') {
+        const traveled = p.age * p.vel.length() - p.mesh.position.distanceTo(p.pos);
+        p.mesh.scale.z = THREE.MathUtils.clamp(traveled / HEAVY_TRACER_LENGTH, 0.02, 1);
       }
-      if (p.age < 0.18) p.mesh.position.addScaledVector(p.launchOffset, 1 - p.age / 0.18);
     }
   }
 
@@ -2036,7 +2046,7 @@ export class EnemyManager {
     enemy.yaw += yawDiff * (1 - Math.exp(-10 * dt));
 
     enemy.rig.group.position.copy(enemy.pos);
-    enemy.rig.group.rotation.set(0, enemy.yaw, 0);
+    enemy.rig.group.rotation.set(0, enemy.rig.skelAnim ? enemy.feetYaw : enemy.yaw, 0);
 
     if (enemy.rig.healthBarGroup.visible) {
       enemy.rig.healthBarGroup.lookAt(playerEyePos);
@@ -2223,10 +2233,11 @@ export class EnemyManager {
     return hitWall;
   }
 
-  private setEnemyWeaponSlot(enemy: EnemyEntity, slot: EnemyWeaponSlot): void {
+  private setEnemyWeaponSlot(enemy: EnemyEntity, slot: EnemyWeaponSlot, aimTarget?: THREE.Vector3): void {
     if (enemy.activeSlot === slot) return;
     enemy.activeSlot = slot;
     enemy.rig.setWeaponSlot(slot);
+    if (aimTarget && enemy.rig.skelAnim) this.animateEnemyRig(enemy, 0, aimTarget);
   }
 
   private findMedicHealTarget(medic: EnemyEntity): EnemyEntity | null {
@@ -2263,6 +2274,7 @@ export class EnemyManager {
       if (burst) {
         burst.visible = enemy.heavyPhase === 'firing' && flash > 0;
         burst.scale.setScalar(10 * flash);
+        if (burst.visible) burst.rotateZ(dt * 36);
       }
     }
     if (enemy.rig.skelAnim) {
@@ -2461,7 +2473,6 @@ export class EnemyManager {
     playerEyePos: THREE.Vector3,
     callbacks: EnemyManagerCallbacks
   ): void {
-    this.setEnemyWeaponSlot(enemy, 'secondary');
     enemy.weaponKick = 1.0;
     const baseDmg = horizDist < 260 ? 8 : horizDist < 520 ? 5 : 3;
     for (let p = 0; p < 2; p++) {
@@ -2488,7 +2499,6 @@ export class EnemyManager {
   private updateMedicCombat(
     enemy: EnemyEntity,
     dt: number,
-    muzzlePos: THREE.Vector3,
     targetPos: THREE.Vector3,
     horizDist: number,
     colliders: MapCollider[],
@@ -2518,11 +2528,12 @@ export class EnemyManager {
 
     if (beam) beam.visible = false;
     enemy.combatGlow = 0;
-    this.setEnemyWeaponSlot(enemy, 'primary');
+    this.setEnemyWeaponSlot(enemy, 'primary', playerEyePos);
 
     enemy.attackCooldown -= dt;
     if (enemy.attackCooldown > 0 || horizDist > 760) return;
-    if (!this.hasLineOfSight(muzzlePos, targetPos, colliders)) {
+    const muzzlePos = this.clearShotOrigin(enemy, 'primary', targetPos, colliders, playerEyePos);
+    if (!muzzlePos) {
       enemy.attackCooldown = 0.25;
       return;
     }
@@ -2562,11 +2573,6 @@ export class EnemyManager {
     colliders: MapCollider[],
     callbacks: EnemyManagerCallbacks
   ): void {
-    const muzzlePos = _vA.set(
-      enemy.pos.x + Math.sin(enemy.yaw) * (enemy.spec.radius + 8),
-      enemy.pos.y + enemy.spec.height * 0.66,
-      enemy.pos.z + Math.cos(enemy.yaw) * (enemy.spec.radius + 8)
-    );
     const targetPos = _vB.set(
       playerFeetPos.x,
       playerFeetPos.y + 44,
@@ -2574,12 +2580,12 @@ export class EnemyManager {
     );
 
     if (enemy.classId === 'medic') {
-      this.updateMedicCombat(enemy, dt, muzzlePos, targetPos, horizDist, colliders, callbacks, playerEyePos);
+      this.updateMedicCombat(enemy, dt, targetPos, horizDist, colliders, callbacks, playerEyePos);
       return;
     }
 
     if (enemy.classId === 'heavy') {
-      this.updateHeavyCombat(enemy, dt, muzzlePos, targetPos, horizDist, colliders, callbacks, playerEyePos);
+      this.updateHeavyCombat(enemy, dt, playerEyePos, horizDist, colliders, callbacks);
       return;
     }
 
@@ -2599,8 +2605,9 @@ export class EnemyManager {
       enemy.primaryClip > 0
     ) {
       enemy.bombShotCooldown -= dt;
-      if (enemy.bombShotCooldown <= 0 && this.hasLineOfSight(muzzlePos, targetPos, colliders)) {
-        this.setEnemyWeaponSlot(enemy, 'primary');
+      if (enemy.bombShotCooldown <= 0) {
+        const muzzlePos = this.clearShotOrigin(enemy, 'primary', targetPos, colliders, playerEyePos);
+        if (!muzzlePos) return;
         enemy.weaponKick = 1.0;
         enemy.primaryClip--;
         enemy.bombShotsLeft--;
@@ -2639,8 +2646,9 @@ export class EnemyManager {
       enemy.primaryClip > 0
     ) {
       enemy.bombShotCooldown -= dt;
-      if (enemy.bombShotCooldown <= 0 && this.hasLineOfSight(muzzlePos, targetPos, colliders)) {
-        this.setEnemyWeaponSlot(enemy, 'primary');
+      if (enemy.bombShotCooldown <= 0) {
+        const muzzlePos = this.clearShotOrigin(enemy, 'primary', targetPos, colliders, playerEyePos);
+        if (!muzzlePos) return;
         enemy.weaponKick = 0.95;
         enemy.primaryClip--;
         enemy.bombShotsLeft--;
@@ -2681,10 +2689,7 @@ export class EnemyManager {
       return;
     }
 
-    if (!this.hasLineOfSight(muzzlePos, targetPos, colliders)) {
-      enemy.attackCooldown = 0.25;
-      return;
-    }
+    enemy.attackCooldown = 0.25;
 
     if (enemy.classId === 'scout') {
       const usePistol = horizDist > 420 || enemy.primaryClip <= 0;
@@ -2693,7 +2698,8 @@ export class EnemyManager {
           enemy.attackCooldown = 0.25;
           return;
         }
-        this.setEnemyWeaponSlot(enemy, 'secondary');
+        const muzzlePos = this.clearShotOrigin(enemy, 'secondary', targetPos, colliders, playerEyePos);
+        if (!muzzlePos) return;
         enemy.weaponKick = 0.65;
         _rayDir.subVectors(targetPos, muzzlePos).normalize();
         _rayDir.x += (Math.random() - 0.5) * 0.045;
@@ -2718,7 +2724,8 @@ export class EnemyManager {
           enemy.reloadTimer = 1.8;
         }
       } else {
-        this.setEnemyWeaponSlot(enemy, 'primary');
+        const muzzlePos = this.clearShotOrigin(enemy, 'primary', targetPos, colliders, playerEyePos);
+        if (!muzzlePos) return;
         enemy.weaponKick = 1.0;
         enemy.primaryClip--;
         const baseDmg = horizDist < 240 ? 9 : horizDist < 420 ? 6 : 4;
@@ -2756,6 +2763,8 @@ export class EnemyManager {
           enemy.attackCooldown = 0.25;
           return;
         }
+        const muzzlePos = this.clearShotOrigin(enemy, 'secondary', targetPos, colliders, playerEyePos);
+        if (!muzzlePos) return;
         this.fireStockShotgun(enemy, muzzlePos, targetPos, horizDist, playerEyePos, callbacks);
         enemy.attackCooldown = 0.82 + Math.random() * 0.22;
         if (enemy.reloadTimer <= 0 && enemy.primaryClip <= 0) {
@@ -2766,7 +2775,8 @@ export class EnemyManager {
           enemy.attackCooldown = 0.3;
           return;
         }
-        this.setEnemyWeaponSlot(enemy, 'primary');
+        const muzzlePos = this.clearShotOrigin(enemy, 'primary', targetPos, colliders, playerEyePos);
+        if (!muzzlePos) return;
         enemy.weaponKick = 1.0;
         enemy.primaryClip--;
         const aimPos = _vC.set(playerFeetPos.x, playerFeetPos.y + 26, playerFeetPos.z);
@@ -2795,7 +2805,8 @@ export class EnemyManager {
       }
     } else if (enemy.classId === 'pyro') {
       if (horizDist <= 270) {
-        this.setEnemyWeaponSlot(enemy, 'primary');
+        const muzzlePos = this.clearShotOrigin(enemy, 'primary', targetPos, colliders, playerEyePos);
+        if (!muzzlePos) return;
         enemy.weaponKick = 0.85;
         enemy.shotSequence++;
         _rayDir.subVectors(targetPos, muzzlePos).normalize();
@@ -2818,6 +2829,8 @@ export class EnemyManager {
         callbacks.onEnemyFire?.(enemy.classId, muzzlePos.distanceTo(playerEyePos), 'primary');
         enemy.attackCooldown = 0.22;
       } else if (horizDist <= 880) {
+        const muzzlePos = this.clearShotOrigin(enemy, 'secondary', targetPos, colliders, playerEyePos);
+        if (!muzzlePos) return;
         this.fireStockShotgun(enemy, muzzlePos, targetPos, horizDist, playerEyePos, callbacks);
         enemy.attackCooldown = 0.88 + Math.random() * 0.25;
       } else {
@@ -2830,7 +2843,8 @@ export class EnemyManager {
       }
       const useSticky = enemy.primaryClip <= 0 || (horizDist > 340 && Math.random() < 0.35);
       if (useSticky) {
-        this.setEnemyWeaponSlot(enemy, 'secondary');
+        const muzzlePos = this.clearShotOrigin(enemy, 'secondary', targetPos, colliders, playerEyePos);
+        if (!muzzlePos) return;
         enemy.weaponKick = 0.85;
         const stickySpeed = 920;
         const stickyGravity = TF2.GRAVITY * 0.78;
@@ -2863,7 +2877,8 @@ export class EnemyManager {
           enemy.reloadTimer = 2.4;
         }
       } else {
-        this.setEnemyWeaponSlot(enemy, 'primary');
+        const muzzlePos = this.clearShotOrigin(enemy, 'primary', targetPos, colliders, playerEyePos);
+        if (!muzzlePos) return;
         enemy.weaponKick = 0.95;
         enemy.primaryClip--;
         const pipeSpeed = 1100;
@@ -2905,12 +2920,10 @@ export class EnemyManager {
   private updateHeavyCombat(
     enemy: EnemyEntity,
     dt: number,
-    muzzlePos: THREE.Vector3,
-    targetPos: THREE.Vector3,
+    playerEyePos: THREE.Vector3,
     horizDist: number,
     colliders: MapCollider[],
-    callbacks: EnemyManagerCallbacks,
-    playerEyePos: THREE.Vector3
+    callbacks: EnemyManagerCallbacks
   ): void {
     const glowMat = enemy.rig.animParts.muzzleGlow
       ? (enemy.rig.animParts.muzzleGlow.material as THREE.MeshBasicMaterial)
@@ -2927,8 +2940,7 @@ export class EnemyManager {
       this.setEnemyWeaponSlot(enemy, 'primary');
       enemy.combatGlow = 0;
       if (enemy.heavyPhaseTimer <= 0 && horizDist < 1050) {
-        if (this.hasLineOfSight(muzzlePos, targetPos, colliders)) {
-          this.setEnemyWeaponSlot(enemy, 'primary');
+        if (this.clearShotOrigin(enemy, 'primary', playerEyePos, colliders)) {
           enemy.heavyPhase = 'spinup';
           enemy.heavyPhaseTimer = HEAVY_SPINUP_SECONDS;
         } else {
@@ -2952,11 +2964,12 @@ export class EnemyManager {
       enemy.heavyShotTimer -= dt;
       if (enemy.heavyShotTimer <= 0) {
         enemy.heavyShotTimer = 0.11;
-        if (this.hasLineOfSight(muzzlePos, targetPos, colliders)) {
+        const muzzlePos = this.clearShotOrigin(enemy, 'primary', playerEyePos, colliders);
+        if (muzzlePos) {
           enemy.weaponKick = 1;
           enemy.shotSequence++;
           const dmg = horizDist < 340 ? 9 : horizDist < 650 ? 7 : 5;
-          _rayDir.subVectors(targetPos, muzzlePos).normalize();
+          _rayDir.subVectors(playerEyePos, muzzlePos).normalize();
           _rayDir.x += (Math.random() - 0.5) * 0.055;
           _rayDir.y += (Math.random() - 0.5) * 0.045;
           _rayDir.z += (Math.random() - 0.5) * 0.055;
@@ -2979,7 +2992,7 @@ export class EnemyManager {
         }
       }
       if (enemy.heavyPhaseTimer <= 0) {
-        if (horizDist < 920 && this.hasLineOfSight(muzzlePos, targetPos, colliders)) {
+        if (horizDist < 920 && this.clearShotOrigin(enemy, 'primary', playerEyePos, colliders)) {
           enemy.heavyPhaseTimer = 1.6 + Math.random() * 0.6;
         } else {
           enemy.heavyPhase = 'idle';
@@ -2989,6 +3002,29 @@ export class EnemyManager {
         }
       }
     }
+  }
+
+  private clearShotOrigin(
+    enemy: EnemyEntity,
+    slot: EnemyWeaponSlot,
+    target: THREE.Vector3,
+    colliders: MapCollider[],
+    aimTarget = target
+  ): THREE.Vector3 | null {
+    this.setEnemyWeaponSlot(enemy, slot, aimTarget);
+    const chest = _shotChest.copy(enemy.pos);
+    chest.y += enemy.spec.height * 0.66;
+    const muzzle = enemy.rig.animParts.muzzleGlow;
+    if (muzzle && (enemy.rig.isGlb || slot === (enemy.classId === 'medic' ? 'secondary' : 'primary'))) {
+      muzzle.getWorldPosition(_shotTip);
+    } else {
+      const reach = enemy.spec.radius + 8;
+      _shotTip.set(chest.x + Math.sin(enemy.yaw) * reach, chest.y, chest.z + Math.cos(enemy.yaw) * reach);
+    }
+    const reach = _rayDir.subVectors(_shotTip, chest).length();
+    const clipped = reach > 0 && raycastColliders(chest, _rayDir.divideScalar(reach), reach + 0.001, colliders);
+    const origin = clipped ? chest : _shotTip;
+    return this.hasLineOfSight(origin, target, colliders) ? origin : null;
   }
 
   private hasLineOfSight(
@@ -3027,9 +3063,6 @@ export class EnemyManager {
     p.stuck = false;
     p.armTime = kind === 'sticky' ? 0.7 : 0;
     p.attackerName = shooter.spec.displayName;
-    p.visualMuzzle = shooter.rig.animParts.muzzleGlow;
-    if (p.visualMuzzle) p.launchOffset.copy(pos).negate();
-    else p.launchOffset.set(0, 0, 0);
     p.pos.copy(pos);
     p.prevPos.copy(pos);
     p.vel.copy(vel);
@@ -3037,6 +3070,7 @@ export class EnemyManager {
     const mesh = p.mesh;
     mesh.position.copy(pos);
     mesh.scale.setScalar(kind === 'flame' ? 0.65 : 1);
+    if (kind === 'bullet') mesh.scale.z = 0.02;
     if (p.flameMaterial) p.flameMaterial.opacity = 0.9;
     if (vel.lengthSq() > 1) {
       mesh.lookAt(pos.x + vel.x, pos.y + vel.y, pos.z + vel.z);
@@ -3097,7 +3131,8 @@ export class EnemyManager {
       maxAge = 1.3;
       radius = 3.2;
     } else {
-      mesh = new THREE.Mesh(BOLT_GEO, BULLET_MAT);
+      mesh = new THREE.Mesh(TRACER_CORE_GEO, TRACER_CORE_MAT);
+      mesh.add(new THREE.Mesh(TRACER_GLOW_GEO, TRACER_GLOW_MAT));
       maxAge = 0.8;
       radius = 3.5;
     }
@@ -3119,7 +3154,6 @@ export class EnemyManager {
       stuck: false,
       armTime: 0,
       flameMaterial,
-      launchOffset: new THREE.Vector3(),
       attackerName: '',
       radius,
     };
@@ -3547,7 +3581,6 @@ export class EnemyManager {
 
   private cleanupProjectile(proj: EnemyProjectile): void {
     this.projectileRoot.remove(proj.mesh);
-    proj.visualMuzzle = undefined;
     let pool = this.projectilePool.get(proj.kind);
     if (!pool) {
       pool = [];

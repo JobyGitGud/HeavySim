@@ -98,8 +98,8 @@ export interface EnemySkelAnimInput {
   runTimeScale: number;
   fireKick: number;
   shotSequence?: number;
-  revSpin: number;
-  combatAim: number;
+  revSpin?: number;
+  combatAim?: number;
   aimTarget?: THREE.Vector3;
   aimPitch: number;
   localMoveX: number;
@@ -2420,6 +2420,7 @@ const FACE_STYLES: Record<Exclude<EnemyClassId, 'pyro'>, FaceStyle> = {
 };
 
 interface ClassTemplate {
+  modelScale: number;
   entries: TemplateEntry[];
   layout: ClassLayout;
   cloth: THREE.MeshStandardMaterial;
@@ -2448,8 +2449,8 @@ function getTemplate(classId: EnemyClassId): ClassTemplate {
     }
   }
   const targetHeight = ENEMY_SPECS[classId].height;
-  if (measuredTopY > 10 && Math.abs(measuredTopY - targetHeight) > 0.25) {
-    const k = targetHeight / measuredTopY;
+  const k = measuredTopY > 10 && Math.abs(measuredTopY - targetHeight) > 0.25 ? targetHeight / measuredTopY : 1;
+  if (k !== 1) {
     for (const e of entries) {
       e.geo.scale(k, k, k);
       e.geo.computeBoundingSphere();
@@ -2504,7 +2505,7 @@ function getTemplate(classId: EnemyClassId): ClassTemplate {
     });
     glowMat.userData.shared = true;
   }
-  const tpl: ClassTemplate = { entries, layout, cloth, skin, glowMat, triangles };
+  const tpl: ClassTemplate = { entries, layout, cloth, skin, glowMat, triangles, modelScale: k };
   TEMPLATES[classId] = tpl;
   return tpl;
 }
@@ -2621,6 +2622,7 @@ export function createEnemyModel(classId: EnemyClassId): EnemyModelRig {
           mesh.matrixAutoUpdate = false;
           target.add(mesh);
         }
+        return tpl.modelScale;
       },
       styleActorMaterial: (mat) => {
         applyNorthStarShader(mat, { key: 'glb_actor', rimStrength: 0.34, warmLift: 0.14, coolShadow: 0.16 });
