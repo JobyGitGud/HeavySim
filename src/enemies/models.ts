@@ -83,6 +83,14 @@ export interface EnemyAnimParts {
 
 export type EnemySkelAnimState = 'idle' | 'run' | 'jump_tuck' | 'death';
 
+export type EnemyDeathVariant =
+  | 'death_front'
+  | 'death_back'
+  | 'death_left'
+  | 'death_right'
+  | 'death_launch'
+  | 'death';
+
 export interface EnemySkelAnimInput {
   state: EnemySkelAnimState;
   dt: number;
@@ -91,12 +99,15 @@ export interface EnemySkelAnimInput {
   aimPitch: number;
   localMoveX: number;
   localMoveZ: number;
+  aimYawDelta?: number;
+  horizSpeed?: number;
 }
 
 export interface EnemySkelAnimController {
   update: (input: EnemySkelAnimInput) => void;
   triggerHitFlinch: (localDirX: number, localDirZ: number, strength: number) => void;
   triggerLanding: (impactStrength: number) => void;
+  triggerDeath: (localHitX: number, localHitZ: number, isLaunch: boolean) => void;
   reset: () => void;
 }
 

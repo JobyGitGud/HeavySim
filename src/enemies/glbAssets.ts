@@ -4,6 +4,7 @@ import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { createGltfLoader } from '../utils/gltfLoader';
 import type { EnemyClassId, EnemyWeaponSlot } from '../types';
 import type {
+  EnemyDeathVariant,
   EnemyModelRig,
   EnemySkelAnimController,
   EnemySkelAnimInput,
@@ -416,6 +417,41 @@ function solveTwoBoneIk(chain: ArmChain, weaponSocket: THREE.Object3D): void {
   }
 }
 
+interface ClassAimCorrection {
+  torsoYaw: number;
+  headCounterYaw: number;
+  pitchBias: number;
+}
+
+const CLASS_AIM_CORRECTION: Record<EnemyClassId, ClassAimCorrection> = {
+  scout: { torsoYaw: 0, headCounterYaw: 0, pitchBias: 0 },
+  soldier: { torsoYaw: -0.05, headCounterYaw: 0.05, pitchBias: -0.04 },
+  pyro: { torsoYaw: -0.94, headCounterYaw: 0.91, pitchBias: 0.04 },
+  demoman: { torsoYaw: -0.85, headCounterYaw: 0.6, pitchBias: 0.02 },
+  heavy: { torsoYaw: -0.91, headCounterYaw: 0.28, pitchBias: 0.15 },
+  medic: { torsoYaw: -1.0, headCounterYaw: 0.96, pitchBias: 0.14 },
+};
+
+const CLASS_STRIDE_HU: Record<EnemyClassId, number> = {
+  scout: 185,
+  soldier: 148,
+  pyro: 160,
+  demoman: 156,
+  heavy: 136,
+  medic: 168,
+};
+
+const DEATH_CLIP_NAMES: ReadonlyArray<EnemyDeathVariant> = [
+  'death_front',
+  'death_back',
+  'death_left',
+  'death_right',
+  'death_launch',
+  'death',
+];
+
+const LOCO_CLIP_NAMES = ['run_fwd', 'run_back', 'run_left', 'run_right'] as const;
+
 function createSkelController(
   classId: EnemyClassId,
   root: THREE.Object3D,
@@ -429,7 +465,7 @@ function createSkelController(
   for (const [name, clip] of clips.entries()) {
     if (name === 'fire_recoil' && additiveRecoilClip) continue;
     const action = mixer.clipAction(clip);
-    if (name === 'death') {
+    if (name === 'death' || name.startsWith('death_')) {
       action.setLoop(THREE.LoopOnce, 1);
       action.clampWhenFinished = true;
     } else if (name === 'fire_recoil') {
@@ -440,6 +476,17 @@ function createSkelController(
     }
     actions.set(name, action);
   }
+
+  const idleAction = actions.get('idle') ?? null;
+  const jumpAction = actions.get('jump_tuck') ?? null;
+  const runFwdAction = actions.get('run_fwd') ?? null;
+  const runBackAction = actions.get('run_back') ?? null;
+  const runLeftAction = actions.get('run_left') ?? null;
+  const runRightAction = actions.get('run_right') ?? null;
+  const hasFourWayLocomotion = Boolean(
+    idleAction && runFwdAction && runBackAction && runLeftAction && runRightAction
+  );
+  const classStrideHu = CLASS_STRIDE_HU[classId] ?? 156;
 
   let additiveRecoilAction: THREE.AnimationAction | null = null;
   if (additiveRecoilClip) {
@@ -498,10 +545,19 @@ function createSkelController(
   let currentBase: EnemySkelAnimState | null = null;
   let wasRecoiling = false;
   let deathStarted = false;
+  let selectedDeathVariant: EnemyDeathVariant = 'death';
   let hasSnapshot = false;
 
+  let locoPhase = 0;
+  let smoothedMoveX = 0;
+  let smoothedMoveZ = 0;
+  let smoothedMoveBlend = 0;
+  let smoothedJumpBlend = 0;
+
   let smoothedAimPitch = 0;
+  let smoothedAimYaw = 0;
   let smoothedStrafeBank = 0;
+  let smoothedFwdLean = 0;
   let flinchPitch = 0;
   let flinchPitchVel = 0;
   let flinchRoll = 0;
@@ -560,6 +616,19 @@ function createSkelController(
     if (upperArmL && forearmL && handL) {
       handL.getWorldPosition(_vC);
       const localPos = weaponSocket.worldToLocal(_vC.clone());
+      if (classId === 'scout') {
+        localPos.x += 0.12;
+        localPos.y -= 0.15;
+        localPos.z -= 0.18;
+      } else if (classId === 'demoman') {
+        localPos.x -= 0.45;
+        localPos.y += 4.2;
+        localPos.z -= 4.45;
+      } else if (classId === 'heavy') {
+        localPos.x -= 1.6;
+        localPos.y -= 1.6;
+        localPos.z -= 2.2;
+      }
       offHandIk = { upper: upperArmL, forearm: forearmL, hand: handL, gripLocalPos: localPos };
     }
     if (couplePropGrip && upperArmR && forearmR && handR) {
@@ -575,9 +644,17 @@ function createSkelController(
     currentBase = null;
     wasRecoiling = false;
     deathStarted = false;
+    selectedDeathVariant = 'death';
     hasSnapshot = false;
+    locoPhase = 0;
+    smoothedMoveX = 0;
+    smoothedMoveZ = 0;
+    smoothedMoveBlend = 0;
+    smoothedJumpBlend = 0;
     smoothedAimPitch = 0;
+    smoothedAimYaw = 0;
     smoothedStrafeBank = 0;
+    smoothedFwdLean = 0;
     flinchPitch = 0;
     flinchPitchVel = 0;
     flinchRoll = 0;
@@ -587,7 +664,32 @@ function createSkelController(
     landDip = 0;
     landDipVel = 0;
     propSpinAngle = 0;
-    activateBase('idle', 0);
+    if (hasFourWayLocomotion && idleAction) {
+      idleAction.enabled = true;
+      idleAction.reset();
+      idleAction.setEffectiveWeight(1);
+      idleAction.setEffectiveTimeScale(1);
+      idleAction.play();
+      for (let i = 0; i < LOCO_CLIP_NAMES.length; i++) {
+        const act = actions.get(LOCO_CLIP_NAMES[i]);
+        if (act) {
+          act.reset();
+          act.setEffectiveTimeScale(0);
+          act.setEffectiveWeight(0);
+          act.enabled = false;
+          act.play();
+        }
+      }
+      if (jumpAction) {
+        jumpAction.reset();
+        jumpAction.setEffectiveWeight(0);
+        jumpAction.enabled = false;
+        jumpAction.play();
+      }
+      currentBase = 'idle';
+    } else {
+      activateBase('idle', 0);
+    }
     mixer.update(0);
     captureSnapshots();
     if (!offHandIk) {
@@ -616,6 +718,51 @@ function createSkelController(
     landDipVel = Math.min(landDipVel, -42 * s);
   };
 
+  const resolveDeathClipName = (
+    localHitX: number,
+    localHitZ: number,
+    isLaunch: boolean
+  ): EnemyDeathVariant => {
+    let desired: EnemyDeathVariant;
+    if (isLaunch) {
+      desired = 'death_launch';
+    } else if (Math.abs(localHitZ) >= Math.abs(localHitX)) {
+      desired = localHitZ <= 0 ? 'death_front' : 'death_back';
+    } else {
+      desired = localHitX < 0 ? 'death_left' : 'death_right';
+    }
+    return actions.has(desired) ? desired : 'death';
+  };
+
+  const triggerDeath = (localHitX: number, localHitZ: number, isLaunch: boolean): void => {
+    selectedDeathVariant = resolveDeathClipName(localHitX, localHitZ, isLaunch);
+  };
+
+  const setBlendedActionWeight = (
+    action: THREE.AnimationAction | null,
+    weight: number,
+    phase?: number
+  ): void => {
+    if (!action) return;
+    if (weight < 0.001) {
+      action.setEffectiveWeight(0);
+      action.enabled = false;
+      return;
+    }
+    action.enabled = true;
+    action.setEffectiveWeight(weight);
+    if (phase !== undefined) {
+      action.setEffectiveTimeScale(0);
+      const dur = action.getClip().duration;
+      action.time = dur > 1e-5 ? phase * dur : 0;
+    } else {
+      action.setEffectiveTimeScale(1);
+    }
+    if (!action.isRunning()) {
+      action.play();
+    }
+  };
+
   const update = (input: EnemySkelAnimInput): void => {
     const safeDt = Math.min(0.05, Math.max(0, input.dt));
     restoreSnapshots();
@@ -624,10 +771,21 @@ function createSkelController(
       if (!deathStarted) {
         deathStarted = true;
         additiveRecoilAction?.fadeOut(0.06);
-        const deathAction = actions.get('death');
+        const deathName = actions.has(selectedDeathVariant) ? selectedDeathVariant : 'death';
+        const deathAction = actions.get(deathName) ?? actions.get('death');
         if (deathAction) {
           for (const [name, act] of actions.entries()) {
-            if (name !== 'death') act.fadeOut(0.08);
+            if (name !== deathName) act.fadeOut(0.08);
+          }
+          for (let i = 0; i < DEATH_CLIP_NAMES.length; i++) {
+            const dn = DEATH_CLIP_NAMES[i];
+            if (dn !== deathName) {
+              const otherDeath = actions.get(dn);
+              if (otherDeath) {
+                otherDeath.setEffectiveWeight(0);
+                otherDeath.enabled = false;
+              }
+            }
           }
           deathAction.enabled = true;
           deathAction.reset();
@@ -641,20 +799,84 @@ function createSkelController(
       return;
     }
 
-    if (currentBase !== input.state) {
-      const fade = input.state === 'jump_tuck' || currentBase === 'jump_tuck' ? 0.1 : 0.14;
-      activateBase(input.state, fade);
-    }
+    if (hasFourWayLocomotion && idleAction && runFwdAction && runBackAction && runLeftAction && runRightAction) {
+      const moveAlpha = 1 - Math.exp(-15 * safeDt);
+      const jumpAlpha = 1 - Math.exp(-16 * safeDt);
+      const targetMoveX = input.state === 'run' ? Math.max(-1.25, Math.min(1.25, input.localMoveX)) : 0;
+      const targetMoveZ = input.state === 'run' ? Math.max(-1.25, Math.min(1.25, input.localMoveZ)) : 0;
+      smoothedMoveX += (targetMoveX - smoothedMoveX) * moveAlpha;
+      smoothedMoveZ += (targetMoveZ - smoothedMoveZ) * moveAlpha;
 
-    for (const [name, act] of actions.entries()) {
-      if (name !== currentBase && act.getEffectiveWeight() < 0.001 && act.enabled) {
-        act.enabled = false;
+      const rawMag = Math.hypot(smoothedMoveX, smoothedMoveZ);
+      const targetMoveBlend = input.state === 'run' ? Math.max(0.18, Math.min(1, rawMag)) : 0;
+      smoothedMoveBlend += (targetMoveBlend - smoothedMoveBlend) * moveAlpha;
+
+      const targetJump = input.state === 'jump_tuck' && jumpAction ? 1 : 0;
+      smoothedJumpBlend += (targetJump - smoothedJumpBlend) * jumpAlpha;
+      const groundScale = 1 - smoothedJumpBlend;
+
+      const effSpeed =
+        input.horizSpeed !== undefined
+          ? input.horizSpeed
+          : Math.max(0, input.runTimeScale) * classStrideHu * 1.45;
+      if (smoothedMoveBlend > 0.01 && groundScale > 0.01) {
+        const strideRate = Math.max(0.55, Math.min(2.4, effSpeed / classStrideHu));
+        locoPhase = (locoPhase + safeDt * strideRate) % 1;
       }
-    }
 
-    const runAction = actions.get('run');
-    if (runAction && input.state === 'run') {
-      runAction.setEffectiveTimeScale(input.runTimeScale);
+      let wFwd = 0;
+      let wBack = 0;
+      let wLeft = 0;
+      let wRight = 0;
+      if (rawMag > 1e-4 && smoothedMoveBlend > 0.001) {
+        const absMax = Math.max(Math.abs(smoothedMoveX), Math.abs(smoothedMoveZ));
+        const sx = smoothedMoveX / absMax;
+        const sz = smoothedMoveZ / absMax;
+        const cf = Math.max(0, sz);
+        const cb = Math.max(0, -sz);
+        const cl = Math.max(0, sx);
+        const cr = Math.max(0, -sx);
+        const sum = cf + cb + cl + cr;
+        if (sum > 1e-5) {
+          const factor = (smoothedMoveBlend * groundScale) / sum;
+          wFwd = cf * factor;
+          wBack = cb * factor;
+          wLeft = cl * factor;
+          wRight = cr * factor;
+        }
+      }
+      const wLoco = wFwd + wBack + wLeft + wRight;
+      const wIdle = Math.max(0, groundScale - wLoco);
+
+      setBlendedActionWeight(idleAction, wIdle);
+      setBlendedActionWeight(runFwdAction, wFwd, locoPhase);
+      setBlendedActionWeight(runBackAction, wBack, locoPhase);
+      setBlendedActionWeight(runLeftAction, wLeft, locoPhase);
+      setBlendedActionWeight(runRightAction, wRight, locoPhase);
+      setBlendedActionWeight(jumpAction, smoothedJumpBlend);
+
+      const legacyRun = actions.get('run');
+      if (legacyRun && legacyRun.enabled) {
+        legacyRun.setEffectiveWeight(0);
+        legacyRun.enabled = false;
+      }
+      currentBase = input.state;
+    } else {
+      if (currentBase !== input.state) {
+        const fade = input.state === 'jump_tuck' || currentBase === 'jump_tuck' ? 0.1 : 0.14;
+        activateBase(input.state, fade);
+      }
+
+      for (const [name, act] of actions.entries()) {
+        if (name !== currentBase && act.getEffectiveWeight() < 0.001 && act.enabled) {
+          act.enabled = false;
+        }
+      }
+
+      const runAction = actions.get('run');
+      if (runAction && input.state === 'run') {
+        runAction.setEffectiveTimeScale(input.runTimeScale);
+      }
     }
 
     if (input.fireKick > 0.78 && !wasRecoiling) {
@@ -676,10 +898,15 @@ function createSkelController(
     const aimAlpha = 1 - Math.exp(-14 * safeDt);
     const clampedAimPitch = Math.max(-0.52, Math.min(0.56, input.aimPitch));
     smoothedAimPitch += (clampedAimPitch - smoothedAimPitch) * aimAlpha;
+    const clampedAimYaw = Math.max(-0.92, Math.min(0.92, input.aimYawDelta ?? 0));
+    smoothedAimYaw += (clampedAimYaw - smoothedAimYaw) * aimAlpha;
 
     const bankAlpha = 1 - Math.exp(-10 * safeDt);
-    const targetBank = Math.max(-0.085, Math.min(0.085, -input.localMoveX * 0.085));
+    const targetBank = Math.max(-0.14, Math.min(0.14, -input.localMoveX * 0.14));
     smoothedStrafeBank += (targetBank - smoothedStrafeBank) * bankAlpha;
+    const rawMoveZ = input.state === 'run' ? Math.max(-1, Math.min(1, input.localMoveZ)) : 0;
+    const targetFwdLean = rawMoveZ >= 0 ? rawMoveZ * 0.16 : rawMoveZ * 0.13;
+    smoothedFwdLean += (targetFwdLean - smoothedFwdLean) * bankAlpha;
 
     [flinchPitch, flinchPitchVel] = stepSpring(flinchPitch, flinchPitchVel, 210, 17, safeDt);
     [flinchRoll, flinchRollVel] = stepSpring(flinchRoll, flinchRollVel, 210, 17, safeDt);
@@ -697,13 +924,20 @@ function createSkelController(
       propSpinBone.quaternion.multiply(_qDelta);
     }
 
-    const totalPitch = smoothedAimPitch + flinchPitch;
+    const aimCorr = CLASS_AIM_CORRECTION[classId];
+    const torsoPitch = smoothedAimPitch + aimCorr.pitchBias + smoothedFwdLean + flinchPitch;
+    const headPitch = smoothedAimPitch - smoothedFwdLean * 0.85 + flinchPitch;
     const totalRoll = smoothedStrafeBank + flinchRoll;
-    const totalYaw = flinchYaw;
+    const dynamicYaw = smoothedAimYaw + flinchYaw;
+    const baseTorsoYaw = aimCorr.torsoYaw;
+    const baseHeadCounterYaw = aimCorr.headCounterYaw;
     const hasTorsoOverlay =
-      Math.abs(totalPitch) > 0.002 ||
+      Math.abs(torsoPitch) > 0.002 ||
+      Math.abs(headPitch) > 0.002 ||
       Math.abs(totalRoll) > 0.002 ||
-      Math.abs(totalYaw) > 0.002;
+      Math.abs(dynamicYaw) > 0.002 ||
+      Math.abs(baseTorsoYaw) > 0.002 ||
+      Math.abs(baseHeadCounterYaw) > 0.002;
     const hasLandDip = Math.abs(landDip) > 0.02;
 
     if (!hasTorsoOverlay && !hasLandDip && !(additiveRecoilAction && additiveRecoilAction.isRunning())) {
@@ -726,33 +960,56 @@ function createSkelController(
 
     if (hasTorsoOverlay) {
       if (spineBone) {
-        composeActorDelta(totalPitch * 0.35, totalYaw * 0.3, totalRoll * 0.45, _qDelta);
+        composeActorDelta(
+          torsoPitch * 0.35,
+          baseTorsoYaw * 0.38 + dynamicYaw * 0.3,
+          totalRoll * 0.45,
+          _qDelta
+        );
         applyActorSpaceRotation(spineBone, _qActorWorldInv, _qDelta);
         spineBone.updateMatrixWorld(true);
       }
       if (chestBone) {
-        composeActorDelta(totalPitch * 0.5, totalYaw * 0.4, totalRoll * 0.35, _qDelta);
+        composeActorDelta(
+          torsoPitch * 0.5,
+          baseTorsoYaw * 0.62 + dynamicYaw * 0.4,
+          totalRoll * 0.35,
+          _qDelta
+        );
         applyActorSpaceRotation(chestBone, _qActorWorldInv, _qDelta);
         chestBone.updateMatrixWorld(true);
       }
       if (neckBone) {
-        composeActorDelta(totalPitch * 0.075, totalYaw * 0.15, -smoothedStrafeBank * 0.2, _qDelta);
+        composeActorDelta(
+          headPitch * 0.075 - aimCorr.pitchBias * 0.42,
+          baseHeadCounterYaw * 0.42 + dynamicYaw * 0.15,
+          -smoothedStrafeBank * 0.2,
+          _qDelta
+        );
         applyActorSpaceRotation(neckBone, _qActorWorldInv, _qDelta);
         neckBone.updateMatrixWorld(true);
       }
       if (headBone) {
-        composeActorDelta(totalPitch * 0.075, totalYaw * 0.15, -smoothedStrafeBank * 0.3, _qDelta);
+        composeActorDelta(
+          headPitch * 0.075 - aimCorr.pitchBias * 0.43,
+          baseHeadCounterYaw * 0.58 + dynamicYaw * 0.15,
+          -smoothedStrafeBank * 0.3,
+          _qDelta
+        );
         applyActorSpaceRotation(headBone, _qActorWorldInv, _qDelta);
         headBone.updateMatrixWorld(true);
       }
-      if (boostArmPitch && upperArmR && smoothedAimPitch > 0.02) {
-        composeActorDelta(smoothedAimPitch * 0.45, 0, 0, _qDelta);
+      if (boostArmPitch && upperArmR && smoothedAimPitch + aimCorr.pitchBias > 0.02) {
+        composeActorDelta((smoothedAimPitch + aimCorr.pitchBias) * 0.55, 0, 0, _qDelta);
         applyActorSpaceRotation(upperArmR, _qActorWorldInv, _qDelta);
         upperArmR.updateMatrixWorld(true);
       }
 
       if (couplePropGrip && propGripBone && chestBone) {
-        composeActorDelta(totalPitch * 0.85, totalYaw * 0.7, totalRoll * 0.8, _qTorsoCombined);
+        _qYaw.setFromAxisAngle(_axisY, baseTorsoYaw + dynamicYaw * 0.7);
+        _qPitch.setFromAxisAngle(_axisX, -(torsoPitch * 0.85));
+        _qRoll.setFromAxisAngle(_axisZ, totalRoll * 0.8);
+        _qTorsoCombined.copy(_qPitch).multiply(_qYaw).multiply(_qRoll);
         _mActorInv.copy(root.matrixWorld).invert();
         chestBone.getWorldPosition(_vPivotWorld).applyMatrix4(_mActorInv);
         propGripBone.getWorldPosition(_vGripWorld).applyMatrix4(_mActorInv);
@@ -784,6 +1041,7 @@ function createSkelController(
     update,
     triggerHitFlinch,
     triggerLanding,
+    triggerDeath,
   };
 }
 
