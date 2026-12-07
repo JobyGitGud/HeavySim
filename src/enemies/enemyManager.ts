@@ -61,12 +61,15 @@ interface EnemyEntity {
   vel: THREE.Vector3;
   yaw: number;
   prevYaw: number;
+  feetYaw: number;
+  prevFeetYaw: number;
   grounded: boolean;
   wasGrounded: boolean;
   age: number;
   walkPhase: number;
   hitFlashTimer: number;
   deathTimer: number;
+  deathIsLaunch: boolean;
   deathSpinAxis: THREE.Vector3;
 
   strafeDir: number;
@@ -461,6 +464,7 @@ export class EnemyManager {
       const e = this.enemies[i];
       e.prevPos.copy(e.pos);
       e.prevYaw = e.yaw;
+      e.prevFeetYaw = e.feetYaw;
     }
     for (let i = 0; i < this.projectiles.length; i++) {
       const p = this.projectiles[i];
@@ -478,10 +482,12 @@ export class EnemyManager {
         e.prevPos.y + (e.pos.y - e.prevPos.y) * t,
         e.prevPos.z + (e.pos.z - e.prevPos.z) * t
       );
-      let yawDelta = e.yaw - e.prevYaw;
+      const targetYaw = e.rig.skelAnim ? e.feetYaw : e.yaw;
+      const startYaw = e.rig.skelAnim ? e.prevFeetYaw : e.prevYaw;
+      let yawDelta = targetYaw - startYaw;
       while (yawDelta > Math.PI) yawDelta -= Math.PI * 2;
       while (yawDelta < -Math.PI) yawDelta += Math.PI * 2;
-      e.rig.group.rotation.set(0, e.prevYaw + yawDelta * t, 0);
+      e.rig.group.rotation.set(0, startYaw + yawDelta * t, 0);
       this.animateEnemyRig(e, renderDt, playerEyePos);
       if (e.rig.healthBarGroup.visible) {
         e.rig.healthBarGroup.lookAt(playerEyePos);
@@ -889,11 +895,12 @@ export class EnemyManager {
             ? 0.95
             : 1.0;
 
+    const cosY = Math.cos(bestEnemy.feetYaw);
+    const sinY = Math.sin(bestEnemy.feetYaw);
+    const localHitX = dx * cosY - dz * sinY;
+    const localHitZ = dx * sinY + dz * cosY;
+
     if (bestEnemy.rig.skelAnim) {
-      const cosY = Math.cos(bestEnemy.yaw);
-      const sinY = Math.sin(bestEnemy.yaw);
-      const localHitX = dx * cosY - dz * sinY;
-      const localHitZ = dx * sinY + dz * cosY;
       const flinchStrength = Math.min(1.2, (0.38 + resolvedDamage / 55) * massScale);
       bestEnemy.rig.skelAnim.triggerHitFlinch(localHitX, localHitZ, flinchStrength);
     }
@@ -909,9 +916,16 @@ export class EnemyManager {
 
     const killed = bestEnemy.hp <= 0;
     if (killed) {
+      const isLaunch =
+        !bestEnemy.grounded ||
+        bestEnemy.pos.y > 18 ||
+        bestEnemy.vel.y > 120 ||
+        resolvedDamage >= 65;
       bestEnemy.hp = 0;
       bestEnemy.state = 'dying';
       bestEnemy.deathTimer = DEATH_DURATION;
+      bestEnemy.deathIsLaunch = isLaunch;
+      bestEnemy.rig.skelAnim?.triggerDeath(localHitX, localHitZ, isLaunch);
       bestEnemy.rig.healthBarGroup.visible = false;
       if (bestEnemy.healBeamMesh) {
         bestEnemy.healBeamMesh.visible = false;
@@ -920,10 +934,15 @@ export class EnemyManager {
       if (bestEnemy.rig.animParts.muzzleGlow) {
         (bestEnemy.rig.animParts.muzzleGlow.material as THREE.MeshBasicMaterial).opacity = 0;
       }
-      // Snappy TF2 ragdoll-like tumble impulse
-      bestEnemy.vel.x += dx * (150 + Math.random() * 60);
-      bestEnemy.vel.z += dz * (150 + Math.random() * 60);
-      bestEnemy.vel.y = Math.max(bestEnemy.vel.y, 130 + Math.random() * 65);
+      if (bestEnemy.rig.skelAnim && !isLaunch) {
+        bestEnemy.vel.x += dx * (85 + Math.random() * 35);
+        bestEnemy.vel.z += dz * (85 + Math.random() * 35);
+        bestEnemy.vel.y = 0;
+      } else {
+        bestEnemy.vel.x += dx * (165 + Math.random() * 65);
+        bestEnemy.vel.z += dz * (165 + Math.random() * 65);
+        bestEnemy.vel.y = Math.max(bestEnemy.vel.y, 175 + Math.random() * 65);
+      }
       bestEnemy.deathSpinAxis
         .set(Math.random() - 0.5, (Math.random() - 0.5) * 0.4, Math.random() - 0.5)
         .normalize();
@@ -1157,12 +1176,15 @@ export class EnemyManager {
       vel: new THREE.Vector3(),
       yaw: sp.facingYaw,
       prevYaw: sp.facingYaw,
+      feetYaw: sp.facingYaw,
+      prevFeetYaw: sp.facingYaw,
       grounded: true,
       wasGrounded: true,
       age: 0,
       walkPhase: Math.random() * Math.PI * 2,
       hitFlashTimer: 0,
       deathTimer: 0,
+      deathIsLaunch: false,
       deathSpinAxis: new THREE.Vector3(1, 0, 0),
 
       strafeDir: Math.random() < 0.5 ? -1 : 1,
@@ -2191,6 +2213,18 @@ export class EnemyManager {
   private animateEnemyRig(enemy: EnemyEntity, dt: number, playerEyePos: THREE.Vector3): void {
     const horizSpeed = Math.hypot(enemy.vel.x, enemy.vel.z);
     if (enemy.rig.skelAnim) {
+      let yawGap = enemy.yaw - enemy.feetYaw;
+      while (yawGap > Math.PI) yawGap -= Math.PI * 2;
+      while (yawGap < -Math.PI) yawGap += Math.PI * 2;
+      if (horizSpeed > 20 || !enemy.grounded) {
+        enemy.feetYaw += yawGap * (1 - Math.exp(-12 * dt));
+      } else if (Math.abs(yawGap) > 0.84) {
+        enemy.feetYaw += yawGap * (1 - Math.exp(-8.5 * dt));
+      }
+      let aimYawDelta = enemy.yaw - enemy.feetYaw;
+      while (aimYawDelta > Math.PI) aimYawDelta -= Math.PI * 2;
+      while (aimYawDelta < -Math.PI) aimYawDelta += Math.PI * 2;
+
       const state: EnemySkelAnimState =
         !enemy.grounded && enemy.crouchTucked
           ? 'jump_tuck'
@@ -2204,8 +2238,8 @@ export class EnemyManager {
       const horizDist = Math.max(24, Math.hypot(toPlayerX, toPlayerZ));
       const aimPitch = Math.atan2(playerEyePos.y - chestY, horizDist);
       const maxSpeed = Math.max(120, enemy.spec.moveSpeed);
-      const cosY = Math.cos(enemy.yaw);
-      const sinY = Math.sin(enemy.yaw);
+      const cosY = Math.cos(enemy.feetYaw);
+      const sinY = Math.sin(enemy.feetYaw);
       const localMoveX = (enemy.vel.x * cosY - enemy.vel.z * sinY) / maxSpeed;
       const localMoveZ = (enemy.vel.x * sinY + enemy.vel.z * cosY) / maxSpeed;
       enemy.rig.skelAnim.update({
@@ -2216,6 +2250,8 @@ export class EnemyManager {
         aimPitch,
         localMoveX,
         localMoveZ,
+        aimYawDelta,
+        horizSpeed,
       });
       if (enemy.rig.animParts.muzzleGlow) {
         const glowMat = enemy.rig.animParts.muzzleGlow.material as THREE.MeshBasicMaterial;
@@ -3265,22 +3301,28 @@ export class EnemyManager {
     enemy.deathTimer -= dt;
     const progress = 1 - Math.max(0, enemy.deathTimer / DEATH_DURATION);
 
-    // Quick tumble & gravity
-    enemy.vel.y -= TF2.GRAVITY * dt;
+    if (enemy.deathIsLaunch || !enemy.rig.skelAnim || enemy.pos.y > 0.5) {
+      enemy.vel.y -= TF2.GRAVITY * dt;
+    }
     enemy.pos.addScaledVector(enemy.vel, dt);
-    if (enemy.pos.y < 0) {
+    if (enemy.pos.y <= 0) {
       enemy.pos.y = 0;
-      enemy.vel.y *= -0.25;
-      enemy.vel.x *= 0.65;
-      enemy.vel.z *= 0.65;
+      enemy.vel.y = enemy.deathIsLaunch ? enemy.vel.y * -0.25 : 0;
+      const drag = enemy.deathIsLaunch ? 0.65 : Math.exp(-8.5 * dt);
+      enemy.vel.x *= drag;
+      enemy.vel.z *= drag;
     }
 
-    // Clamp inside arena walls
     const lim = TF2.ARENA_HALF_SIZE - 24;
-    enemy.pos.x = Math.max(-lim, Math.min(lim, enemy.pos.x));
-    enemy.pos.z = Math.max(-lim, Math.min(lim, enemy.pos.z));
+    if (enemy.pos.x < -lim || enemy.pos.x > lim) {
+      enemy.pos.x = Math.max(-lim, Math.min(lim, enemy.pos.x));
+      enemy.vel.x *= -0.35;
+    }
+    if (enemy.pos.z < -lim || enemy.pos.z > lim) {
+      enemy.pos.z = Math.max(-lim, Math.min(lim, enemy.pos.z));
+      enemy.vel.z *= -0.35;
+    }
 
-    // Keep slight hit flash fade
     if (enemy.hitFlashTimer > 0) {
       enemy.hitFlashTimer -= dt;
       this.setEnemyHitFlash(enemy, Math.max(0, enemy.hitFlashTimer / HIT_FLASH_DURATION));
@@ -3288,7 +3330,7 @@ export class EnemyManager {
 
     enemy.rig.group.position.copy(enemy.pos);
     if (enemy.rig.skelAnim) {
-      enemy.rig.group.rotation.set(0, enemy.yaw, 0);
+      enemy.rig.group.rotation.set(0, enemy.feetYaw, 0);
       enemy.rig.skelAnim.update({
         state: 'death',
         dt,

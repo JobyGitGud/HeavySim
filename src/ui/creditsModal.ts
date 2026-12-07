@@ -10,7 +10,21 @@ interface AudioCreditEntry {
 }
 
 const CC_BY_3_URL = 'https://creativecommons.org/licenses/by/3.0/';
+const CC_BY_4_URL = 'https://creativecommons.org/licenses/by/4.0/';
 const CC0_1_URL = 'https://creativecommons.org/publicdomain/zero/1.0/';
+
+const MOTION_CREDITS: ReadonlyArray<AudioCreditEntry> = [
+  {
+    title: 'The 100STYLE Dataset (Real-Time Style Modelling of Human Locomotion, PACMCGIT 2022)',
+    author: 'Ian Mason, Sebastian Starke, Taku Komura (BVH retarget by Daniel Holden / orangeduck)',
+    files: 'run_fwd, run_back, run_left, run_right (Heavyset, Proud, Drunk, BentForward, Rushed, Neutral)',
+    sourceUrl: 'https://www.ianxmason.com/100style/',
+    sourceLabel: 'ianxmason.com/100style',
+    licenseName: 'CC-BY 4.0',
+    licenseUrl: CC_BY_4_URL,
+    changes: 'Extracted in-place 2-step cycles and retargeted lower-body locomotion onto HeavySim rigs.',
+  },
+];
 
 const CC_BY_CREDITS: ReadonlyArray<AudioCreditEntry> = [
   {
@@ -262,6 +276,21 @@ export class CreditsModalController {
     }
     cc0Section.appendChild(cc0List);
     dialog.appendChild(cc0Section);
+
+    const motionSection = createEl('section', 'hs-credits-section');
+    const motionHeading = createEl('div', 'hs-credits-section-head');
+    motionHeading.appendChild(createEl('h3', 'hs-subhead', 'Locomotion Motion Capture (CC-BY 4.0)'));
+    motionHeading.appendChild(
+      createExternalLink(CC_BY_4_URL, 'creativecommons.org/licenses/by/4.0', 'hs-credit-link')
+    );
+    motionSection.appendChild(motionHeading);
+
+    const motionList = createEl('ul', 'hs-credit-list');
+    for (const entry of MOTION_CREDITS) {
+      motionList.appendChild(renderCreditRow(entry));
+    }
+    motionSection.appendChild(motionList);
+    dialog.appendChild(motionSection);
 
     const runtimeSection = createEl('section', 'hs-credits-section');
     runtimeSection.appendChild(createEl('h3', 'hs-subhead', 'Engine & Runtime Libraries'));

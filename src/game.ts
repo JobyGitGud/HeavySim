@@ -78,6 +78,36 @@ function qualityPixelRatio(quality: GraphicsQuality): number {
   return Math.min(dpr, 1.5);
 }
 
+function createSafeWebGLRenderer(
+  canvas: HTMLCanvasElement,
+  wantAntialias: boolean
+): THREE.WebGLRenderer {
+  const attempts: THREE.WebGLRendererParameters[] = [
+    {
+      canvas,
+      antialias: wantAntialias,
+      stencil: false,
+      powerPreference: 'high-performance',
+    },
+    {
+      canvas,
+      antialias: false,
+      stencil: false,
+      powerPreference: 'default',
+      failIfMajorPerformanceCaveat: false,
+    },
+  ];
+  let lastErr: unknown = null;
+  for (const params of attempts) {
+    try {
+      return new THREE.WebGLRenderer(params);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('WebGL context could not be created');
+}
+
 export class HeavyArenaGame {
   private readonly canvas: HTMLCanvasElement;
   private readonly renderer: THREE.WebGLRenderer;
@@ -128,6 +158,7 @@ export class HeavyArenaGame {
   private menuOrbitAngle = 0;
   private wasPointerLocked = false;
   private disposed = false;
+  private contextLost = false;
 
   private readonly tmpEyePos = new THREE.Vector3();
   private readonly prevEyePos = new THREE.Vector3();
@@ -202,21 +233,12 @@ export class HeavyArenaGame {
     this.canvas = canvas;
     this.settings = loadSettings();
 
-    // Renderer
-    this.renderer = new THREE.WebGLRenderer({
-      canvas,
-      // MSAA is fixed at context creation: skip it entirely for the 'fast' preset
-      antialias: this.settings.graphicsQuality !== 'fast',
-      stencil: false,
-      powerPreference: 'high-performance',
-    });
+    this.renderer = createSafeWebGLRenderer(canvas, this.settings.graphicsQuality !== 'fast');
     this.renderer.setPixelRatio(qualityPixelRatio(this.settings.graphicsQuality));
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.renderer.shadowMap.enabled = this.settings.graphicsQuality !== 'fast';
     this.renderer.shadowMap.type =
       this.settings.graphicsQuality === 'high' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
-    // Static scene: the shadow map only needs a refresh when something moves (we always have
-    // enemies / player, so keep autoUpdate but it is a single cheap pass over merged batches).
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
     this.renderer.autoClear = false;
@@ -318,6 +340,8 @@ export class HeavyArenaGame {
     window.addEventListener('pagehide', this.handlePageHide);
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
     this.canvas.addEventListener('mousedown', this.handleCanvasMouseDown);
+    this.canvas.addEventListener('webglcontextlost', this.handleContextLost, false);
+    this.canvas.addEventListener('webglcontextrestored', this.handleContextRestored, false);
 
     // Eliminate first-shot / first-spawn shader compilation + buffer upload stutter:
     // compile the whole scene (arena + pooled enemy rigs & projectile kinds + VFX), then
@@ -613,7 +637,7 @@ export class HeavyArenaGame {
         this.lastIdleRenderMs = nowMs;
       }
     }
-    if (shouldRender) {
+    if (shouldRender && !this.contextLost) {
       const renderStartMs = performance.now();
       this.renderer.clear();
       this.renderer.render(this.scene, this.camera);
@@ -1182,6 +1206,20 @@ export class HeavyArenaGame {
     s.damageIndicators = this.damageIndicators;
     return s;
   }
+  private readonly handleContextLost = (event: Event): void => {
+    event.preventDefault();
+    this.contextLost = true;
+    this.pauseGame();
+    this.hud.showWaveBanner('GRAPHICS CONTEXT PAUSED', 'WAITING FOR BROWSER WEBGL RECOVERY');
+  };
+
+  private readonly handleContextRestored = (): void => {
+    this.contextLost = false;
+    this.handleResize();
+    this.renderer.shadowMap.needsUpdate = true;
+    this.hud.showWaveBanner('GRAPHICS RESTORED', 'CLICK RESUME TO CONTINUE');
+  };
+
   public dispose(): void {
     this.disposed = true;
     cancelAnimationFrame(this.rafId);
@@ -1191,6 +1229,8 @@ export class HeavyArenaGame {
     window.removeEventListener('pagehide', this.handlePageHide);
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     this.canvas.removeEventListener('mousedown', this.handleCanvasMouseDown);
+    this.canvas.removeEventListener('webglcontextlost', this.handleContextLost, false);
+    this.canvas.removeEventListener('webglcontextrestored', this.handleContextRestored, false);
     this.input.dispose();
     this.viewmodel.dispose();
     this.sound.dispose();

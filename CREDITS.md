@@ -27,6 +27,12 @@ Source pages are on OpenGameArt.org (files fetched from `https://opengameart.org
 | `hitsound.mp3` | "Pleasing Bell Sound Effect" | Spring Spring | https://opengameart.org/content/pleasing-bell-sound-effect — `pleasing-bell.ogg` |
 | `killsound.mp3` | "Bell dings/chimes" (`bell_ding2.wav`, first 1.3 s) | PWL | https://opengameart.org/content/bell-dingschimes — `bell_ding2.wav` |
 
+## Motion Capture / Locomotion (CC-BY 4.0) — https://creativecommons.org/licenses/by/4.0/
+
+| Asset(s) | Original | Author | Source |
+|---|---|---|---|
+| Lower-body 4-way locomotion (`run_fwd`, `run_back`, `run_left`, `run_right` across all 6 enemy classes) | **The 100STYLE Dataset** (`Heavyset`, `Proud`, `Drunk`, `BentForward`, `Rushed`, `Neutral` — `FR`, `BR`, `SR`) | Ian Mason, Sebastian Starke, Taku Komura (*Real-Time Style Modelling of Human Locomotion via Feature-Wise Transformations and Local Motion Phases*, PACMCGIT 2022); retargeted BVH by Daniel Holden (`orangeduck/100style-retarget`) | https://www.ianxmason.com/100style/ · https://github.com/orangeduck/100style-retarget |
+
 ## Notes
 
 - `minigun_fire.wav` is a seamless 3-second loop built by stitching the chaingun shot at 10 shots/sec with slight per-shot pitch/gain variation.
