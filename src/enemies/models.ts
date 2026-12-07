@@ -79,6 +79,7 @@ export interface EnemyAnimParts {
   weaponSecondary: THREE.Group;
   weaponMelee: THREE.Group;
   muzzleGlow?: THREE.Mesh;
+  shotFlash?: THREE.Mesh;
 }
 
 export type EnemySkelAnimState = 'idle' | 'run' | 'jump_tuck' | 'death';
@@ -96,6 +97,10 @@ export interface EnemySkelAnimInput {
   dt: number;
   runTimeScale: number;
   fireKick: number;
+  shotSequence?: number;
+  revSpin: number;
+  combatAim: number;
+  aimTarget?: THREE.Vector3;
   aimPitch: number;
   localMoveX: number;
   localMoveZ: number;

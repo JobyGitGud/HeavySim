@@ -23,6 +23,7 @@ interface AssetBundleConfig {
   weaponUrl: string;
   socketName: string;
   muzzleLocalPos: [number, number, number];
+  boreAxis: THREE.Vector3;
   muzzleColor: number;
   weaponSlot: EnemyWeaponSlot;
 }
@@ -38,6 +39,8 @@ interface ArmChain {
   forearm: THREE.Object3D;
   hand: THREE.Object3D;
   gripLocalPos: THREE.Vector3;
+  gripLocalQuat: THREE.Quaternion;
+  reach: number;
 }
 
 const LOWER_BODY_PREFIXES = [
@@ -59,7 +62,8 @@ const CLASS_ASSET_CONFIGS: Record<EnemyClassId, AssetBundleConfig> = {
     actorUrl: '/models/scout.glb',
     weaponUrl: '/models/scattergun.glb',
     socketName: 'weapon_R',
-    muzzleLocalPos: [2.03, 23.82, -2.82],
+    muzzleLocalPos: [1.1, 24, -1.6],
+    boreAxis: new THREE.Vector3(0, 1, 0),
     muzzleColor: 0xffd066,
     weaponSlot: 'primary',
   },
@@ -67,7 +71,8 @@ const CLASS_ASSET_CONFIGS: Record<EnemyClassId, AssetBundleConfig> = {
     actorUrl: '/models/rocket_trooper.glb',
     weaponUrl: '/models/rocket_launcher.glb',
     socketName: 'weapon_R',
-    muzzleLocalPos: [-1.54, -26.17, 10.92],
+    muzzleLocalPos: [0, -26.6, 7.1],
+    boreAxis: new THREE.Vector3(0, -1, 0),
     muzzleColor: 0xffa83c,
     weaponSlot: 'primary',
   },
@@ -75,7 +80,8 @@ const CLASS_ASSET_CONFIGS: Record<EnemyClassId, AssetBundleConfig> = {
     actorUrl: '/models/pyro.glb',
     weaponUrl: '/models/flamethrower.glb',
     socketName: 'weapon_R',
-    muzzleLocalPos: [0.82, 28.81, 9.84],
+    muzzleLocalPos: [0, 33, 7.2],
+    boreAxis: new THREE.Vector3(0, 1, 0),
     muzzleColor: 0xff7d28,
     weaponSlot: 'primary',
   },
@@ -83,7 +89,8 @@ const CLASS_ASSET_CONFIGS: Record<EnemyClassId, AssetBundleConfig> = {
     actorUrl: '/models/demoman.glb',
     weaponUrl: '/models/grenade_launcher.glb',
     socketName: 'weapon_R',
-    muzzleLocalPos: [-0.27, -21.25, 8.94],
+    muzzleLocalPos: [0, -23, 6.5],
+    boreAxis: new THREE.Vector3(0, -1, 0),
     muzzleColor: 0xffb44c,
     weaponSlot: 'primary',
   },
@@ -91,7 +98,8 @@ const CLASS_ASSET_CONFIGS: Record<EnemyClassId, AssetBundleConfig> = {
     actorUrl: '/models/heavy.glb',
     weaponUrl: '/models/minigun.glb',
     socketName: 'weapon_R',
-    muzzleLocalPos: [17.0, -16.5, -0.32],
+    muzzleLocalPos: [19.0, -14.85, -0.40],
+    boreAxis: new THREE.Vector3(0.788, -0.616, -0.017).normalize(),
     muzzleColor: 0xffc24d,
     weaponSlot: 'primary',
   },
@@ -99,11 +107,33 @@ const CLASS_ASSET_CONFIGS: Record<EnemyClassId, AssetBundleConfig> = {
     actorUrl: '/models/medic.glb',
     weaponUrl: '/models/medigun.glb',
     socketName: 'weapon_R',
-    muzzleLocalPos: [2.91, 15.5, -11.09],
+    muzzleLocalPos: [2.2, 19.8, -6.7],
+    boreAxis: new THREE.Vector3(0, 1, 0),
     muzzleColor: 0x46dcff,
     weaponSlot: 'secondary',
   },
 };
+
+interface AlternateGun {
+  muzzle: [number, number, number];
+  support: [number, number, number];
+}
+
+const ALTERNATE_GUNS: Record<EnemyClassId, AlternateGun> = {
+  scout: { muzzle: [0, 0.9, 8.2], support: [0, 0, 3] },
+  soldier: { muzzle: [0, -5.5, 21], support: [0, -6.7, 12.5] },
+  pyro: { muzzle: [0, 1.5, 18.5], support: [0, 0.3, 10] },
+  demoman: { muzzle: [0, 0.8, 16.4], support: [0, -2, 9] },
+  heavy: { muzzle: [0, 2.5, 17], support: [0, 1.3, 8.5] },
+  medic: { muzzle: [0, 0.2, 14.5], support: [0, 0.2, 7.5] },
+};
+
+const MINIGUN_FLASH_GEOMETRY = new THREE.CircleGeometry(1, 12);
+const flashPoints = MINIGUN_FLASH_GEOMETRY.getAttribute('position');
+for (let i = 2; i < flashPoints.count; i += 2) {
+  flashPoints.setXYZ(i, flashPoints.getX(i) * 0.30, flashPoints.getY(i) * 0.30, 0.5);
+}
+flashPoints.setZ(0, 1.1);
 
 const loadedAssets = new Map<EnemyClassId, LoadedClassAsset>();
 const loadingPromises = new Map<EnemyClassId, Promise<boolean>>();
@@ -114,6 +144,7 @@ let sharedLoader: GLTFLoader | null = null;
 const _axisX = new THREE.Vector3(1, 0, 0);
 const _axisY = new THREE.Vector3(0, 1, 0);
 const _axisZ = new THREE.Vector3(0, 0, 1);
+const _qGrip = new THREE.Quaternion();
 const _qActorWorld = new THREE.Quaternion();
 const _qActorWorldInv = new THREE.Quaternion();
 const _qParentWorld = new THREE.Quaternion();
@@ -225,6 +256,41 @@ function padSkinnedBounds(root: THREE.Object3D): void {
   });
 }
 
+function separateMinigunBarrels(weapon: THREE.Object3D, config: AssetBundleConfig): void {
+  const mesh = weapon.getObjectByProperty('isMesh', true) as THREE.Mesh | undefined;
+  if (!mesh?.parent) return;
+  const geometry = mesh.geometry;
+  const index = geometry.getIndex();
+  if (!index) return;
+  const positions = geometry.getAttribute('position');
+  const muzzle = new THREE.Vector3(...config.muzzleLocalPos);
+  const point = new THREE.Vector3();
+  const forward = Array.from({ length: positions.count }, (_, i) =>
+    point.fromBufferAttribute(positions, i).applyMatrix4(mesh.matrix).sub(muzzle).dot(config.boreAxis) > -12
+  );
+  const barrelIndices: number[] = [];
+  const housingIndices: number[] = [];
+  for (let i = 0; i < index.count; i += 3) {
+    const a = index.getX(i);
+    const b = index.getX(i + 1);
+    const c = index.getX(i + 2);
+    const indices = forward[a] || forward[b] || forward[c] ? barrelIndices : housingIndices;
+    indices.push(a, b, c);
+  }
+
+  const rotor = new THREE.Group();
+  rotor.name = 'MinigunBarrels';
+  rotor.position.copy(muzzle);
+  mesh.parent.add(rotor);
+  const barrels = mesh.clone();
+  barrels.geometry = new THREE.BufferGeometry();
+  barrels.geometry.attributes = { ...geometry.attributes };
+  barrels.geometry.setIndex(barrelIndices);
+  barrels.position.sub(muzzle);
+  rotor.add(barrels);
+  geometry.setIndex(housingIndices);
+}
+
 function loadClassAsset(classId: EnemyClassId, config: AssetBundleConfig): Promise<boolean> {
   if (loadedAssets.has(classId)) return Promise.resolve(true);
   const existing = loadingPromises.get(classId);
@@ -242,6 +308,7 @@ function loadClassAsset(classId: EnemyClassId, config: AssetBundleConfig): Promi
         clips.get('fire_recoil'),
         clips.get('idle')
       );
+      if (classId === 'heavy') separateMinigunBarrels(weaponGltf.scene, config);
       weaponGltf.scene.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
           obj.castShadow = false;
@@ -352,13 +419,19 @@ function applyActorSpaceRotation(
   bone.quaternion.premultiply(_qLocalDelta);
 }
 
-function solveTwoBoneIk(chain: ArmChain, weaponSocket: THREE.Object3D): void {
-  _vTargetWorld.copy(chain.gripLocalPos).applyMatrix4(weaponSocket.matrixWorld);
+function setHandOrientation(hand: THREE.Object3D, worldQuat: THREE.Quaternion): void {
+  if (!hand.parent) return;
+  hand.parent.getWorldQuaternion(_qParentInv).invert();
+  hand.quaternion.multiplyQuaternions(_qParentInv, worldQuat);
+  hand.updateMatrixWorld(true);
+}
+
+function solveTwoBoneIk(chain: ArmChain, target: THREE.Vector3): void {
   chain.upper.getWorldPosition(_vA);
   chain.forearm.getWorldPosition(_vB);
   chain.hand.getWorldPosition(_vC);
 
-  if (_vC.distanceToSquared(_vTargetWorld) < 0.0064) return;
+  if (_vC.distanceToSquared(target) < 0.0064) return;
 
   _vAB.subVectors(_vB, _vA);
   _vBC.subVectors(_vC, _vB);
@@ -366,7 +439,7 @@ function solveTwoBoneIk(chain: ArmChain, weaponSocket: THREE.Object3D): void {
   const len2 = _vBC.length();
   if (len1 < 0.5 || len2 < 0.5) return;
 
-  _vAT.subVectors(_vTargetWorld, _vA);
+  _vAT.subVectors(target, _vA);
   const rawDist = _vAT.length();
   if (rawDist < 0.1) return;
   const minDist = Math.abs(len1 - len2) + 0.5;
@@ -400,7 +473,7 @@ function solveTwoBoneIk(chain: ArmChain, weaponSocket: THREE.Object3D): void {
   chain.forearm.getWorldPosition(_vB);
   chain.hand.getWorldPosition(_vC);
   _vBC.subVectors(_vC, _vB);
-  _vBT.subVectors(_vTargetWorld, _vB);
+  _vBT.subVectors(target, _vB);
   const bcLen = _vBC.length();
   const btLen = _vBT.length();
   if (bcLen < 0.1 || btLen < 0.1) return;
@@ -417,20 +490,39 @@ function solveTwoBoneIk(chain: ArmChain, weaponSocket: THREE.Object3D): void {
   }
 }
 
-interface ClassAimCorrection {
-  torsoYaw: number;
-  headCounterYaw: number;
-  pitchBias: number;
-}
-
-const CLASS_AIM_CORRECTION: Record<EnemyClassId, ClassAimCorrection> = {
-  scout: { torsoYaw: 0, headCounterYaw: 0, pitchBias: 0 },
-  soldier: { torsoYaw: -0.05, headCounterYaw: 0.05, pitchBias: -0.04 },
-  pyro: { torsoYaw: -0.94, headCounterYaw: 0.91, pitchBias: 0.04 },
-  demoman: { torsoYaw: -0.85, headCounterYaw: 0.6, pitchBias: 0.02 },
-  heavy: { torsoYaw: -0.91, headCounterYaw: 0.28, pitchBias: 0.15 },
-  medic: { torsoYaw: -1.0, headCounterYaw: 0.96, pitchBias: 0.14 },
+const CLASS_AIM_CORRECTION: Record<EnemyClassId, number> = {
+  scout: 0,
+  soldier: -0.05,
+  pyro: -0.32,
+  demoman: -0.30,
+  heavy: -0.24,
+  medic: -0.32,
 };
+
+function aimBoneAt(
+  bone: THREE.Object3D,
+  origin: THREE.Vector3,
+  forward: THREE.Vector3,
+  target: THREE.Vector3,
+  weight: number
+): void {
+  if (!bone.parent) return;
+  bone.getWorldPosition(_vPivotWorld);
+  _vAT.subVectors(target, _vPivotWorld);
+  _vOffset.subVectors(origin, _vPivotWorld);
+  _vOffset.addScaledVector(forward, -_vOffset.dot(forward));
+  const along = Math.sqrt(Math.max(0, _vAT.lengthSq() - _vOffset.lengthSq()));
+  _vOffset.addScaledVector(forward, along);
+  if (_vAT.lengthSq() < 1e-6 || _vOffset.lengthSq() < 1e-6) return;
+  _qDelta.setFromUnitVectors(_vOffset.normalize(), _vAT.normalize());
+  _qIkStep.identity();
+  const turn = Math.min(1.4, _qIkStep.angleTo(_qDelta) * weight);
+  _qIkStep.rotateTowards(_qDelta, turn);
+  bone.parent.getWorldQuaternion(_qParentWorld);
+  _qLocalDelta.copy(_qParentWorld).invert().multiply(_qIkStep).multiply(_qParentWorld);
+  bone.quaternion.premultiply(_qLocalDelta);
+  bone.updateMatrixWorld(true);
+}
 
 const CLASS_STRIDE_HU: Record<EnemyClassId, number> = {
   scout: 185,
@@ -457,7 +549,8 @@ function createSkelController(
   root: THREE.Object3D,
   clips: Map<string, THREE.AnimationClip>,
   additiveRecoilClip: THREE.AnimationClip | null,
-  socketName: string
+  socketName: string,
+  gunMount: { muzzle: THREE.Vector3; support: THREE.Vector3 | null }
 ): EnemySkelAnimController {
   const mixer = new THREE.AnimationMixer(root);
   const actions = new Map<string, THREE.AnimationAction>();
@@ -513,7 +606,12 @@ function createSkelController(
 
   const weaponUnderChest = Boolean(weaponSocket && chestBone && isDescendantOf(weaponSocket, chestBone));
   const couplePropGrip = Boolean(!weaponUnderChest && propGripBone && chestBone);
-  const boostArmPitch = Boolean(weaponUnderChest && classId === 'medic' && upperArmR);
+  const aimBone = couplePropGrip ? propGripBone : handR;
+  const config = CLASS_ASSET_CONFIGS[classId];
+  const palmToWrist = new THREE.Vector3();
+  const supportWrist = new THREE.Vector3();
+  const faceForward = new THREE.Vector3(0, 0, classId === 'pyro' ? -1 : 1);
+  const barrels = root.getObjectByName('MinigunBarrels');
 
   const snapshotBones: BoneSnapshot[] = [];
   const seen = new Set<THREE.Object3D>();
@@ -536,14 +634,13 @@ function createSkelController(
   registerBone(upperArmL);
   registerBone(forearmL);
   registerBone(handL);
-  if (couplePropGrip || boostArmPitch) {
-    registerBone(upperArmR);
-    registerBone(forearmR);
-    registerBone(handR);
-  }
+  registerBone(upperArmR);
+  registerBone(forearmR);
+  registerBone(handR);
 
   let currentBase: EnemySkelAnimState | null = null;
   let wasRecoiling = false;
+  let lastShot = 0;
   let deathStarted = false;
   let selectedDeathVariant: EnemyDeathVariant = 'death';
   let hasSnapshot = false;
@@ -610,32 +707,33 @@ function createSkelController(
     currentBase = state;
   };
 
-  const initIkAnchors = (): void => {
-    if (!weaponSocket) return;
-    root.updateMatrixWorld(true);
-    if (upperArmL && forearmL && handL) {
-      handL.getWorldPosition(_vC);
-      const localPos = weaponSocket.worldToLocal(_vC.clone());
-      if (classId === 'scout') {
-        localPos.x += 0.12;
-        localPos.y -= 0.15;
-        localPos.z -= 0.18;
-      } else if (classId === 'demoman') {
-        localPos.x -= 0.45;
-        localPos.y += 4.2;
-        localPos.z -= 4.45;
-      } else if (classId === 'heavy') {
-        localPos.x -= 1.6;
-        localPos.y -= 1.6;
-        localPos.z -= 2.2;
-      }
-      offHandIk = { upper: upperArmL, forearm: forearmL, hand: handL, gripLocalPos: localPos };
-    }
-    if (couplePropGrip && upperArmR && forearmR && handR) {
-      handR.getWorldPosition(_vC);
-      const localPos = weaponSocket.worldToLocal(_vC.clone());
-      mainHandIk = { upper: upperArmR, forearm: forearmR, hand: handR, gripLocalPos: localPos };
-    }
+  const captureArm = (
+    upper: THREE.Object3D | null,
+    forearm: THREE.Object3D | null,
+    hand: THREE.Object3D | null
+  ): ArmChain | null => {
+    if (!weaponSocket || !upper || !forearm || !hand) return null;
+    upper.getWorldPosition(_vA);
+    forearm.getWorldPosition(_vB);
+    hand.getWorldPosition(_vC);
+    return {
+      upper, forearm, hand,
+      reach: _vA.distanceTo(_vB) + _vB.distanceTo(_vC),
+      gripLocalPos: weaponSocket.worldToLocal(_vC.clone()),
+      gripLocalQuat: weaponSocket.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(hand.getWorldQuaternion(_qParentWorld)),
+    };
+  };
+
+  const alignWeapon = (bone: THREE.Object3D, socket: THREE.Object3D, target: THREE.Vector3, weight: number): void => {
+    _vA.copy(gunMount.muzzle).applyMatrix4(socket.matrixWorld);
+    _vB.copy(config.boreAxis).transformDirection(socket.matrixWorld);
+    aimBoneAt(bone, _vA, _vB, target, weight);
+  };
+
+  const holdGrip = (arm: ArmChain, socket: THREE.Object3D, wrist: THREE.Vector3): void => {
+    socket.getWorldQuaternion(_qGrip).multiply(arm.gripLocalQuat);
+    solveTwoBoneIk(arm, _vTargetWorld.copy(wrist).applyMatrix4(socket.matrixWorld));
+    setHandOrientation(arm.hand, _qGrip);
   };
 
   const reset = (): void => {
@@ -643,6 +741,8 @@ function createSkelController(
     mixer.stopAllAction();
     currentBase = null;
     wasRecoiling = false;
+    lastShot = 0;
+    barrels?.quaternion.identity();
     deathStarted = false;
     selectedDeathVariant = 'death';
     hasSnapshot = false;
@@ -693,7 +793,13 @@ function createSkelController(
     mixer.update(0);
     captureSnapshots();
     if (!offHandIk) {
-      initIkAnchors();
+      root.updateWorldMatrix(true, true);
+      offHandIk = captureArm(upperArmL, forearmL, handL);
+      mainHandIk = captureArm(upperArmR, forearmR, handR);
+      if (offHandIk && weaponSocket) {
+        offHandIk.hand.localToWorld(_vC.set(0, 4.5, 0));
+        palmToWrist.subVectors(offHandIk.gripLocalPos, weaponSocket.worldToLocal(_vC));
+      }
     }
   };
 
@@ -879,12 +985,14 @@ function createSkelController(
       }
     }
 
-    if (input.fireKick > 0.78 && !wasRecoiling) {
+    const shot = input.shotSequence ?? 0;
+    if (shot !== lastShot || (input.fireKick > 0.78 && !wasRecoiling)) {
+      lastShot = shot;
       wasRecoiling = true;
       if (additiveRecoilAction) {
         additiveRecoilAction.enabled = true;
         additiveRecoilAction.reset();
-        additiveRecoilAction.setEffectiveWeight(0.85);
+        additiveRecoilAction.setEffectiveWeight(classId === 'pyro' ? 0.34 : 0.85);
         additiveRecoilAction.setEffectiveTimeScale(1);
         additiveRecoilAction.play();
       }
@@ -918,19 +1026,19 @@ function createSkelController(
     flinchYaw = Math.max(-0.2, Math.min(0.2, flinchYaw));
     landDip = Math.max(-4.5, Math.min(1.5, landDip));
 
-    if (propSpinBone && input.fireKick > 0.05) {
-      propSpinAngle = (propSpinAngle + safeDt * 24 * Math.min(1, input.fireKick)) % (Math.PI * 2);
-      _qDelta.setFromAxisAngle(_axisY, propSpinAngle);
-      propSpinBone.quaternion.multiply(_qDelta);
+    if (propSpinBone && barrels) {
+      propSpinAngle = (propSpinAngle + safeDt * 24 * input.revSpin) % (Math.PI * 2);
+      propSpinBone.quaternion.multiply(_qDelta.setFromAxisAngle(_axisY, propSpinAngle));
+      barrels.quaternion.setFromAxisAngle(config.boreAxis, propSpinAngle);
     }
 
-    const aimCorr = CLASS_AIM_CORRECTION[classId];
-    const torsoPitch = smoothedAimPitch + aimCorr.pitchBias + smoothedFwdLean + flinchPitch;
+    const brace = input.revSpin;
+    const torsoPitch = smoothedAimPitch + smoothedFwdLean + flinchPitch - brace * 0.30;
     const headPitch = smoothedAimPitch - smoothedFwdLean * 0.85 + flinchPitch;
-    const totalRoll = smoothedStrafeBank + flinchRoll;
+    const totalRoll = smoothedStrafeBank * (1 - 0.6 * brace) + flinchRoll;
     const dynamicYaw = smoothedAimYaw + flinchYaw;
-    const baseTorsoYaw = aimCorr.torsoYaw;
-    const baseHeadCounterYaw = aimCorr.headCounterYaw;
+    const baseTorsoYaw = CLASS_AIM_CORRECTION[classId] * (1 - 0.8 * brace);
+    const baseHeadCounterYaw = -baseTorsoYaw;
     const hasTorsoOverlay =
       Math.abs(torsoPitch) > 0.002 ||
       Math.abs(headPitch) > 0.002 ||
@@ -940,11 +1048,11 @@ function createSkelController(
       Math.abs(baseHeadCounterYaw) > 0.002;
     const hasLandDip = Math.abs(landDip) > 0.02;
 
-    if (!hasTorsoOverlay && !hasLandDip && !(additiveRecoilAction && additiveRecoilAction.isRunning())) {
+    if (!input.combatAim && !hasTorsoOverlay && !hasLandDip && !(additiveRecoilAction && additiveRecoilAction.isRunning())) {
       return;
     }
 
-    root.updateMatrixWorld(true);
+    root.updateWorldMatrix(true, true);
     root.getWorldQuaternion(_qActorWorld);
     _qActorWorldInv.copy(_qActorWorld).invert();
 
@@ -981,7 +1089,7 @@ function createSkelController(
       }
       if (neckBone) {
         composeActorDelta(
-          headPitch * 0.075 - aimCorr.pitchBias * 0.42,
+          headPitch * 0.075,
           baseHeadCounterYaw * 0.42 + dynamicYaw * 0.15,
           -smoothedStrafeBank * 0.2,
           _qDelta
@@ -991,7 +1099,7 @@ function createSkelController(
       }
       if (headBone) {
         composeActorDelta(
-          headPitch * 0.075 - aimCorr.pitchBias * 0.43,
+          headPitch * 0.075,
           baseHeadCounterYaw * 0.58 + dynamicYaw * 0.15,
           -smoothedStrafeBank * 0.3,
           _qDelta
@@ -999,12 +1107,6 @@ function createSkelController(
         applyActorSpaceRotation(headBone, _qActorWorldInv, _qDelta);
         headBone.updateMatrixWorld(true);
       }
-      if (boostArmPitch && upperArmR && smoothedAimPitch + aimCorr.pitchBias > 0.02) {
-        composeActorDelta((smoothedAimPitch + aimCorr.pitchBias) * 0.55, 0, 0, _qDelta);
-        applyActorSpaceRotation(upperArmR, _qActorWorldInv, _qDelta);
-        upperArmR.updateMatrixWorld(true);
-      }
-
       if (couplePropGrip && propGripBone && chestBone) {
         _qYaw.setFromAxisAngle(_axisY, baseTorsoYaw + dynamicYaw * 0.7);
         _qPitch.setFromAxisAngle(_axisX, -(torsoPitch * 0.85));
@@ -1025,13 +1127,47 @@ function createSkelController(
       }
     }
 
+    if (offHandIk) {
+      if (gunMount.support) supportWrist.copy(gunMount.support).add(palmToWrist);
+      else supportWrist.copy(offHandIk.gripLocalPos);
+    }
+    if (input.aimTarget && input.combatAim > 0) {
+      if (headBone) {
+        headBone.getWorldPosition(_vA);
+        _vB.copy(faceForward).transformDirection(headBone.matrixWorld);
+        aimBoneAt(headBone, _vA, _vB, input.aimTarget, input.combatAim);
+      }
+      if (aimBone && weaponSocket) {
+        alignWeapon(aimBone, weaponSocket, input.aimTarget, input.combatAim);
+        if (offHandIk && mainHandIk) {
+          offHandIk.upper.getWorldPosition(_vA);
+          _vOffset.copy(supportWrist).applyMatrix4(weaponSocket.matrixWorld).sub(_vA);
+          const distance = _vOffset.length();
+          const reach = offHandIk.reach * 0.90;
+          if (distance > reach) {
+            _vOffset.multiplyScalar(reach / distance - 1);
+            aimBone.getWorldPosition(_vTargetWorld).add(_vOffset);
+            if (couplePropGrip && aimBone.parent) {
+              aimBone.position.copy(aimBone.parent.worldToLocal(_vTargetWorld));
+              aimBone.updateMatrixWorld(true);
+            } else {
+              aimBone.getWorldQuaternion(_qGrip);
+              solveTwoBoneIk(mainHandIk, _vTargetWorld);
+              setHandOrientation(aimBone, _qGrip);
+            }
+            alignWeapon(aimBone, weaponSocket, input.aimTarget, input.combatAim);
+          }
+        }
+      }
+    }
+
     if (weaponSocket) {
       weaponSocket.updateMatrixWorld(true);
       if (offHandIk) {
-        solveTwoBoneIk(offHandIk, weaponSocket);
+        holdGrip(offHandIk, weaponSocket, supportWrist);
       }
-      if (mainHandIk) {
-        solveTwoBoneIk(mainHandIk, weaponSocket);
+      if (mainHandIk && couplePropGrip) {
+        holdGrip(mainHandIk, weaponSocket, mainHandIk.gripLocalPos);
       }
     }
   };
@@ -1099,13 +1235,22 @@ export function createGlbEnemyModel(
   glbWeaponContainer.add(weaponClone);
 
   const muzzleGlow = hooks.createMuzzleGlow(config.muzzleLocalPos, config.muzzleColor);
-  glbWeaponContainer.add(muzzleGlow);
+
+
+  let shotFlash: THREE.Mesh | undefined;
+  if (classId === 'heavy') {
+    shotFlash = new THREE.Mesh(MINIGUN_FLASH_GEOMETRY, muzzleGlow.material);
+    shotFlash.position.copy(muzzleGlow.position).addScaledVector(config.boreAxis, 2);
+    shotFlash.quaternion.setFromUnitVectors(_axisZ, config.boreAxis);
+    shotFlash.visible = false;
+    glbWeaponContainer.add(shotFlash);
+  }
 
   hooks.populateAltWeapons(weaponPrimary, weaponSecondary, weaponMelee, config.weaponSlot);
 
   const socket = actorClone.getObjectByName(config.socketName);
   const weaponPivot = new THREE.Group();
-  weaponPivot.add(weaponPrimary, weaponSecondary, weaponMelee);
+  weaponPivot.add(weaponPrimary, weaponSecondary, weaponMelee, muzzleGlow);
   if (socket) {
     socket.add(weaponPivot);
   } else {
@@ -1115,18 +1260,37 @@ export function createGlbEnemyModel(
   const healthBar = hooks.createHealthBar(hooks.height);
   group.add(healthBar.group);
 
+  const gunMount = { muzzle: new THREE.Vector3(...config.muzzleLocalPos), support: null as THREE.Vector3 | null };
   const skelAnim = createSkelController(
     classId,
     actorClone,
     asset.clips,
     asset.additiveRecoilClip,
-    config.socketName
+    config.socketName,
+    gunMount
   );
+
+  const alternateGun = config.weaponSlot === 'secondary' ? weaponPrimary : weaponSecondary;
+  const alternateUp = _axisY.clone();
+  if (socket) alternateUp.applyQuaternion(socket.getWorldQuaternion(_qParentWorld).invert());
+  alternateGun.quaternion.setFromRotationMatrix(new THREE.Matrix4().lookAt(config.boreAxis, new THREE.Vector3(), alternateUp));
+  const alternate = ALTERNATE_GUNS[classId];
+  const alternateMuzzle = new THREE.Vector3(...alternate.muzzle).applyQuaternion(alternateGun.quaternion);
+  const alternateSupport = new THREE.Vector3(...alternate.support).applyQuaternion(alternateGun.quaternion);
+  const glowScale = muzzleGlow.scale.clone();
 
   const setWeaponSlot = (slot: EnemyWeaponSlot): void => {
     weaponPrimary.visible = slot === 'primary';
     weaponSecondary.visible = slot === 'secondary';
     weaponMelee.visible = slot === 'melee';
+    const stockGun = slot === config.weaponSlot;
+    if (stockGun) gunMount.muzzle.set(...config.muzzleLocalPos);
+    else gunMount.muzzle.copy(alternateMuzzle);
+    gunMount.support = stockGun || slot === 'melee' ? null : alternateSupport;
+    muzzleGlow.visible = slot !== 'melee';
+    muzzleGlow.position.copy(gunMount.muzzle);
+    muzzleGlow.scale.copy(glowScale).multiplyScalar(stockGun && classId !== 'pyro' ? 1 : 0.48);
+    muzzleGlow.updateMatrix();
   };
 
   return {
@@ -1143,6 +1307,7 @@ export function createGlbEnemyModel(
       weaponSecondary,
       weaponMelee,
       muzzleGlow,
+      shotFlash,
     },
     healthBarFill: healthBar.fill,
     healthBarGroup: healthBar.group,
