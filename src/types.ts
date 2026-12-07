@@ -220,3 +220,41 @@ export interface HudSnapshot {
   killfeed: KillfeedEntry[];
   damageIndicators: DamageIndicator[];
 }
+
+export interface DemoHeader {
+  demoFormat: number;
+  simVersion: string;
+  mapVersion: string;
+  seed: number;
+  tickRate: number;
+  createdAtMs: number;
+  runId?: string;
+  playerName?: string;
+}
+
+export interface DemoTickInput {
+  buttons: number;
+  yaw: number;
+  pitch: number;
+}
+
+export interface DemoCheckpoint {
+  tick: number;
+  stateHash: number;
+  wave: number;
+  kills: number;
+  hp: number;
+  posX: number;
+  posY: number;
+  posZ: number;
+}
+
+export interface DemoArchive {
+  header: DemoHeader;
+  tickCount: number;
+  buttons: Uint16Array;
+  yawMicroRad: Int32Array;
+  pitchMicroRad: Int32Array;
+  checkpoints: DemoCheckpoint[];
+  rollingHash: number;
+}
