@@ -1,4 +1,6 @@
 import type * as THREE from 'three';
+import type { RefreshRateSetting } from './engine/refreshRate';
+export type { RefreshRateSetting } from './engine/refreshRate';
 
 export type CrosshairStyle = 'cross' | 'dot' | 'circle-dot' | 'tf2-classic';
 
@@ -24,6 +26,7 @@ export interface GameSettings {
   combatTextBatching: boolean;
   screenShake: boolean;
   graphicsQuality: GraphicsQuality;
+  refreshRate: RefreshRateSetting;
 }
 
 export const DEFAULT_SETTINGS: GameSettings = {
@@ -46,6 +49,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   combatTextBatching: true,
   screenShake: true,
   graphicsQuality: 'balanced',
+  refreshRate: 'auto',
 };
 
 // === Map Geometry & Colliders ===
@@ -204,6 +208,8 @@ export interface HudSnapshot {
   recentDps: number;
   rawInputActive: boolean;
   fps: number;
+  detectedRefreshHz?: number;
+  targetRefreshHz?: number;
   frameMs?: number;
   simMs?: number;
   renderMs?: number;
