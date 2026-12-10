@@ -263,6 +263,12 @@ export class MinigunViewmodel {
     this.weaponRoot.rotation.set(REST_PITCH, REST_YAW, REST_ROLL);
   }
 
+  private povModelLoaded = false;
+
+  get modelReady(): boolean {
+    return this.povModelLoaded;
+  }
+
   private loadPovModel(): void {
     const loader = createGltfLoader();
     loader.load(MODEL_URL, (gltf) => {
@@ -291,6 +297,7 @@ export class MinigunViewmodel {
       });
 
       this.weaponPose.add(model);
+      this.povModelLoaded = true;
     });
   }
 

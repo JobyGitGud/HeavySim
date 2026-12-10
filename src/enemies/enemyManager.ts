@@ -440,6 +440,51 @@ export class EnemyManager {
     }
   }
 
+  private readonly benchPositions: THREE.Vector3[] = [];
+
+  async arrangeBenchmark(count: 1 | 6 | 11, aspect: number): Promise<void> {
+    const classes: EnemyClassId[] = ['scout', 'soldier', 'pyro', 'demoman', 'heavy', 'medic'];
+    if (count > 1) await preloadEnemyGlbAssets();
+    this.reset();
+    this.wave = count === 11 ? 12 : 1;
+    this.waveStartPending = false;
+    this.spawnQueue.length = 0;
+    this.benchPositions.length = 0;
+    const columns = count === 11 && aspect < 1 ? 3 : 6;
+    for (let i = 0; i < count; i++) {
+      const id = classes[i % classes.length];
+      if (!hasEnemyGlbAsset(id)) throw new Error('Missing benchmark GLB ' + id);
+      const row = Math.floor(i / columns);
+      const width = Math.min(columns, count - row * columns);
+      const spacing = count === 6 ? 52 : 57;
+      const x = (i % columns - (width - 1) / 2) * spacing + (row % 2) * 12;
+      const depth = Math.max(count === 6 ? 170 : 215, (columns * spacing * 0.64) / aspect) + row * 85;
+      const position = new THREE.Vector3(640 + x, 0, 405 - depth);
+      this.spawnEnemy(id, { x: position.x, y: position.y, z: position.z, facingYaw: 0 });
+      this.benchPositions.push(position);
+    }
+  }
+
+  holdBenchmarkFormation(): void {
+    for (const [i, position] of this.benchPositions.entries()) {
+      const enemy = this.enemies[i];
+      if (!enemy) break;
+      enemy.hp = enemy.maxHp;
+      enemy.pos.copy(position);
+      enemy.prevPos.copy(position);
+    }
+  }
+
+  benchmarkVisible(camera: THREE.Camera): number {
+    const point = new THREE.Vector3();
+    return this.enemies.filter(enemy => {
+      point.copy(enemy.rig.group.position);
+      point.y += enemy.spec.height * 0.5;
+      point.project(camera);
+      return enemy.rig.isGlb && Math.max(Math.abs(point.x), Math.abs(point.y), Math.abs(point.z)) < 1;
+    }).length;
+  }
+
   getActiveCount(): number {
     let alive = 0;
     for (let i = 0; i < this.enemies.length; i++) {
