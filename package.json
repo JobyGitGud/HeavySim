@@ -8,15 +8,18 @@
     "build:wasm": "cargo build --manifest-path rust/heavysim-wasm/Cargo.toml --target wasm32-unknown-unknown --release && mkdir -p public/wasm && cp rust/heavysim-wasm/target/wasm32-unknown-unknown/release/heavysim_wasm.wasm public/wasm/heavysim_sim.wasm",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "bench": "node scripts/bench.mjs"
+    "bench": "node scripts/bench.mjs",
+    "test": "vitest run"
   },
   "dependencies": {
     "three": "^0.170.0"
   },
   "devDependencies": {
     "@types/three": "^0.170.0",
+    "fast-check": "^4.11.0",
     "playwright": "1.64.0",
     "typescript": "^5.7.2",
-    "vite": "^6.0.3"
+    "vite": "^6.0.3",
+    "vitest": "^5.1.2"
   }
 }
