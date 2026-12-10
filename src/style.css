@@ -1192,6 +1192,7 @@ body.is-arena-active {
   grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
   gap: 8px;
   margin-top: 4px;
+  margin-bottom: 12px;
 }
 
 .tf2-toggle {
@@ -1220,6 +1221,16 @@ body.is-arena-active {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 6px;
+}
+
+.refresh-rate-grid .ch-style-btn {
+  border-color: rgba(236, 227, 210, 0.28);
+  color: rgba(236, 227, 210, 0.84);
+}
+
+.refresh-rate-grid .ch-style-btn.is-active {
+  border-color: var(--tf2-red-bright);
+  color: var(--tf2-cream);
 }
 
 .gfx-quality-grid {
@@ -1417,6 +1428,15 @@ body.is-arena-active {
 
   .setting-label-line {
     flex-wrap: wrap;
+  }
+
+  .refresh-rate-grid {
+    gap: 8px;
+  }
+
+  .refresh-rate-grid .ch-style-btn {
+    min-height: 44px;
+    font-size: 12px;
   }
 
   .hud-bottom-left {

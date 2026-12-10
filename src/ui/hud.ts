@@ -597,7 +597,7 @@ export class HudController {
                       class="hs-text-input menu-name-input"
                       maxlength="20"
                       minlength="2"
-                      placeholder="Set display name (2–20 chars)"
+                      placeholder="Display name (2–20 chars)"
                       data-el="menu-name-input"
                     />
                     <button type="submit" class="preset-btn menu-name-save" data-el="menu-name-save">Save</button>
@@ -615,7 +615,7 @@ export class HudController {
                 </div>
                 <div class="setting-row" role="group" aria-labelledby="refresh-rate-label">
                   <div class="setting-label-line">
-                    <label id="refresh-rate-label">Monitor Refresh Rate</label>
+                    <label id="refresh-rate-label">Monitor Refresh Rate (FPS Cap)</label>
                     <span class="setting-value-readout" data-el="refresh-readout">Auto (60 Hz)</span>
                   </div>
                   <div class="refresh-rate-grid">${refreshButtonsHtml}</div>
@@ -1220,13 +1220,13 @@ export class HudController {
     if (target === 'auto') {
       this.refreshReadout.textContent = `Auto (${hz} Hz)`;
       this.refreshHint.textContent = this.refreshDetected
-        ? `Paced to detected ${hz} Hz display (no 60 FPS cap).`
-        : 'Detecting monitor refresh rate from display cadence...';
+        ? `Auto matches the browser's detected ${hz} Hz refresh rate.`
+        : "Detecting the browser's refresh rate...";
     } else {
       this.refreshReadout.textContent = `${target} Hz`;
       this.refreshHint.textContent = target <= hz
-        ? `Capping render loop to ${target} Hz (detected ${hz} Hz display).`
-        : `Target ${target} Hz · Browser vsync upper-bounds output at detected ${hz} Hz.`;
+        ? `FPS cap set to ${target} (browser detected at ${hz} Hz).`
+        : `FPS cap set to ${target}. At the browser's current ${hz} Hz refresh rate, output caps at ${hz} FPS.`;
     }
   }
 
