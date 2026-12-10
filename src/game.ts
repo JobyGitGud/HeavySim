@@ -31,16 +31,13 @@ import {
   type WaveCheckpoint,
 } from './services/leaderboardApi';
 
+import { hasEnemyGlbAsset, prefetchLaterEnemyWaves } from './enemies/glbAssets';
+
 export interface HeavyArenaNavigationCallbacks {
   onReturnToLanding?: () => void;
   onViewLeaderboard?: () => void;
   onOpenAccountModal?: () => void;
   onOpenCreditsModal?: () => void;
-}
-
-interface DamageSample {
-  time: number;
-  amount: number;
 }
 
 const KILLFEED_LIFETIME_SEC = 5.5;
@@ -74,7 +71,7 @@ function smoothNoise1D(t: number, seed: number): number {
 function qualityPixelRatio(quality: GraphicsQuality): number {
   const dpr = window.devicePixelRatio || 1;
   if (quality === 'fast') return 1;
-  if (quality === 'balanced') return Math.min(dpr, 1.25);
+  if (quality === 'balanced') return Math.min(dpr, 1);
   return Math.min(dpr, 1.5);
 }
 
@@ -127,7 +124,6 @@ export class HeavyArenaGame {
   private mode: GameModeState = 'menu';
   private hasStartedRun = false;
 
-  // Player health & combat stats
   private hp: number = TF2.MAX_HP;
   private healFlash = 0;
   private hitmarkerAlpha = 0;
@@ -144,7 +140,13 @@ export class HeavyArenaGame {
   private nextDamageIndId = 1;
   private killfeed: KillfeedEntry[] = [];
   private damageIndicators: DamageIndicator[] = [];
-  private recentDamageSamples: DamageSample[] = [];
+  private readonly volleyTimes = new Float64Array(Math.ceil(DPS_WINDOW_SEC / TF2.MINIGUN_FIRE_INTERVAL) + 2).fill(-Infinity);
+  private readonly volleyDamage = new Float64Array(this.volleyTimes.length);
+  private nextVolleySample = 0;
+  private readonly playerInput = {
+    forward: 0, right: 0, jumpHeld: false, jumpPressed: false, crouch: false, walk: false, fire: false, altFire: false,
+  };
+  private readonly movementEvents = { jumped: false, landed: false, landSpeed: 0 };
 
   private elapsedSec = 0;
   private runDurationSec = 0;
@@ -172,6 +174,10 @@ export class HeavyArenaGame {
   private readonly tmpImpactPos = new THREE.Vector3();
   private readonly tmpImpactNormal = new THREE.Vector3();
   private readonly tmpWorldHit: SimRayHit = { dist: 0, nx: 0, ny: 1, nz: 0 };
+  private readonly perfSnapshot = { fps: 0, frameMs: 0, simMs: 0, renderMs: 0 };
+  private readonly fireVolley = (spread: number, ramp: number) => this.fireMinigunVolley(spread, ramp);
+  private volleyRamp = 0;
+  private readonly bulletDamage = (distance: number) => computeMinigunBulletDamage(distance, this.volleyRamp);
   private readonly tmpQuat = new THREE.Quaternion();
   private readonly tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 
@@ -187,7 +193,6 @@ export class HeavyArenaGame {
   private appliedQuality: GraphicsQuality | null = null;
   private hudSnap: HudSnapshot | null = null;
 
-  // Allocated once (previously a fresh closure object was built every frame)
   private readonly enemyCallbacks: EnemyManagerCallbacks = {
     onPlayerDamage: (ev) => this.handlePlayerDamaged(ev.amount, ev.sourcePos, ev.attackerName),
     onWaveStart: (wave) => {
@@ -232,11 +237,14 @@ export class HeavyArenaGame {
       typeof nav === 'function' ? { onReturnToLanding: nav } : nav || {};
     this.canvas = canvas;
     this.settings = loadSettings();
+    Object.assign(window, { __heavysimPerf: this.perfSnapshot });
 
-    this.renderer = createSafeWebGLRenderer(canvas, this.settings.graphicsQuality !== 'fast');
+    this.renderer = createSafeWebGLRenderer(canvas, this.settings.graphicsQuality === 'high');
     this.renderer.setPixelRatio(qualityPixelRatio(this.settings.graphicsQuality));
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
-    this.renderer.shadowMap.enabled = this.settings.graphicsQuality !== 'fast';
+    this.renderer.shadowMap.enabled = this.settings.graphicsQuality === 'high';
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     this.renderer.shadowMap.type =
       this.settings.graphicsQuality === 'high' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -283,7 +291,6 @@ export class HeavyArenaGame {
       this.scene.environment = null;
     }
 
-    // Camera with exact Source Hor+ vertical FOV
     const aspect = Math.max(0.1, window.innerWidth / Math.max(1, window.innerHeight));
     this.camera = new THREE.PerspectiveCamera(
       tf2DesiredFovToVerticalFov(this.settings.fovDesired),
@@ -293,7 +300,10 @@ export class HeavyArenaGame {
     );
     this.camera.rotation.order = 'YXZ';
 
-    this.arena = buildArenaMap();
+    this.arena = buildArenaMap(() => {
+      this.bakedArenaReady = true;
+      this.renderer.shadowMap.needsUpdate = true;
+    });
     syncWorldColliders(this.arena.colliders);
     void initSimWasm();
     this.scene.add(this.arena.root);
@@ -327,7 +337,6 @@ export class HeavyArenaGame {
       onOpenCreditsModal: navCallbacks.onOpenCreditsModal,
     });
 
-    // Reset player at spawn for initial scene
     this.physics.reset(this.arena.playerSpawn);
     this.physics.getEyePosition(this.currEyePos);
     this.prevEyePos.copy(this.currEyePos);
@@ -343,9 +352,6 @@ export class HeavyArenaGame {
     this.canvas.addEventListener('webglcontextlost', this.handleContextLost, false);
     this.canvas.addEventListener('webglcontextrestored', this.handleContextRestored, false);
 
-    // Eliminate first-shot / first-spawn shader compilation + buffer upload stutter:
-    // compile the whole scene (arena + pooled enemy rigs & projectile kinds + VFX), then
-    // pre-render the viewmodel once. All of this happens before the first visible frame.
     try {
       this.camera.position.set(0, 120, 0);
       this.camera.updateMatrixWorld(true);
@@ -355,13 +361,70 @@ export class HeavyArenaGame {
       this.viewmodel.render(this.renderer, true);
       this.renderer.clear();
     } catch {
-      // Warm-up is best-effort; never block startup.
+
     }
 
-    // Push initial HUD snapshot & start loop
     this.hud.update(this.buildHudSnapshot());
     this.lastFrameMs = performance.now();
     this.rafId = requestAnimationFrame(this.loop);
+  }
+
+  private benchMode: 'initial' | 'combat' | 'lineup' | null = null;
+  private laterWavesRequested = false;
+  private bakedArenaReady = false;
+  private benchSimMs = 0;
+  private benchRenderMs = 0;
+  private benchFrameMs = 0;
+
+  async prepareBenchmark(): Promise<void> {
+    this.benchMode = 'initial';
+    this.renderer.info.autoReset = false;
+    const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    const deadline = performance.now() + 120000;
+    while (!hasEnemyGlbAsset('scout') || !hasEnemyGlbAsset('soldier') ||
+      !this.arena.root.getObjectByName('playable-static-baked') || !this.viewmodel.modelReady) {
+      if (performance.now() > deadline) throw new Error('Benchmark assets failed to become playable');
+      await nextFrame();
+    }
+    this.physics.reset({ x: 640, y: 0, z: 405, facingYaw: 0 });
+    this.physics.getEyePosition(this.currEyePos);
+    this.prevEyePos.copy(this.currEyePos);
+    this.input.setAngles(0, -0.12);
+    this.sound.unlock();
+    this.sound.setMuted(false);
+    this.mode = 'playing';
+    await this.enemies.arrangeBenchmark(1, this.camera.aspect);
+    await nextFrame();
+    performance.mark('first-playable');
+  }
+
+  async startCombatBench(): Promise<void> {
+    await this.enemies.arrangeBenchmark(11, this.camera.aspect);
+    this.benchMode = 'combat';
+    this.simAccumulator = 0;
+    this.elapsedSec = 0;
+    this.runDurationSec = 0;
+    this.minigun.reset();
+    this.minigun.spinProgress = 1;
+    this.effects.reset();
+  }
+
+  async showLineupBench(): Promise<void> {
+    await this.enemies.arrangeBenchmark(6, this.camera.aspect);
+    this.benchMode = 'lineup';
+    this.effects.reset();
+    this.enemies.interpolateVisuals(1, 1 / 60, this.currEyePos, this.camera);
+    this.camera.position.copy(this.currEyePos);
+    this.camera.rotation.set(-0.15, 0, 0, 'YXZ');
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+  }
+
+  getBenchmarkStats() {
+    const { render, memory } = this.renderer.info;
+    return { calls: render.calls, triangles: render.triangles, geometries: memory.geometries,
+      textures: memory.textures, enemies: this.enemies.getActiveCount(), fps: this.fps,
+      visible: this.enemies.benchmarkVisible(this.camera), shots: this.shotsFired,
+      simMs: this.benchSimMs, renderMs: this.benchRenderMs, frameMs: this.benchFrameMs };
   }
 
   public startNewRun(): void {
@@ -383,9 +446,9 @@ export class HeavyArenaGame {
     this.shotsHit = 0;
     this.killfeed = [];
     this.damageIndicators = [];
-    this.recentDamageSamples = [];
+    this.volleyTimes.fill(-Infinity);
+    this.nextVolleySample = 0;
 
-    // Reset medkits
     for (const kit of this.arena.medkits) {
       kit.available = true;
       kit.cooldownRemaining = 0;
@@ -494,7 +557,7 @@ export class HeavyArenaGame {
     if (this.appliedQuality === quality) return;
     this.appliedQuality = quality;
 
-    const wantShadows = quality !== 'fast';
+    const wantShadows = quality === 'high';
     const shadowTypeChanged =
       this.renderer.shadowMap.enabled !== wantShadows ||
       this.renderer.shadowMap.type !==
@@ -506,9 +569,10 @@ export class HeavyArenaGame {
     this.renderer.shadowMap.type =
       quality === 'high' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
     this.arena.setShadowQuality?.(quality);
+    this.renderer.shadowMap.needsUpdate = wantShadows;
 
     if (shadowTypeChanged) {
-      // Shadow define / type changes require shader programs to be rebuilt once.
+
       this.scene.traverse((obj) => {
         const mesh = obj as THREE.Mesh;
         if (!mesh.isMesh) return;
@@ -574,6 +638,7 @@ export class HeavyArenaGame {
     this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
     this.viewmodel.resize(aspect);
+    this.renderer.shadowMap.needsUpdate = true;
   };
 
   private loop = (nowMs: number): void => {
@@ -582,10 +647,9 @@ export class HeavyArenaGame {
 
     const rawDt = (nowMs - this.lastFrameMs) / 1000;
     this.lastFrameMs = nowMs;
-    const dt = Math.min(Math.max(rawDt, 0.0005), 0.05);
+    const dt = this.benchMode ? 1 / 30 : Math.min(Math.max(rawDt, 0.0005), 0.05);
     this.elapsedSec += dt;
 
-    // Rolling FPS (smoothed, refreshed ~4x/sec; uses un-clamped frame time)
     this.fpsFrames++;
     this.fpsAccumSec += Math.min(Math.max(rawDt, 0), 1);
     if (this.fpsAccumSec >= FPS_SAMPLE_INTERVAL_SEC) {
@@ -596,7 +660,7 @@ export class HeavyArenaGame {
     }
 
     const frameStartMs = performance.now();
-    if (this.mode === 'playing') {
+    if (this.mode === 'playing' && this.benchMode !== 'lineup') {
       const simStartMs = performance.now();
       this.simAccumulator = Math.min(
         this.simAccumulator + dt,
@@ -608,6 +672,10 @@ export class HeavyArenaGame {
         this.prevEyePos.copy(this.currEyePos);
         this.enemies.capturePrevTransforms();
         this.stepSimulation(SIM_FIXED_DT);
+        if (this.benchMode) {
+          this.enemies.holdBenchmarkFormation();
+          this.hp = TF2.MAX_HP;
+        }
         this.physics.getEyePosition(this.currEyePos);
         this.simAccumulator -= SIM_FIXED_DT;
         ticks++;
@@ -622,6 +690,7 @@ export class HeavyArenaGame {
           : 1;
       this.updateRenderVisuals(dt, alpha);
       const simMs = performance.now() - simStartMs;
+      if (this.benchMode) this.benchSimMs = simMs;
       this.simMsAvg = this.simMsAvg > 0 ? this.simMsAvg * 0.9 + simMs * 0.1 : simMs;
     } else if (this.mode === 'menu') {
       this.updateMenuCamera(dt);
@@ -639,25 +708,32 @@ export class HeavyArenaGame {
     }
     if (shouldRender && !this.contextLost) {
       const renderStartMs = performance.now();
+      if (this.benchMode) this.renderer.info.reset();
       this.renderer.clear();
       this.renderer.render(this.scene, this.camera);
       if (this.mode === 'playing' || this.mode === 'paused') {
-        this.viewmodel.render(this.renderer, this.settings.drawViewmodel);
+        this.viewmodel.render(this.renderer, this.settings.drawViewmodel && this.benchMode !== 'lineup');
+      }
+      if (!this.laterWavesRequested && this.mode === 'playing' && this.bakedArenaReady &&
+          this.viewmodel.modelReady && hasEnemyGlbAsset('scout') && hasEnemyGlbAsset('soldier')) {
+        this.laterWavesRequested = true;
+        setTimeout(prefetchLaterEnemyWaves, 0);
       }
       const renderMs = performance.now() - renderStartMs;
+      if (this.benchMode) {
+        this.benchRenderMs = renderMs;
+        this.benchFrameMs = rawDt * 1000;
+      }
       this.renderMsAvg = this.renderMsAvg > 0 ? this.renderMsAvg * 0.9 + renderMs * 0.1 : renderMs;
     }
 
     const totalFrameMs = performance.now() - frameStartMs;
     this.frameMsAvg = this.frameMsAvg > 0 ? this.frameMsAvg * 0.9 + totalFrameMs * 0.1 : totalFrameMs;
-    (window as unknown as { __heavysimPerf?: { fps: number; frameMs: number; simMs: number; renderMs: number } }).__heavysimPerf = {
-      fps: Math.round(this.fps),
-      frameMs: Math.round(this.frameMsAvg * 100) / 100,
-      simMs: Math.round(this.simMsAvg * 100) / 100,
-      renderMs: Math.round(this.renderMsAvg * 100) / 100,
-    };
+    this.perfSnapshot.fps = Math.round(this.fps);
+    this.perfSnapshot.frameMs = Math.round(this.frameMsAvg * 100) / 100;
+    this.perfSnapshot.simMs = Math.round(this.simMsAvg * 100) / 100;
+    this.perfSnapshot.renderMs = Math.round(this.renderMsAvg * 100) / 100;
 
-    // Update HUD & projected floating damage numbers
     this.hud.update(this.buildHudSnapshot());
     if (this.mode === 'playing' || this.mode === 'paused') {
       this.hud.updateDamageNumbers(
@@ -684,24 +760,18 @@ export class HeavyArenaGame {
 
   private stepSimulation(dt: number): void {
     this.runDurationSec += dt;
-    const inputState = this.input.getState();
+    const inputState = this.input.getState(this.playerInput);
     const yaw = this.input.getYaw();
     const pitch = this.input.getPitch();
 
     const moveEvents = this.physics.update(
       dt,
-      {
-        forward: inputState.forward,
-        right: inputState.right,
-        jumpHeld: inputState.jumpHeld,
-        jumpPressed: inputState.jumpPressed,
-        crouch: inputState.crouch,
-        walk: inputState.walk,
-      },
+      inputState,
       yaw,
       this.minigun.isRevved(),
       this.arena.colliders,
-      this.minigun.canStartJumpRev()
+      this.minigun.canStartJumpRev(),
+      this.movementEvents
     );
     this.input.consumeJumpPressed();
 
@@ -730,9 +800,9 @@ export class HeavyArenaGame {
 
     const didFireVolley = this.minigun.update(
       dt,
-      inputState.fire,
+      this.benchMode === 'combat' || inputState.fire,
       inputState.altFire,
-      (spreadRatio, rampProgress) => this.fireMinigunVolley(spreadRatio, rampProgress)
+      this.fireVolley
     );
     if (didFireVolley) {
       this.didFireVolleyThisFrame = true;
@@ -765,8 +835,8 @@ export class HeavyArenaGame {
     this.killmarkerAlpha = Math.max(0, this.killmarkerAlpha - dt * 3.0);
 
     const nowSec = this.elapsedSec;
-    if (this.killfeed.length > 0) {
-      this.killfeed = this.killfeed.filter((k) => nowSec - k.timestamp < KILLFEED_LIFETIME_SEC);
+    while (this.killfeed.length && nowSec - this.killfeed[0].timestamp >= KILLFEED_LIFETIME_SEC) {
+      this.killfeed.shift();
     }
 
     for (let i = this.damageIndicators.length - 1; i >= 0; i--) {
@@ -777,10 +847,6 @@ export class HeavyArenaGame {
       }
     }
 
-    const cutoff = this.elapsedSec - DPS_WINDOW_SEC;
-    while (this.recentDamageSamples.length > 0 && this.recentDamageSamples[0].time < cutoff) {
-      this.recentDamageSamples.shift();
-    }
   }
 
   private updateRenderVisuals(dt: number, alpha: number): void {
@@ -803,7 +869,7 @@ export class HeavyArenaGame {
     this.camera.rotation.set(pitch + shakePitch, yaw + shakeYaw, shakeRoll, 'YXZ');
     this.camera.updateMatrixWorld();
 
-    this.enemies.interpolateVisuals(alpha, dt, this.interpEyePos);
+    this.enemies.interpolateVisuals(alpha, dt, this.interpEyePos, this.camera);
     this.arena.update(dt, this.elapsedSec);
 
     const moveSpeedRatio = Math.min(1, this.physics.getHorizontalSpeed() / TF2.SPEED_WALK);
@@ -822,7 +888,7 @@ export class HeavyArenaGame {
   }
 
   private fireMinigunVolley(spreadRatio: number, rampProgress: number): void {
-    // Camera basis vectors in world space
+
     this.tmpEuler.set(this.input.getPitch(), this.input.getYaw(), 0, 'YXZ');
     this.tmpQuat.setFromEuler(this.tmpEuler);
     this.tmpForward.set(0, 0, -1).applyQuaternion(this.tmpQuat).normalize();
@@ -831,6 +897,7 @@ export class HeavyArenaGame {
 
     this.viewmodel.getMuzzleWorldPos(this.camera, this.tmpMuzzlePos);
 
+    this.volleyRamp = rampProgress;
     let volleyTotalDamage = 0;
     let volleyHitCount = 0;
     let volleyKilledAny = false;
@@ -863,7 +930,7 @@ export class HeavyArenaGame {
         this.tmpEyePos,
         this.tmpBulletDir,
         wallDist,
-        (distHU) => computeMinigunBulletDamage(distHU, rampProgress),
+        this.bulletDamage,
         28
       );
 
@@ -873,16 +940,13 @@ export class HeavyArenaGame {
         const reportedDmg = hit.damage;
         volleyTotalDamage += reportedDmg;
         this.totalDamage += reportedDmg;
-        this.recentDamageSamples.push({ time: this.elapsedSec, amount: reportedDmg });
 
-        // Heal-on-hit tracking sustain!
         const healed = this.healPlayer(TF2.HEAL_ON_HIT_PER_BULLET, TF2.MAX_OVERHEAL_HP);
         if (healed > 0) {
           this.healFlash = Math.min(1, this.healFlash + 0.35);
           this.sound.playHealTick();
         }
 
-        // Visuals: tracer (render 2 of 4 bullets per volley for clean readability) + hit spark + floating damage text
         if (b % 2 === 0) {
           this.effects.addTracer(this.tmpMuzzlePos, hit.point);
         }
@@ -895,7 +959,7 @@ export class HeavyArenaGame {
         );
 
         if (!hit.killed) {
-          // Enemy voice: pain grunt (rate-limited so 40 bullets/sec doesn't machine-gun it)
+
           if (this.elapsedSec - this.lastEnemyPainSec >= ENEMY_PAIN_SOUND_MIN_GAP_SEC) {
             this.lastEnemyPainSec = this.elapsedSec;
             this.sound.playEnemyPain(hit.enemyClass, hit.distance);
@@ -924,7 +988,6 @@ export class HeavyArenaGame {
                       : 100
           );
 
-          // Mini-sandvich heal bonus on kill!
           this.healPlayer(TF2.HEAL_ON_KILL, TF2.MAX_OVERHEAL_HP);
           this.healFlash = 1.0;
 
@@ -942,7 +1005,7 @@ export class HeavyArenaGame {
           }
         }
       } else {
-        // Missed enemy — hit wall or max range
+
         const hitDist = Math.min(wallDist, 2400);
         this.tmpImpactPos
           .copy(this.tmpEyePos)
@@ -961,6 +1024,9 @@ export class HeavyArenaGame {
     }
 
     if (volleyHitCount > 0) {
+      this.volleyTimes[this.nextVolleySample] = this.elapsedSec;
+      this.volleyDamage[this.nextVolleySample] = volleyTotalDamage;
+      this.nextVolleySample = (this.nextVolleySample + 1) % this.volleyTimes.length;
       this.hitmarkerAlpha = 1.0;
       this.sound.playHitSound(volleyTotalDamage);
     }
@@ -1007,14 +1073,13 @@ export class HeavyArenaGame {
     this.sound.playPlayerHurt(amount);
     this.addCameraTrauma(Math.min(0.62, 0.16 + amount / 90));
 
-    // Compute relative direction angle for directional damage arc
     const dx = sourcePos.x - this.physics.pos.x;
     const dz = sourcePos.z - this.physics.pos.z;
     const yaw = this.input.getYaw();
-    // Forward = (-sin(yaw), -cos(yaw)), Right = (cos(yaw), -sin(yaw))
+
     const fwdDot = dx * -Math.sin(yaw) + dz * -Math.cos(yaw);
     const rightDot = dx * Math.cos(yaw) + dz * -Math.sin(yaw);
-    const relAngle = Math.atan2(rightDot, fwdDot); // 0 = front, +PI/2 = right, PI = behind
+    const relAngle = Math.atan2(rightDot, fwdDot);
 
     this.damageIndicators.push({
       id: this.nextDamageIndId++,
@@ -1120,10 +1185,10 @@ export class HeavyArenaGame {
   }
 
   private computeRecentDps(): number {
-    if (this.recentDamageSamples.length === 0) return 0;
+    const cutoff = this.elapsedSec - DPS_WINDOW_SEC;
     let sum = 0;
-    for (let i = 0; i < this.recentDamageSamples.length; i++) {
-      sum += this.recentDamageSamples[i].amount;
+    for (let i = 0; i < this.volleyTimes.length; i++) {
+      if (this.volleyTimes[i] >= cutoff) sum += this.volleyDamage[i];
     }
     return sum / DPS_WINDOW_SEC;
   }

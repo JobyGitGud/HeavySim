@@ -264,7 +264,9 @@ export class PlayerInput {
     this.pitch = Math.max(-MAX_PITCH_RAD, Math.min(MAX_PITCH_RAD, pitch));
   }
 
-  public getState(): InputState {
+  public getState(state: InputState = {
+    forward: 0, right: 0, jumpHeld: false, jumpPressed: false, crouch: false, walk: false, fire: false, altFire: false,
+  }): InputState {
     const forwardPos = this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp') ? 1 : 0;
     const forwardNeg = this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown') ? 1 : 0;
     const rightPos = this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight') ? 1 : 0;
@@ -279,16 +281,15 @@ export class PlayerInput {
       this.keysDown.has('ShiftLeft') ||
       this.keysDown.has('ShiftRight');
 
-    return {
-      forward: forwardPos - forwardNeg,
-      right: rightPos - rightNeg,
-      jumpHeld,
-      jumpPressed,
-      crouch,
-      walk,
-      fire: this.fireHeld,
-      altFire: this.altFireHeld,
-    };
+    state.forward = forwardPos - forwardNeg;
+    state.right = rightPos - rightNeg;
+    state.jumpHeld = jumpHeld;
+    state.jumpPressed = jumpPressed;
+    state.crouch = crouch;
+    state.walk = walk;
+    state.fire = this.fireHeld;
+    state.altFire = this.altFireHeld;
+    return state;
   }
 
   public consumeJumpPressed(): void {

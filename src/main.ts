@@ -188,7 +188,22 @@ launchButtons.forEach((btn) => {
 });
 
 const params = new URLSearchParams(window.location.search);
-if (!landingEl || params.get('play') === '1' || window.location.hash === '#play') {
+async function exposeBenchmark(): Promise<void> {
+  enterArena('settings');
+  if (!game) throw new Error('Benchmark renderer unavailable');
+  await game.prepareBenchmark();
+  Object.defineProperty(window, '__HEAVYSIM_BENCH__', {
+    value: Object.freeze({
+      startCombatBench: () => game!.startCombatBench(),
+      showLineupBench: () => game!.showLineupBench(),
+      getStats: () => game!.getBenchmarkStats(),
+    }),
+  });
+}
+
+if (params.get('bench') === '1') {
+  void exposeBenchmark();
+} else if (!landingEl || params.get('play') === '1' || window.location.hash === '#play') {
   enterArena('play');
 } else if (params.get('settings') === '1' || window.location.hash === '#settings') {
   enterArena('settings');

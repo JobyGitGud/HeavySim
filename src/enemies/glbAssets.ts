@@ -107,7 +107,7 @@ const CLASS_ASSET_CONFIGS: Record<EnemyClassId, AssetBundleConfig> = {
 
 const loadedAssets = new Map<EnemyClassId, LoadedClassAsset>();
 const loadingPromises = new Map<EnemyClassId, Promise<boolean>>();
-const readyCallbacks: Array<(classId: EnemyClassId) => void> = [];
+const allClasses = Object.keys(CLASS_ASSET_CONFIGS) as EnemyClassId[];
 
 let sharedLoader: GLTFLoader | null = null;
 
@@ -214,13 +214,12 @@ function buildAdditiveUpperRecoilClip(
 }
 
 function padSkinnedBounds(root: THREE.Object3D): void {
-  root.traverse((obj) => {
+  root.updateMatrixWorld(true);
+  const actorBounds = new THREE.Sphere(new THREE.Vector3(0, 40, 0), 105);
+  const inverse = new THREE.Matrix4();
+  root.traverse(obj => {
     if (obj instanceof THREE.SkinnedMesh) {
-      obj.geometry.computeBoundingSphere();
-      if (obj.geometry.boundingSphere) {
-        obj.geometry.boundingSphere.center.set(0, 40, 0);
-        obj.geometry.boundingSphere.radius = Math.max(obj.geometry.boundingSphere.radius * 1.45, 72);
-      }
+      obj.boundingSphere = actorBounds.clone().applyMatrix4(inverse.copy(obj.matrixWorld).invert());
     }
   });
 }
@@ -258,9 +257,6 @@ function loadClassAsset(classId: EnemyClassId, config: AssetBundleConfig): Promi
         additiveRecoilClip,
         weaponScene: weaponGltf.scene,
       });
-      for (let i = 0; i < readyCallbacks.length; i++) {
-        readyCallbacks[i](classId);
-      }
       return true;
     })
     .catch(() => {
@@ -272,19 +268,18 @@ function loadClassAsset(classId: EnemyClassId, config: AssetBundleConfig): Promi
   return promise;
 }
 
-export function preloadEnemyGlbAssets(onReady?: (classId: EnemyClassId) => void): Promise<void> {
-  if (onReady && !readyCallbacks.includes(onReady)) {
-    readyCallbacks.push(onReady);
-  }
-  const tasks: Promise<boolean>[] = [];
-  for (const [id, config] of Object.entries(CLASS_ASSET_CONFIGS) as Array<[EnemyClassId, AssetBundleConfig]>) {
-    if (loadedAssets.has(id)) {
-      onReady?.(id);
-    } else {
-      tasks.push(loadClassAsset(id, config));
-    }
-  }
-  return Promise.all(tasks).then(() => undefined);
+export function preloadEnemyGlbAsset(classId: EnemyClassId): Promise<boolean> {
+  return loadClassAsset(classId, CLASS_ASSET_CONFIGS[classId]);
+}
+
+export async function preloadEnemyGlbAssets(classes: readonly EnemyClassId[] = allClasses): Promise<void> {
+  await Promise.all(classes.map(preloadEnemyGlbAsset));
+}
+
+export async function prefetchLaterEnemyWaves(): Promise<void> {
+  await preloadEnemyGlbAsset('pyro');
+  await preloadEnemyGlbAssets(['medic', 'demoman']);
+  await preloadEnemyGlbAsset('heavy');
 }
 
 export function hasEnemyGlbAsset(classId: EnemyClassId): boolean {
@@ -699,13 +694,6 @@ function createSkelController(
 
   reset();
 
-  const stepSpring = (value: number, vel: number, stiffness: number, damping: number, dt: number): [number, number] => {
-    const accel = -stiffness * value - damping * vel;
-    const nextVel = vel + accel * dt;
-    const nextVal = value + nextVel * dt;
-    return [nextVal, nextVel];
-  };
-
   const triggerHitFlinch = (localDirX: number, localDirZ: number, strength: number): void => {
     const s = Math.max(0.15, Math.min(1.4, strength));
     flinchPitchVel = Math.max(-7.5, Math.min(7.5, flinchPitchVel - localDirZ * 5.2 * s));
@@ -764,7 +752,7 @@ function createSkelController(
   };
 
   const update = (input: EnemySkelAnimInput): void => {
-    const safeDt = Math.min(0.05, Math.max(0, input.dt));
+    const safeDt = Math.min(0.15, Math.max(0, input.dt));
     restoreSnapshots();
 
     if (input.state === 'death') {
@@ -908,10 +896,18 @@ function createSkelController(
     const targetFwdLean = rawMoveZ >= 0 ? rawMoveZ * 0.16 : rawMoveZ * 0.13;
     smoothedFwdLean += (targetFwdLean - smoothedFwdLean) * bankAlpha;
 
-    [flinchPitch, flinchPitchVel] = stepSpring(flinchPitch, flinchPitchVel, 210, 17, safeDt);
-    [flinchRoll, flinchRollVel] = stepSpring(flinchRoll, flinchRollVel, 210, 17, safeDt);
-    [flinchYaw, flinchYawVel] = stepSpring(flinchYaw, flinchYawVel, 190, 16, safeDt);
-    [landDip, landDipVel] = stepSpring(landDip, landDipVel, 260, 20, safeDt);
+    const springSteps = Math.ceil(safeDt / 0.05);
+    const springDt = safeDt / Math.max(1, springSteps);
+    for (let i = 0; i < springSteps; i++) {
+      flinchPitchVel -= (210 * flinchPitch + 17 * flinchPitchVel) * springDt;
+      flinchRollVel -= (210 * flinchRoll + 17 * flinchRollVel) * springDt;
+      flinchYawVel -= (190 * flinchYaw + 16 * flinchYawVel) * springDt;
+      landDipVel -= (260 * landDip + 20 * landDipVel) * springDt;
+      flinchPitch += flinchPitchVel * springDt;
+      flinchRoll += flinchRollVel * springDt;
+      flinchYaw += flinchYawVel * springDt;
+      landDip += landDipVel * springDt;
+    }
 
     flinchPitch = Math.max(-0.26, Math.min(0.26, flinchPitch));
     flinchRoll = Math.max(-0.22, Math.min(0.22, flinchRoll));
@@ -944,7 +940,6 @@ function createSkelController(
       return;
     }
 
-    root.updateMatrixWorld(true);
     root.getWorldQuaternion(_qActorWorld);
     _qActorWorldInv.copy(_qActorWorld).invert();
 
@@ -955,7 +950,7 @@ function createSkelController(
       _qParentInActorInv.copy(_qParentInActor).invert();
       _vOffset.applyQuaternion(_qParentInActorInv);
       pelvisBone.position.add(_vOffset);
-      pelvisBone.updateMatrixWorld(true);
+
     }
 
     if (hasTorsoOverlay) {
@@ -967,7 +962,7 @@ function createSkelController(
           _qDelta
         );
         applyActorSpaceRotation(spineBone, _qActorWorldInv, _qDelta);
-        spineBone.updateMatrixWorld(true);
+
       }
       if (chestBone) {
         composeActorDelta(
@@ -977,7 +972,7 @@ function createSkelController(
           _qDelta
         );
         applyActorSpaceRotation(chestBone, _qActorWorldInv, _qDelta);
-        chestBone.updateMatrixWorld(true);
+
       }
       if (neckBone) {
         composeActorDelta(
@@ -987,7 +982,7 @@ function createSkelController(
           _qDelta
         );
         applyActorSpaceRotation(neckBone, _qActorWorldInv, _qDelta);
-        neckBone.updateMatrixWorld(true);
+
       }
       if (headBone) {
         composeActorDelta(
@@ -997,12 +992,12 @@ function createSkelController(
           _qDelta
         );
         applyActorSpaceRotation(headBone, _qActorWorldInv, _qDelta);
-        headBone.updateMatrixWorld(true);
+
       }
       if (boostArmPitch && upperArmR && smoothedAimPitch + aimCorr.pitchBias > 0.02) {
         composeActorDelta((smoothedAimPitch + aimCorr.pitchBias) * 0.55, 0, 0, _qDelta);
         applyActorSpaceRotation(upperArmR, _qActorWorldInv, _qDelta);
-        upperArmR.updateMatrixWorld(true);
+
       }
 
       if (couplePropGrip && propGripBone && chestBone) {
@@ -1021,12 +1016,12 @@ function createSkelController(
           propGripBone.position.copy(_vGripWorld);
         }
         applyActorSpaceRotation(propGripBone, _qActorWorldInv, _qTorsoCombined);
-        propGripBone.updateMatrixWorld(true);
+
       }
     }
 
     if (weaponSocket) {
-      weaponSocket.updateMatrixWorld(true);
+      weaponSocket.updateWorldMatrix(true, false);
       if (offHandIk) {
         solveTwoBoneIk(offHandIk, weaponSocket);
       }
@@ -1060,7 +1055,7 @@ export function createGlbEnemyModel(
   const hitFlashMeshes: THREE.Mesh[] = [];
   actorClone.traverse((obj) => {
     if (obj instanceof THREE.SkinnedMesh) {
-      obj.castShadow = true;
+      obj.castShadow = false;
       obj.receiveShadow = false;
       const srcMat = obj.material;
       if (srcMat instanceof THREE.MeshStandardMaterial) {

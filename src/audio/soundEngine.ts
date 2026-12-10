@@ -16,7 +16,6 @@ function clamp(v: number, min: number, max: number): number {
 
 const AUDIO_BASE = './audio/';
 
-/** Per-layer gain for real minigun spin/spinup/spindown samples (bus + compressor keep it ear-safe). */
 const MINIGUN_LAYER_LEVEL = 0.5;
 const MINIGUN_FIRE_LEVEL = 0.55;
 
@@ -25,11 +24,10 @@ function smooth01(t: number): number {
   return x * x * (3 - 2 * x);
 }
 
-/** Real CC0 / CC-BY sample files (see CREDITS.md). */
 const SAMPLE_FILES = {
   minigun_spinup: 'minigun_spinup.mp3',
-  minigun_spin: 'minigun_spin.wav',
-  minigun_fire: 'minigun_fire.wav',
+  minigun_spin: 'minigun_spin.mp3',
+  minigun_fire: 'minigun_fire.mp3',
   minigun_spindown: 'minigun_spindown.mp3',
   rocket_fire: 'rocket_fire.mp3',
   explosion: 'explosion.mp3',
@@ -85,13 +83,12 @@ interface OneShotOptions {
  * rapid-fire samples stay thick and meaty without fatiguing high frequencies.
  */
 export class SoundEngine {
-  // Eagerly pre-fetched raw (undecoded) sample bytes, ready for instant decode on unlock()
+
   private rawSamples = new Map<SampleName, ArrayBuffer>();
   private prefetchPromise: Promise<void> | null = null;
   private buffers = new Map<SampleName, AudioBuffer>();
   private decodeStarted = false;
 
-  // Real minigun layers
   private spinLoopSrc: AudioBufferSourceNode | null = null;
   private spinLoopGain: GainNode | null = null;
   private fireLoopSrc: AudioBufferSourceNode | null = null;
@@ -123,10 +120,6 @@ export class SoundEngine {
     this.prefetchSamples();
   }
 
-  /**
-   * Eagerly fetch raw sample bytes so decoding + first playback is near-instant after the
-   * first user gesture. Never throws; missing files simply leave the procedural fallback.
-   */
   private prefetchSamples(): void {
     if (this.prefetchPromise) return;
     if (typeof fetch !== 'function') {
@@ -140,11 +133,11 @@ export class SoundEngine {
           const res = await fetch(AUDIO_BASE + SAMPLE_FILES[name]);
           if (!res.ok) return;
           const type = res.headers.get('content-type') ?? '';
-          if (type.includes('text/html')) return; // SPA fallback page, not audio
+          if (type.includes('text/html')) return;
           const ab = await res.arrayBuffer();
           if (ab.byteLength > 2048 && !this.disposed) this.rawSamples.set(name, ab);
         } catch {
-          // offline / headless: procedural fallback stays active
+
         }
       })
     ).then(() => {
@@ -152,7 +145,6 @@ export class SoundEngine {
     });
   }
 
-  /** Decode every pre-fetched raw sample into an AudioBuffer (failures are ignored). */
   private async decodeSamples(): Promise<void> {
     const ctx = this.ctx;
     if (!ctx || this.decodeStarted || this.disposed) return;
@@ -173,7 +165,7 @@ export class SoundEngine {
               },
               () => resolve()
             );
-            // Modern browsers also return a promise; swallow its rejection.
+
             if (p && typeof (p as Promise<AudioBuffer>).catch === 'function') {
               (p as Promise<AudioBuffer>).catch(() => undefined);
             }
@@ -202,29 +194,24 @@ export class SoundEngine {
   private deathSoundEnabled = DEFAULT_SETTINGS.deathSoundEnabled;
   private deathSoundVolume = DEFAULT_SETTINGS.deathSoundVolume;
 
-  // Master bus nodes
   private masterGain: GainNode | null = null;
   private muteGain: GainNode | null = null;
   private warmLowpass: BiquadFilterNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
   private safetyGain: GainNode | null = null;
 
-  // Sub-buses
   private minigunBus: GainNode | null = null;
   private hitsoundBus: GainNode | null = null;
   private sfxBus: GainNode | null = null;
 
-  // Continuous Sasha minigun motor nodes
   private motorOscMain: OscillatorNode | null = null;
   private motorOscSub: OscillatorNode | null = null;
   private motorSubFilter: BiquadFilterNode | null = null;
   private motorGain: GainNode | null = null;
   private chugAccum = 0;
 
-  // Pre-baked warm brown/pink filtered noise buffer (zero harsh high-freq hiss)
   private warmNoiseBuffer: AudioBuffer | null = null;
 
-  // Rate-limiting timestamps (performance.now() ms)
   private lastHitSoundMs = -1000;
   private lastKillSoundMs = -1000;
   private lastHurtSoundMs = -1000;
@@ -259,7 +246,7 @@ export class SoundEngine {
 
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume().catch(() => {
-        // Ignore transient autoplay errors; next gesture will retry
+
       });
     }
   }
@@ -267,7 +254,6 @@ export class SoundEngine {
   private buildAudioGraph(ctx: AudioContext): void {
     const now = ctx.currentTime;
 
-    // Master ear-safe bus chain
     this.masterGain = ctx.createGain();
     this.masterGain.gain.setValueAtTime(this.masterVolume, now);
 
@@ -295,7 +281,6 @@ export class SoundEngine {
     this.compressor.connect(this.safetyGain);
     this.safetyGain.connect(ctx.destination);
 
-    // Sub-buses
     this.minigunBus = ctx.createGain();
     this.minigunBus.gain.setValueAtTime(this.minigunVolume * 0.45, now);
     this.minigunBus.connect(this.masterGain);
@@ -323,11 +308,8 @@ export class SoundEngine {
     );
     this.deathSoundBus.connect(this.masterGain);
 
-    // Pre-generate warm smoothed noise buffer (1.5s, 2-pass low-passed in sample domain)
     this.warmNoiseBuffer = this.createWarmNoiseBuffer(ctx, 1.5);
 
-    // Continuous Sasha motor hum graph:
-    // triangle (95 -> 260 Hz) + soft lowpassed sawtooth (48 -> 130 Hz @ LP 480 Hz)
     this.motorGain = ctx.createGain();
     this.motorGain.gain.setValueAtTime(0.0001, now);
     this.motorGain.connect(this.minigunBus);
@@ -360,15 +342,11 @@ export class SoundEngine {
     this.motorOscSub.start(now);
   }
 
-  /**
-   * Generate a smooth, warm low-passed noise buffer with zero digital white-noise fizz.
-   */
   private createWarmNoiseBuffer(ctx: AudioContext, durationSec: number): AudioBuffer {
     const length = Math.max(1, Math.floor(ctx.sampleRate * durationSec));
     const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
     const data = buffer.getChannelData(0);
 
-    // 2-stage leaky integrator (soft pink/brown slope) for warm mechanical/explosion textures
     let lp1 = 0;
     let lp2 = 0;
     const alpha = 0.16;
@@ -417,7 +395,6 @@ export class SoundEngine {
     }
   }
 
-  /** Start the always-running spin & fire loop sources once their buffers have decoded. */
   private ensureMinigunLoops(): void {
     const ctx = this.ctx;
     if (!ctx || !this.minigunBus || this.disposed) return;
@@ -439,7 +416,7 @@ export class SoundEngine {
     }
 
     if (!this.fireLoopSrc) {
-      // Warm ~3 kHz low-pass: thick, punchy, meaty Sasha without fatiguing highs
+
       this.fireWarmLowpass = ctx.createBiquadFilter();
       this.fireWarmLowpass.type = 'lowpass';
       this.fireWarmLowpass.frequency.setValueAtTime(3000, now);
@@ -459,7 +436,6 @@ export class SoundEngine {
     }
   }
 
-  /** Fade out and release the current spinup/spindown one-shot (if any). */
   private stopTransition(fade: number): void {
     const ctx = this.ctx;
     const src = this.transSrc;
@@ -474,7 +450,7 @@ export class SoundEngine {
       g.gain.linearRampToValueAtTime(0.0001, now + fade);
       src.stop(now + fade + 0.01);
     } catch {
-      // already stopped
+
     }
   }
 
@@ -500,7 +476,7 @@ export class SoundEngine {
         src.disconnect();
         g.disconnect();
       } catch {
-        // already disconnected
+
       }
       if (this.transSrc === src) {
         this.transSrc = null;
@@ -511,10 +487,6 @@ export class SoundEngine {
     this.transGain = g;
   }
 
-  /**
-   * Crossfade real minigun layers based on MinigunState & spinProgress:
-   * spinup sample -> looping spin -> looping fire (over spin) -> spindown sample.
-   */
   private updateRealMinigun(now: number, state: MinigunState, spin: number): void {
     if (!this.spinLoopGain || !this.fireLoopGain) return;
 
@@ -537,7 +509,7 @@ export class SoundEngine {
       } else if (state === 'idle') {
         this.stopTransition(0.06);
       } else if (prev === 'spinning_down' || prev === 'spinning_up') {
-        // loops take over from the one-shot ramp smoothly
+
         this.stopTransition(0.1);
       }
       this.lastMinigunState = state;
@@ -554,7 +526,7 @@ export class SoundEngine {
         spinTau = 0.05;
         break;
       case 'spinning_up':
-        // spinup sample carries the ramp; loop fades in over the last 20% of spin
+
         spinTarget = haveUp
           ? MINIGUN_LAYER_LEVEL * smooth01((spin - 0.8) / 0.2)
           : MINIGUN_LAYER_LEVEL * Math.pow(spin, 1.6);
@@ -578,7 +550,7 @@ export class SoundEngine {
 
     this.spinLoopGain.gain.setTargetAtTime(Math.max(0.0001, spinTarget), now, spinTau);
     this.fireLoopGain.gain.setTargetAtTime(Math.max(0.0001, fireTarget), now, fireTau);
-    // Slightly slower loop pitch while spin is still ramping
+
     this.spinLoopSrc?.playbackRate.setTargetAtTime(0.9 + 0.1 * spin, now, 0.05);
   }
 
@@ -595,10 +567,9 @@ export class SoundEngine {
     const now = this.ctx.currentTime;
     const spin = clamp(spinProgress, 0, 1);
 
-    // Real sampled minigun (spinup / spin loop / fire loop / spindown) when decoded
     this.ensureMinigunLoops();
     if (this.spinLoopSrc && this.fireLoopSrc) {
-      this.motorGain.gain.setTargetAtTime(0.0001, now, 0.03); // silence procedural fallback
+      this.motorGain.gain.setTargetAtTime(0.0001, now, 0.03);
       this.chugAccum = 0;
       this.updateRealMinigun(now, state, spin);
       return;
@@ -610,41 +581,33 @@ export class SoundEngine {
       return;
     }
 
-    // Smooth pitch sweep 95 Hz -> 260 Hz with spinProgress
     const mainFreq = 95 + spin * 165;
     this.motorOscMain.frequency.setTargetAtTime(mainFreq, now, 0.03);
     this.motorOscSub.frequency.setTargetAtTime(mainFreq * 0.5, now, 0.03);
 
-    // Subtle filter opening up to 480 Hz max as barrels reach full RPM
     this.motorSubFilter?.frequency.setTargetAtTime(220 + spin * 260, now, 0.035);
 
-    // Gentle, pleasant continuous motor hum volume
     const baseLevel = state === 'firing' ? 0.3 : 0.23;
     const targetGain = Math.max(0.0001, Math.pow(spin, 0.75) * baseLevel);
     this.motorGain.gain.setTargetAtTime(targetGain, now, 0.04);
 
-    // Rhythmic 10 Hz low-mid mechanical chug while firing
     if (state === 'firing') {
       const safeDt = Math.min(Math.max(dt, 0), 0.12);
       this.chugAccum += safeDt;
-      const interval = 0.1; // Exact 10 Hz TF2 volley cadence
+      const interval = 0.1;
       if (this.chugAccum >= interval) {
         this.chugAccum %= interval;
         this.triggerMinigunChugPulse(now);
       }
     } else {
-      // Prime accumulator near threshold so first shot triggers an immediate punchy chug
+
       this.chugAccum = 0.085;
     }
   }
 
-  /**
-   * Single warm, punchy low-mid mechanical firing pulse (160-750 Hz, zero piercing hiss).
-   */
   private triggerMinigunChugPulse(now: number): void {
     if (!this.ctx || !this.minigunBus) return;
 
-    // 1. Warm mechanical body thump (triangle 195 Hz -> 92 Hz)
     const bodyOsc = this.ctx.createOscillator();
     bodyOsc.type = 'triangle';
     const jitter = (Math.random() - 0.5) * 14;
@@ -668,7 +631,6 @@ export class SoundEngine {
     bodyOsc.start(now);
     bodyOsc.stop(now + 0.075);
 
-    // 2. Tactile mid-range rotary chamber transient using pre-filtered warm noise
     if (this.warmNoiseBuffer) {
       const src = this.ctx.createBufferSource();
       src.buffer = this.warmNoiseBuffer;
@@ -711,7 +673,6 @@ export class SoundEngine {
     const dmgNorm = clamp((damageInVolley - 10) / (54 - 10), 0, 1);
     const freq = 920 - dmgNorm * (920 - 520);
 
-    // Real metallic bell ding: low damage -> brighter/higher, high damage -> deeper
     if (
       this.playSample('hitsound', {
         bus: this.hitsoundBus,
@@ -724,12 +685,10 @@ export class SoundEngine {
       return;
     }
 
-    // Fundamental warm sine bell
     const osc1 = ctx.createOscillator();
     osc1.type = 'sine';
     osc1.frequency.setValueAtTime(freq, now);
 
-    // Soft triangle harmonic overtone (warm metallic ring, lowpassed)
     const osc2 = ctx.createOscillator();
     osc2.type = 'triangle';
     osc2.frequency.setValueAtTime(freq * 2.0, now);
@@ -902,9 +861,9 @@ export class SoundEngine {
     if (this.playSample('medkit', { bus: this.sfxBus, gain: 0.7, rate: 1.0 })) return;
 
     const notes = [
-      { freq: 523.25, delay: 0.0, dur: 0.22, amp: 0.22 }, // C5
-      { freq: 659.25, delay: 0.075, dur: 0.28, amp: 0.24 }, // E5
-      { freq: 783.99, delay: 0.13, dur: 0.26, amp: 0.12 }, // soft G5 tail
+      { freq: 523.25, delay: 0.0, dur: 0.22, amp: 0.22 },
+      { freq: 659.25, delay: 0.075, dur: 0.28, amp: 0.24 },
+      { freq: 783.99, delay: 0.13, dur: 0.26, amp: 0.12 },
     ];
 
     for (const n of notes) {
@@ -949,9 +908,9 @@ export class SoundEngine {
     const ctx = this.ctx!;
     const now = ctx.currentTime;
 
-    this.playBrassNote(ctx, now, 261.63, 0.2, 0.2); // C4
-    this.playBrassNote(ctx, now + 0.14, 329.63, 0.22, 0.22); // E4
-    this.playBrassNote(ctx, now + 0.28, 392.0, 0.52, 0.26); // G4
+    this.playBrassNote(ctx, now, 261.63, 0.2, 0.2);
+    this.playBrassNote(ctx, now + 0.14, 329.63, 0.22, 0.22);
+    this.playBrassNote(ctx, now + 0.28, 392.0, 0.52, 0.26);
   }
 
   private playBrassNote(
@@ -963,7 +922,6 @@ export class SoundEngine {
   ): void {
     if (!this.sfxBus) return;
 
-    // Detuned sawtooth pair heavily low-passed for warm TF2 brass horn timbre
     const oscA = ctx.createOscillator();
     oscA.type = 'sawtooth';
     oscA.frequency.setValueAtTime(freq, startTime);
@@ -1012,7 +970,6 @@ export class SoundEngine {
     const d = Math.max(0, distanceHU);
     const atten = clamp(1 / (1 + Math.pow(d / 420, 1.4)), 0.05, 1.0);
 
-    // Real punchy explosion boom, distance attenuated + progressively muffled
     {
       const lp = ctx.createBiquadFilter();
       lp.type = 'lowpass';
@@ -1032,7 +989,6 @@ export class SoundEngine {
       lp.disconnect();
     }
 
-    // 1. Deep sub-bass thump (110 Hz -> 32 Hz)
     const sub = ctx.createOscillator();
     sub.type = 'sine';
     sub.frequency.setValueAtTime(112, now);
@@ -1048,7 +1004,6 @@ export class SoundEngine {
     sub.start(now);
     sub.stop(now + 0.36);
 
-    // 2. Warm low-passed rumble body
     if (this.warmNoiseBuffer) {
       const src = ctx.createBufferSource();
       src.buffer = this.warmNoiseBuffer;
@@ -1073,10 +1028,6 @@ export class SoundEngine {
     }
   }
 
-  /**
-   * Play a decoded sample once: source -> [filter] -> gain -> bus.
-   * Returns false (so callers can fall back to synthesis) if the buffer isn't decoded yet.
-   */
   private playSample(name: SampleName, opts: OneShotOptions): boolean {
     const ctx = this.ctx;
     const buf = this.buf(name);
@@ -1115,7 +1066,7 @@ export class SoundEngine {
           g.disconnect();
           opts.filter?.disconnect();
         } catch {
-          // already disconnected
+
         }
         opts.onEnded?.();
       };
@@ -1126,13 +1077,11 @@ export class SoundEngine {
     }
   }
 
-  /** Smooth distance attenuation in Hammer Units (0..1). */
   private enemyAttenuation(distanceHU: number): number {
     const d = Math.max(0, Number.isFinite(distanceHU) ? distanceHU : 3000);
     return clamp(1 / (1 + Math.pow(d / 520, 1.5)), 0, 1);
   }
 
-  /** Create a distance-aware low-pass (farther = more muffled). */
   private createDistanceFilter(atten: number, baseHz = 6500): BiquadFilterNode | null {
     if (!this.ctx) return null;
     const f = this.ctx.createBiquadFilter();
@@ -1468,19 +1417,19 @@ export class SoundEngine {
     try {
       this.motorOscMain?.stop();
     } catch {
-      // Oscillator may already be stopped
+
     }
     try {
       this.motorOscSub?.stop();
     } catch {
-      // Oscillator may already be stopped
+
     }
 
     for (const s of [this.spinLoopSrc, this.fireLoopSrc, this.transSrc]) {
       try {
         s?.stop();
       } catch {
-        // source may already be stopped
+
       }
       s?.disconnect();
     }

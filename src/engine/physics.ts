@@ -67,10 +67,13 @@ export class PlayerPhysics {
     yaw: number,
     isRevved: boolean,
     colliders: MapCollider[],
-    canJump: boolean = !isRevved
+    canJump: boolean = !isRevved,
+    events: PhysicsStepEvents = { jumped: false, landed: false, landSpeed: 0 }
   ): PhysicsStepEvents {
     const clampedDt = Math.min(Math.max(dt, 0), MAX_FRAME_DT);
-    const events: PhysicsStepEvents = { jumped: false, landed: false, landSpeed: 0 };
+    events.jumped = false;
+    events.landed = false;
+    events.landSpeed = 0;
 
     if (clampedDt <= 0) {
       return events;
@@ -205,10 +208,8 @@ export class PlayerPhysics {
       this.vel.y -= 0.5 * TF2.GRAVITY * dt;
     }
 
-    // 5. Horizontal movement with smooth wall sliding, 18 HU step-up, and ramp climbing
     this.moveHorizontalWithStep(dt, hw, hullHeight, wasGrounded, colliders);
 
-    // 6. Vertical movement and floor/ceiling resolution
     const prevY = this.pos.y;
     const preLandVelY = this.vel.y;
     this.pos.y += this.vel.y * dt;
@@ -229,7 +230,6 @@ export class PlayerPhysics {
       }
     }
 
-    // 7. Ground sticking for smooth downhill ramp/stair descent
     if (!hitFloor && !jumpedThisStep && this.vel.y <= 0) {
       const probeDist = wasGrounded ? TF2.STEP_HEIGHT : GROUND_PROBE_DIST;
       const supportY = this.findHighestFloorBelow(
@@ -247,7 +247,6 @@ export class PlayerPhysics {
       }
     }
 
-    // Update grounded state and landing event
     if (hitFloor) {
       if (!wasGrounded && preLandVelY < -120) {
         events.landed = true;
@@ -256,11 +255,10 @@ export class PlayerPhysics {
       this.isGrounded = true;
     } else {
       this.isGrounded = false;
-      // Second half of gravity (Source FinishGravity)
+
       this.vel.y -= 0.5 * TF2.GRAVITY * dt;
     }
 
-    // Emergency floor guard against falling into the void
     if (this.pos.y < -512) {
       this.pos.y = 0;
       this.vel.y = 0;
@@ -342,14 +340,12 @@ export class PlayerPhysics {
       return;
     }
 
-    // Candidate 1: normal horizontal slide at current Y
     const normal = this.slideHorizontal(startX, startY, startZ, dx, dz, this.vel.x, this.vel.z, hw, hullHeight, colliders);
 
-    // Candidate 2: Source StepMove (when grounded, or gently grazing a ramp while falling)
     const allowStep = wasGrounded || this.vel.y <= 0;
     if (allowStep && normal.blocked) {
       const maxStep = wasGrounded ? TF2.STEP_HEIGHT : 8;
-      // Raise up by maxStep, stopping at any ceiling
+
       let steppedY = startY + maxStep;
       const ceilY = this.resolveCeilingCollision(startX, startY, steppedY, startZ, hw, hullHeight, colliders);
       if (ceilY !== null) {
@@ -420,7 +416,7 @@ export class PlayerPhysics {
     hullHeight: number,
     colliders: MapCollider[]
   ): { x: number; z: number; vx: number; vz: number; blocked: boolean } {
-    // Resolve larger displacement axis first to avoid snagging on outer corners
+
     if (Math.abs(dx) >= Math.abs(dz)) {
       const rx = this.resolveAxisX(x, y, z, dx, vx, hw, hullHeight, colliders);
       const rz = this.resolveAxisZ(rx.x, y, z, dz, vz, hw, hullHeight, colliders);
@@ -471,7 +467,7 @@ export class PlayerPhysics {
             if (nextVx < 0) nextVx = 0;
             blocked = true;
           } else {
-            // Already embedded slightly — push out toward nearest face
+
             const pushLeft = c.minX - hw;
             const pushRight = c.maxX + hw;
             if (Math.abs(x - pushLeft) < Math.abs(x - pushRight)) {
@@ -485,7 +481,7 @@ export class PlayerPhysics {
           }
         }
       } else {
-        // RampCollider horizontal X resolution at height y
+
         if (
           z + hw <= c.minZ + EPS ||
           z - hw >= c.maxZ - EPS ||
@@ -566,7 +562,7 @@ export class PlayerPhysics {
           }
         }
       } else {
-        // RampCollider horizontal Z resolution at height y
+
         if (
           x + hw <= c.minX + EPS ||
           x - hw >= c.maxX - EPS ||
@@ -706,10 +702,8 @@ export class PlayerPhysics {
       const bottomY = c.kind === 'box' ? c.minY : c.baseY;
       const topY = c.kind === 'box' ? c.maxY : PlayerPhysics.rampSurfaceYAtOverlap(c, x, z, hw);
 
-      // Ignore floors below our feet
       if (topY <= y + 0.5) continue;
 
-      // Any solid intruding into the upper standing volume blocks uncrouching
       if (bottomY < standTop - EPS && topY > crouchTop - 1.0) {
         return false;
       }
@@ -814,7 +808,7 @@ export class PlayerPhysics {
         return [r.minX, slopeX];
       }
     } else {
-      // Ramp slopes along Z: check if the ramp surface over our Z overlap rises above y
+
       const surfY = PlayerPhysics.rampSurfaceYAtOverlap(r, (r.minX + r.maxX) * 0.5, z, hw);
       if (y >= surfY - EPS) return [0, 0];
       return [r.minX, r.maxX];
@@ -841,7 +835,7 @@ export class PlayerPhysics {
         return [r.minZ, slopeZ];
       }
     } else {
-      // Ramp slopes along X: check if the ramp surface over our X overlap rises above y
+
       const surfY = PlayerPhysics.rampSurfaceYAtOverlap(r, x, (r.minZ + r.maxZ) * 0.5, hw);
       if (y >= surfY - EPS) return [0, 0];
       return [r.minZ, r.maxZ];

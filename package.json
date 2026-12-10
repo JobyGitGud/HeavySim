@@ -7,7 +7,8 @@
     "dev": "vite",
     "build:wasm": "cargo build --manifest-path rust/heavysim-wasm/Cargo.toml --target wasm32-unknown-unknown --release && mkdir -p public/wasm && cp rust/heavysim-wasm/target/wasm32-unknown-unknown/release/heavysim_wasm.wasm public/wasm/heavysim_sim.wasm",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "bench": "node scripts/bench.mjs"
   },
   "dependencies": {
     "three": "^0.170.0"
