@@ -21,7 +21,7 @@ import { MinigunViewmodel } from './weapons/viewmodel';
 import { buildArenaMap } from './map/arena';
 import { SoundEngine } from './audio/soundEngine';
 import { EnemyManager, type EnemyManagerCallbacks } from './enemies/enemyManager';
-import { hasEnemyGlbAsset } from './enemies/models';
+import { hasEnemyGlbAsset, prefetchLaterEnemyWaves, preloadEnemyGlbAssets } from './enemies/glbAssets';
 import { CombatEffects } from './combat/effects';
 import { HudController } from './ui/hud';
 import { loadSettings, saveSettings } from './ui/settingsStore';
@@ -238,6 +238,7 @@ export class HeavyArenaGame {
     this.renderer.setPixelRatio(qualityPixelRatio(this.settings.graphicsQuality));
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.renderer.shadowMap.enabled = this.settings.graphicsQuality !== 'fast';
+    this.renderer.shadowMap.autoUpdate = false;
     this.renderer.shadowMap.type =
       this.settings.graphicsQuality === 'high' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -294,7 +295,14 @@ export class HeavyArenaGame {
     );
     this.camera.rotation.order = 'YXZ';
 
-    this.arena = buildArenaMap();
+    void preloadEnemyGlbAssets(['scout', 'soldier']).then(() => {
+      this.waveOneAssetsSettled = true;
+    });
+    this.arena = buildArenaMap(() => {
+      this.arenaAssetsSettled = true;
+      this.renderer.shadowMap.needsUpdate = true;
+    });
+    this.renderer.shadowMap.needsUpdate = true;
     syncWorldColliders(this.arena.colliders);
     void initSimWasm();
     this.scene.add(this.arena.root);
@@ -314,7 +322,7 @@ export class HeavyArenaGame {
     this.sound.applySettings(this.settings);
     this.sound.setMuted(true);
 
-    this.enemies = new EnemyManager(this.scene);
+    this.enemies = new EnemyManager(this.scene, this.arena.colliders);
     this.effects = new CombatEffects(this.scene);
 
     this.hud = new HudController(hudRoot, this.settings, {
@@ -344,9 +352,6 @@ export class HeavyArenaGame {
     this.canvas.addEventListener('webglcontextlost', this.handleContextLost, false);
     this.canvas.addEventListener('webglcontextrestored', this.handleContextRestored, false);
 
-    // Eliminate first-shot / first-spawn shader compilation + buffer upload stutter:
-    // compile the whole scene (arena + pooled enemy rigs & projectile kinds + VFX), then
-    // pre-render the viewmodel once. All of this happens before the first visible frame.
     try {
       this.camera.position.set(0, 120, 0);
       this.camera.updateMatrixWorld(true);
@@ -355,9 +360,7 @@ export class HeavyArenaGame {
       this.renderer.compile(this.scene, this.camera);
       this.viewmodel.render(this.renderer, true);
       this.renderer.clear();
-    } catch {
-      // Warm-up is best-effort; never block startup.
-    }
+    } catch {}
 
     // Push initial HUD snapshot & start loop
     this.hud.update(this.buildHudSnapshot());
@@ -365,6 +368,9 @@ export class HeavyArenaGame {
     this.rafId = requestAnimationFrame(this.loop);
   }
 
+  private laterWavesRequested = false;
+  private arenaAssetsSettled = false;
+  private waveOneAssetsSettled = false;
   private benchMode: 'initial' | 'combat' | 'lineup' | null = null;
   private benchSimMs = 0;
   private benchRenderMs = 0;
@@ -565,9 +571,9 @@ export class HeavyArenaGame {
     this.renderer.shadowMap.type =
       quality === 'high' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
     this.arena.setShadowQuality?.(quality);
+    this.renderer.shadowMap.needsUpdate = true;
 
     if (shadowTypeChanged) {
-      // Shadow define / type changes require shader programs to be rebuilt once.
       this.scene.traverse((obj) => {
         const mesh = obj as THREE.Mesh;
         if (!mesh.isMesh) return;
@@ -708,6 +714,11 @@ export class HeavyArenaGame {
       this.renderer.render(this.scene, this.camera);
       if (this.mode === 'playing' || this.mode === 'paused') {
         this.viewmodel.render(this.renderer, this.settings.drawViewmodel && this.benchMode !== 'lineup');
+      }
+      if (!this.laterWavesRequested && this.mode === 'playing' &&
+          this.arenaAssetsSettled && this.waveOneAssetsSettled) {
+        this.laterWavesRequested = true;
+        setTimeout(prefetchLaterEnemyWaves, 0);
       }
       const renderMs = performance.now() - renderStartMs;
       if (this.benchMode) {

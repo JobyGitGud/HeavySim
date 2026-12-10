@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { preloadEnemyGlbAsset } from './glbAssets';
 import { TF2 } from '../constants/tf2';
 import type {
   BulletHitResult,
@@ -272,6 +273,39 @@ const _bulletHit: BulletHitResult = {
 };
 const _flashColor = new THREE.Color(0xfff4d6);
 const _zeroColor = new THREE.Color(0x000000);
+const CONTACT_SHADOW_CAPACITY = 11;
+const CONTACT_SHADOW_MAX_HEIGHT = 180;
+const shadowDown = new THREE.Vector3(0, -1, 0);
+const shadowUp = new THREE.Vector3(0, 1, 0);
+
+function createContactShadows() {
+  const geometry = new THREE.CircleGeometry(1, 16).rotateX(-Math.PI / 2);
+  geometry.setAttribute('shadowOpacity', new THREE.InstancedBufferAttribute(
+    new Float32Array(CONTACT_SHADOW_CAPACITY), 1
+  ).setUsage(THREE.DynamicDrawUsage));
+  const material = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    vertexShader: `
+      attribute float shadowOpacity;
+      varying float opacity;
+      varying vec2 disc;
+      void main() {
+        opacity = shadowOpacity;
+        disc = uv * 2.0 - 1.0;
+        gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      varying float opacity;
+      varying vec2 disc;
+      void main() {
+        gl_FragColor = vec4(0.0, 0.0, 0.0, opacity * (1.0 - smoothstep(0.0, 1.0, length(disc))));
+      }
+    `,
+  });
+  return new THREE.InstancedMesh(geometry, material, CONTACT_SHADOW_CAPACITY);
+}
 
 function getRampSurfaceY(ramp: RampCollider, x: number, z: number): number {
   let t = 0;
@@ -334,6 +368,10 @@ function shuffleInPlace<T>(arr: T[]): void {
 
 export class EnemyManager {
   private readonly scene: THREE.Scene;
+  private readonly contactShadows = createContactShadows();
+  private readonly shadowTransform = new THREE.Object3D();
+  private readonly bolts = new THREE.InstancedMesh(BOLT_GEO, new THREE.MeshBasicMaterial(), 128);
+  private readonly requestedAssets = new Set<EnemyClassId>();
   private readonly enemyRoot = new THREE.Group();
   private readonly projectileRoot = new THREE.Group();
 
@@ -367,12 +405,24 @@ export class EnemyManager {
   private readonly toPlayerZScratch: number[] = [];
   private readonly rayEnemyScratch: EnemyEntity[] = [];
 
-  constructor(scene: THREE.Scene) {
+  constructor(scene: THREE.Scene, private readonly colliders: MapCollider[]) {
     this.scene = scene;
-    this.scene.add(this.enemyRoot);
-    this.scene.add(this.projectileRoot);
+    for (const mesh of [this.contactShadows, this.bolts]) {
+      mesh.count = 0;
+      mesh.frustumCulled = false;
+      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    }
+    this.projectileRoot.add(this.bolts);
+    this.scene.add(this.enemyRoot, this.contactShadows, this.projectileRoot);
     this.prepareWave(1);
-    void preloadEnemyGlbAssets((classId) => this.upgradeClassToGlb(classId));
+  }
+
+  private requestEnemyAsset(classId: EnemyClassId): void {
+    if (hasEnemyGlbAsset(classId) || this.requestedAssets.has(classId)) return;
+    this.requestedAssets.add(classId);
+    void preloadEnemyGlbAsset(classId).then(loaded => {
+      if (this.requestedAssets.delete(classId) && loaded) this.upgradeClassToGlb(classId);
+    });
   }
 
   private upgradeClassToGlb(classId: EnemyClassId): void {
@@ -415,6 +465,8 @@ export class EnemyManager {
       this.cleanupProjectile(proj);
     }
     this.projectiles.length = 0;
+    this.bolts.count = 0;
+    this.contactShadows.count = 0;
 
     this.nextEnemyId = 1;
     this.wave = 1;
@@ -426,8 +478,13 @@ export class EnemyManager {
 
   dispose(): void {
     this.reset();
-    this.scene.remove(this.enemyRoot);
-    this.scene.remove(this.projectileRoot);
+    this.requestedAssets.clear();
+    this.scene.remove(this.enemyRoot, this.contactShadows, this.projectileRoot);
+    this.contactShadows.geometry.dispose();
+    this.contactShadows.material.dispose();
+    this.contactShadows.dispose();
+    this.bolts.material.dispose();
+    this.bolts.dispose();
     for (const rigs of this.rigPool.values()) {
       for (const rig of rigs) this.disposeRig(rig);
       rigs.length = 0;
@@ -518,6 +575,8 @@ export class EnemyManager {
   }
 
   public interpolateVisuals(alpha: number, renderDt: number, playerEyePos: THREE.Vector3): void {
+    const opacity = this.contactShadows.geometry.getAttribute('shadowOpacity');
+    let shadowCount = 0;
     const t = Math.max(0, Math.min(1, alpha));
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
@@ -534,10 +593,34 @@ export class EnemyManager {
       while (yawDelta < -Math.PI) yawDelta += Math.PI * 2;
       e.rig.group.rotation.set(0, startYaw + yawDelta * t, 0);
       this.animateEnemyRig(e, renderDt, playerEyePos);
+      const position = e.rig.group.position;
+      const floor = raycastColliders(
+        _vA.copy(position).addScaledVector(shadowUp, 0.5),
+        shadowDown, CONTACT_SHADOW_MAX_HEIGHT, this.colliders
+      );
+      if (floor && floor.normal.y > 0 && shadowCount < CONTACT_SHADOW_CAPACITY) {
+        const height = Math.max(0, position.y - floor.point.y);
+        const fade = 1 - height / CONTACT_SHADOW_MAX_HEIGHT;
+        const radius = e.spec.radius * (1.35 - fade * 0.25);
+        const transform = this.shadowTransform;
+        transform.position.copy(floor.point).addScaledVector(floor.normal, 0.45);
+        transform.quaternion.setFromUnitVectors(shadowUp, floor.normal);
+        transform.scale.set(radius, 1, radius * 0.78);
+        transform.updateMatrix();
+        this.contactShadows.setMatrixAt(shadowCount, transform.matrix);
+        opacity.setX(shadowCount++, 0.62 * fade * fade);
+      }
       if (e.rig.healthBarGroup.visible) {
         e.rig.healthBarGroup.lookAt(playerEyePos);
       }
     }
+    this.contactShadows.count = shadowCount;
+    if (shadowCount > 0) {
+      this.contactShadows.instanceMatrix.needsUpdate = true;
+      opacity.needsUpdate = true;
+    }
+
+    let boltCount = 0;
     for (let i = 0; i < this.projectiles.length; i++) {
       const p = this.projectiles[i];
       p.mesh.position.set(
@@ -545,6 +628,19 @@ export class EnemyManager {
         p.prevPos.y + (p.pos.y - p.prevPos.y) * t,
         p.prevPos.z + (p.pos.z - p.prevPos.z) * t
       );
+      if (p.mesh instanceof THREE.Mesh && p.mesh.geometry === BOLT_GEO) {
+        p.mesh.visible = boltCount >= this.bolts.instanceMatrix.count;
+        if (!p.mesh.visible) {
+          p.mesh.updateMatrix();
+          this.bolts.setMatrixAt(boltCount, p.mesh.matrix);
+          this.bolts.setColorAt(boltCount++, p.mesh.material.color);
+        }
+      }
+    }
+    this.bolts.count = boltCount;
+    if (boltCount && this.bolts.instanceColor) {
+      this.bolts.instanceMatrix.needsUpdate = true;
+      this.bolts.instanceColor.needsUpdate = true;
     }
   }
 
@@ -977,6 +1073,7 @@ export class EnemyManager {
       }
       this.clearStickyJumpVisual(bestEnemy);
       if (bestEnemy.rig.animParts.muzzleGlow) {
+        bestEnemy.rig.animParts.muzzleGlow.visible = false;
         (bestEnemy.rig.animParts.muzzleGlow.material as THREE.MeshBasicMaterial).opacity = 0;
       }
       if (bestEnemy.rig.skelAnim && !isLaunch) {
@@ -1191,6 +1288,7 @@ export class EnemyManager {
   }
 
   private spawnEnemy(classId: EnemyClassId, sp: SpawnPoint): void {
+    this.requestEnemyAsset(classId);
     const spec = ENEMY_SPECS[classId];
     const rig = this.acquireRig(classId);
     rig.group.position.set(sp.x, sp.y, sp.z);
@@ -2300,6 +2398,7 @@ export class EnemyManager {
       });
       if (enemy.rig.animParts.muzzleGlow) {
         const glowMat = enemy.rig.animParts.muzzleGlow.material as THREE.MeshBasicMaterial;
+        enemy.rig.animParts.muzzleGlow.visible = enemy.weaponKick > 0.55;
         glowMat.opacity = enemy.weaponKick > 0.55 ? ((enemy.weaponKick - 0.55) / 0.45) * 0.92 : 0;
       }
       return;
@@ -3406,7 +3505,7 @@ export class EnemyManager {
       const mat = enemy.rig.hitFlashMeshes[i].material as THREE.MeshStandardMaterial;
       if (intensity > 0.01) {
         mat.emissive.copy(_flashColor);
-        mat.emissiveIntensity = intensity * 0.85;
+        mat.emissiveIntensity = intensity * 0.28;
       } else {
         mat.emissive.copy(_zeroColor);
         mat.emissiveIntensity = 0;
@@ -3454,6 +3553,7 @@ export class EnemyManager {
     }
     if (!pooled) {
       const rig = createEnemyModel(classId);
+      if (!rig.isGlb) rig.group.traverse(obj => { obj.castShadow = false; });
       this.rigTorsoRestY.set(rig, rig.animParts.torso.position.y);
       return rig;
     }
@@ -3500,23 +3600,10 @@ export class EnemyManager {
     });
   }
 
-  /**
-   * Pre-builds one rig + one projectile of every kind, makes them briefly visible and runs
-   * renderer.compile so no shader/program/buffer upload happens mid-combat.
-   */
   prewarm(renderer: THREE.WebGLRenderer, camera: THREE.Camera): void {
-    const classes: EnemyClassId[] = ['scout', 'soldier', 'pyro', 'demoman', 'heavy', 'medic'];
     const kinds: ProjectileKind[] = ['rocket', 'pipe', 'sticky', 'flame', 'pellet', 'bullet', 'pistol', 'syringe'];
-    const tmpRigs: EnemyModelRig[] = [];
     const tmpProjs: EnemyProjectile[] = [];
 
-    for (const id of classes) {
-      const rig = this.acquireRig(id);
-      rig.group.position.set(0, -5000, 0);
-      rig.healthBarGroup.visible = true;
-      this.enemyRoot.add(rig.group);
-      tmpRigs.push(rig);
-    }
     for (const kind of kinds) {
       const p = this.createProjectile(kind);
       p.mesh.position.set(0, -5000, 0);
@@ -3526,15 +3613,8 @@ export class EnemyManager {
 
     try {
       renderer.compile(this.scene, camera);
-    } catch {
-      // Warm-up is best effort only.
-    }
+    } catch {}
 
-    for (let i = 0; i < tmpRigs.length; i++) {
-      const rig = tmpRigs[i];
-      rig.healthBarGroup.visible = false;
-      this.cleanupEnemyModel({ classId: classes[i], rig } as EnemyEntity);
-    }
     for (const p of tmpProjs) {
       this.projectileRoot.remove(p.mesh);
       let pool = this.projectilePool.get(p.kind);
