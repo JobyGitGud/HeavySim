@@ -187,8 +187,24 @@ launchButtons.forEach((btn) => {
   });
 });
 
+function exposeBenchmark(): void {
+  enterArena('settings');
+  const arena = game;
+  if (!arena) throw new Error('Benchmark renderer unavailable');
+  Object.defineProperty(window, '__HEAVYSIM_BENCH__', {
+    value: Object.freeze({
+      ready: arena.prepareBenchmark(),
+      startCombatBench: () => arena.startCombatBench(),
+      showLineupBench: () => arena.showLineupBench(),
+      getStats: () => arena.getBenchmarkStats(),
+    }),
+  });
+}
+
 const params = new URLSearchParams(window.location.search);
-if (!landingEl || params.get('play') === '1' || window.location.hash === '#play') {
+if (params.get('bench') === '1') {
+  exposeBenchmark();
+} else if (!landingEl || params.get('play') === '1' || window.location.hash === '#play') {
   enterArena('play');
 } else if (params.get('settings') === '1' || window.location.hash === '#settings') {
   enterArena('settings');

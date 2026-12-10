@@ -21,6 +21,7 @@ import { MinigunViewmodel } from './weapons/viewmodel';
 import { buildArenaMap } from './map/arena';
 import { SoundEngine } from './audio/soundEngine';
 import { EnemyManager, type EnemyManagerCallbacks } from './enemies/enemyManager';
+import { hasEnemyGlbAsset } from './enemies/models';
 import { CombatEffects } from './combat/effects';
 import { HudController } from './ui/hud';
 import { loadSettings, saveSettings } from './ui/settingsStore';
@@ -364,6 +365,64 @@ export class HeavyArenaGame {
     this.rafId = requestAnimationFrame(this.loop);
   }
 
+  private benchMode: 'initial' | 'combat' | 'lineup' | null = null;
+  private benchSimMs = 0;
+  private benchRenderMs = 0;
+  private benchFrameMs = 0;
+
+  async prepareBenchmark(): Promise<void> {
+    const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    const deadline = performance.now() + 120000;
+    while (!hasEnemyGlbAsset('scout') || !hasEnemyGlbAsset('soldier') ||
+      !this.arena.root.getObjectByName('playable-static-baked') || !this.viewmodel.modelReady) {
+      if (performance.now() > deadline) throw new Error('Benchmark assets failed to become playable');
+      await nextFrame();
+    }
+    this.physics.reset({ x: 640, y: 0, z: 405, facingYaw: 0 });
+    this.physics.getEyePosition(this.currEyePos);
+    this.prevEyePos.copy(this.currEyePos);
+    this.input.setAngles(0, -0.12);
+    this.sound.unlock();
+    this.sound.setMuted(false);
+    await this.enemies.arrangeBenchmark(1, this.camera.aspect);
+    this.mode = 'playing';
+    this.benchMode = 'initial';
+    this.renderer.info.autoReset = false;
+    await nextFrame();
+    performance.mark('first-playable');
+  }
+
+  async startCombatBench(): Promise<void> {
+    await this.enemies.arrangeBenchmark(11, this.camera.aspect);
+    this.benchMode = 'combat';
+    this.simAccumulator = 0;
+    this.elapsedSec = 0;
+    this.runDurationSec = 0;
+    this.minigun.reset();
+    this.minigun.spinProgress = 1;
+    this.effects.reset();
+  }
+
+  async showLineupBench(): Promise<void> {
+    await this.enemies.arrangeBenchmark(6, this.camera.aspect);
+    this.benchMode = 'lineup';
+    this.effects.reset();
+    this.enemies.interpolateVisuals(1, 1 / 60, this.currEyePos);
+    this.camera.position.copy(this.currEyePos);
+    this.camera.rotation.set(-0.15, 0, 0, 'YXZ');
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+  }
+
+  getBenchmarkStats() {
+    const { render, memory } = this.renderer.info;
+    return {
+      calls: render.calls, triangles: render.triangles, geometries: memory.geometries,
+      textures: memory.textures, enemies: this.enemies.getActiveCount(),
+      visible: this.enemies.benchmarkVisible(this.camera), shots: this.shotsFired,
+      simMs: this.benchSimMs, renderMs: this.benchRenderMs, frameMs: this.benchFrameMs,
+    };
+  }
+
   public startNewRun(): void {
     this.sound.unlock();
     this.sound.applySettings(this.settings);
@@ -582,7 +641,7 @@ export class HeavyArenaGame {
 
     const rawDt = (nowMs - this.lastFrameMs) / 1000;
     this.lastFrameMs = nowMs;
-    const dt = Math.min(Math.max(rawDt, 0.0005), 0.05);
+    const dt = this.benchMode ? 1 / 30 : Math.min(Math.max(rawDt, 0.0005), 0.05);
     this.elapsedSec += dt;
 
     // Rolling FPS (smoothed, refreshed ~4x/sec; uses un-clamped frame time)
@@ -596,7 +655,7 @@ export class HeavyArenaGame {
     }
 
     const frameStartMs = performance.now();
-    if (this.mode === 'playing') {
+    if (this.mode === 'playing' && this.benchMode !== 'lineup') {
       const simStartMs = performance.now();
       this.simAccumulator = Math.min(
         this.simAccumulator + dt,
@@ -608,6 +667,10 @@ export class HeavyArenaGame {
         this.prevEyePos.copy(this.currEyePos);
         this.enemies.capturePrevTransforms();
         this.stepSimulation(SIM_FIXED_DT);
+        if (this.benchMode) {
+          this.enemies.holdBenchmarkFormation();
+          this.hp = TF2.MAX_HP;
+        }
         this.physics.getEyePosition(this.currEyePos);
         this.simAccumulator -= SIM_FIXED_DT;
         ticks++;
@@ -622,6 +685,7 @@ export class HeavyArenaGame {
           : 1;
       this.updateRenderVisuals(dt, alpha);
       const simMs = performance.now() - simStartMs;
+      if (this.benchMode) this.benchSimMs = simMs;
       this.simMsAvg = this.simMsAvg > 0 ? this.simMsAvg * 0.9 + simMs * 0.1 : simMs;
     } else if (this.mode === 'menu') {
       this.updateMenuCamera(dt);
@@ -639,12 +703,17 @@ export class HeavyArenaGame {
     }
     if (shouldRender && !this.contextLost) {
       const renderStartMs = performance.now();
+      if (this.benchMode) this.renderer.info.reset();
       this.renderer.clear();
       this.renderer.render(this.scene, this.camera);
       if (this.mode === 'playing' || this.mode === 'paused') {
-        this.viewmodel.render(this.renderer, this.settings.drawViewmodel);
+        this.viewmodel.render(this.renderer, this.settings.drawViewmodel && this.benchMode !== 'lineup');
       }
       const renderMs = performance.now() - renderStartMs;
+      if (this.benchMode) {
+        this.benchRenderMs = renderMs;
+        this.benchFrameMs = rawDt * 1000;
+      }
       this.renderMsAvg = this.renderMsAvg > 0 ? this.renderMsAvg * 0.9 + renderMs * 0.1 : renderMs;
     }
 
@@ -730,7 +799,7 @@ export class HeavyArenaGame {
 
     const didFireVolley = this.minigun.update(
       dt,
-      inputState.fire,
+      this.benchMode === 'combat' || inputState.fire,
       inputState.altFire,
       (spreadRatio, rampProgress) => this.fireMinigunVolley(spreadRatio, rampProgress)
     );
