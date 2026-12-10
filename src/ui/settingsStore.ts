@@ -43,7 +43,7 @@ function readGraphicsQuality(val: unknown, fallback: GraphicsQuality): GraphicsQ
 }
 
 function readCrosshairColor(val: unknown, fallback: string): string {
-  if (typeof val === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(val.trim())) {
+  if (typeof val === 'string' && /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(val.trim())) {
     return val.trim();
   }
   return fallback;

@@ -1,3 +1,4 @@
+import { TF2 } from '../../src/constants/tf2';
 import { sha256Hex } from './crypto';
 import type { RunSubmissionPayload, WaveCheckpoint } from './types';
 
@@ -91,7 +92,7 @@ function sanitizeCheckpoints(raw: unknown): WaveCheckpoint[] {
     const item = raw[i] as Record<string, unknown> | null;
     if (!item || typeof item !== 'object') continue;
     list.push({
-      wave: toBoundedInt(item.wave, 1, 500),
+      wave: typeof item.wave === 'number' && Number.isSafeInteger(item.wave) ? item.wave : 0,
       elapsedSec: Math.round(toBoundedFloat(item.elapsedSec, 0, 86400) * 10) / 10,
       kills: toBoundedInt(item.kills, 0, 50000),
       damage: toBoundedInt(item.damage, 0, 50000000),
@@ -125,8 +126,16 @@ export async function evaluateRunAntiCheat(
     shotsFired > 0 ? Math.round((Math.min(shotsHit, shotsFired) / shotsFired) * 1000) / 10 : 0;
   const avgDps = durationSec > 0.5 ? Math.round((totalDamage / durationSec) * 10) / 10 : 0;
 
+  if (!Number.isSafeInteger(payload.wave) || payload.wave < 1) {
+    flags.push('wave_out_of_range');
+  }
+
   if (wave > 250) {
     flags.push('wave_exceeds_ceiling');
+  }
+
+  if (!Number.isFinite(payload.durationSec) || payload.durationSec < 0) {
+    flags.push('duration_invalid');
   }
 
   if (shotsHit > shotsFired) {
@@ -156,6 +165,12 @@ export async function evaluateRunAntiCheat(
   const maxAllowedDamage = Math.ceil(shotsHit * 14.5 + 30);
   if (totalDamage > maxAllowedDamage) {
     flags.push('damage_per_hit_exceeded');
+  }
+
+  const maxVolleys = 1 + Math.ceil((durationSec + 0.05) / TF2.MINIGUN_FIRE_INTERVAL);
+  const maxDamagePerVolley = TF2.MINIGUN_BULLETS_PER_SHOT * TF2.MINIGUN_BASE_DAMAGE * TF2.MINIGUN_MAX_RAMPUP;
+  if (totalDamage > Math.round(maxVolleys * maxDamagePerVolley)) {
+    flags.push('damage_rate_exceeded');
   }
 
   if (kills > 0 && totalDamage < kills * 75) {
@@ -188,7 +203,6 @@ export async function evaluateRunAntiCheat(
     flags.push('missing_wave_checkpoints');
   }
 
-  let prevWave = 0;
   let prevElapsed = 0;
   let prevKills = 0;
   let prevDamage = 0;
@@ -196,8 +210,11 @@ export async function evaluateRunAntiCheat(
   let prevHits = 0;
   for (let i = 0; i < checkpoints.length; i++) {
     const cp = checkpoints[i];
+    if (cp.wave !== i + 1 || cp.wave > wave) {
+      flags.push('checkpoint_wave_mismatch');
+      break;
+    }
     if (
-      cp.wave <= prevWave ||
       cp.elapsedSec < prevElapsed ||
       cp.kills < prevKills ||
       cp.damage < prevDamage ||
@@ -213,8 +230,8 @@ export async function evaluateRunAntiCheat(
     const waveDeltaDmg = cp.damage - prevDamage;
     const waveDeltaTime = cp.elapsedSec - prevElapsed;
     const expectedWaveEnemies = waveEnemyCount(cp.wave);
-    if (waveDeltaKills > expectedWaveEnemies + 2) {
-      flags.push('checkpoint_wave_kills_exceeded');
+    if (waveDeltaKills !== expectedWaveEnemies) {
+      flags.push('checkpoint_wave_kills_mismatch');
       break;
     }
     if (waveDeltaDmg > Math.ceil(waveDeltaHits * 14.5 + 35)) {
@@ -225,7 +242,6 @@ export async function evaluateRunAntiCheat(
       flags.push('checkpoint_wave_duration_too_short');
       break;
     }
-    prevWave = cp.wave;
     prevElapsed = cp.elapsedSec;
     prevKills = cp.kills;
     prevDamage = cp.damage;

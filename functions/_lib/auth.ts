@@ -60,7 +60,11 @@ export function guestTagForId(guestId: string): string {
 }
 
 export function stripGuestTag(name: string): string {
-  return name.replace(/\s*#\d{4}$/, '').trim();
+  let base = name.trim();
+  while (/^#\d{4}$/.test(base.slice(-5))) {
+    base = base.slice(0, -5).trimEnd();
+  }
+  return base;
 }
 
 export function sanitizeGuestBaseName(input: unknown): string | null {
@@ -71,8 +75,8 @@ export function sanitizeGuestBaseName(input: unknown): string | null {
       .replace(/\s+/g, ' ')
       .trim()
   );
-  if (cleaned.length < 2) return null;
-  return cleaned.slice(0, 15).trim();
+  const base = stripGuestTag(cleaned.slice(0, 15));
+  return base.length >= 2 ? base : null;
 }
 
 export function formatGuestDisplayName(input: unknown, guestId: string): string {
