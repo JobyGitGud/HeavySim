@@ -14,6 +14,7 @@ import type {
   KillfeedEntry,
 } from './types';
 import { PlayerInput, toggleDocumentFullscreen } from './engine/input';
+import { effectiveRefreshCapHz, FramePacer, RefreshRateDetector } from './engine/refreshRate';
 import { PlayerPhysics } from './engine/physics';
 import { initSimWasm, raycastWorldSim, syncWorldColliders, type SimRayHit } from './engine/simWasm';
 import { MinigunController, sampleSpreadDirection } from './weapons/minigun';
@@ -154,6 +155,9 @@ export class HeavyArenaGame {
   private runWaveCheckpoints: WaveCheckpoint[] = [];
   private runSessionPromise: Promise<RunSessionInfo | null> | null = null;
   private runSubmitted = false;
+  private readonly refreshDetector = new RefreshRateDetector();
+  private readonly framePacer = new FramePacer();
+  private lastRafMs: number | null = null;
   private lastFrameMs = 0;
   private rafId = 0;
   private menuOrbitAngle = 0;
@@ -521,6 +525,7 @@ export class HeavyArenaGame {
   }
 
   private handleSettingsChange(next: GameSettings): void {
+    if (next.refreshRate !== this.settings.refreshRate) this.framePacer.reset();
     this.settings = { ...next };
     saveSettings(this.settings);
     this.input.setSensitivity(this.settings.sensitivity);
@@ -645,12 +650,24 @@ export class HeavyArenaGame {
     if (this.disposed) return;
     this.rafId = requestAnimationFrame(this.loop);
 
+    if (this.lastRafMs !== null) {
+      const previousHz = this.refreshDetector.getDetectedHz();
+      const wasDetected = this.refreshDetector.hasDetection();
+      const detectedHz = this.refreshDetector.sample(nowMs - this.lastRafMs);
+      const detected = this.refreshDetector.hasDetection();
+      if (detectedHz !== previousHz || detected !== wasDetected) {
+        this.hud.setDetectedRefreshRate(detectedHz, detected);
+      }
+    }
+    this.lastRafMs = nowMs;
+    if (!this.benchMode && (this.mode === 'playing' || this.mode === 'menu')) {
+      if (!this.framePacer.shouldRender(nowMs, this.settings.refreshRate)) return;
+    }
     const rawDt = (nowMs - this.lastFrameMs) / 1000;
     this.lastFrameMs = nowMs;
     const dt = this.benchMode ? 1 / 30 : Math.min(Math.max(rawDt, 0.0005), 0.05);
     this.elapsedSec += dt;
 
-    // Rolling FPS (smoothed, refreshed ~4x/sec; uses un-clamped frame time)
     this.fpsFrames++;
     this.fpsAccumSec += Math.min(Math.max(rawDt, 0), 1);
     if (this.fpsAccumSec >= FPS_SAMPLE_INTERVAL_SEC) {
@@ -730,15 +747,18 @@ export class HeavyArenaGame {
 
     const totalFrameMs = performance.now() - frameStartMs;
     this.frameMsAvg = this.frameMsAvg > 0 ? this.frameMsAvg * 0.9 + totalFrameMs * 0.1 : totalFrameMs;
-    (window as unknown as { __heavysimPerf?: { fps: number; frameMs: number; simMs: number; renderMs: number } }).__heavysimPerf = {
+    const snapshot = this.buildHudSnapshot();
+    const perf = {
       fps: Math.round(this.fps),
       frameMs: Math.round(this.frameMsAvg * 100) / 100,
       simMs: Math.round(this.simMsAvg * 100) / 100,
       renderMs: Math.round(this.renderMsAvg * 100) / 100,
+      detectedHz: snapshot.detectedRefreshHz,
+      refreshCap: snapshot.targetRefreshHz,
     };
+    (window as Window & { __heavysimPerf?: typeof perf }).__heavysimPerf = perf;
 
-    // Update HUD & projected floating damage numbers
-    this.hud.update(this.buildHudSnapshot());
+    this.hud.update(snapshot);
     if (this.mode === 'playing' || this.mode === 'paused') {
       this.hud.updateDamageNumbers(
         this.effects.getDamageNumbers(),
@@ -1208,7 +1228,6 @@ export class HeavyArenaGame {
     return sum / DPS_WINDOW_SEC;
   }
 
-  /** Fills (and returns) one persistent snapshot object: zero allocations per frame. */
   private buildHudSnapshot(): HudSnapshot {
     const waveInfo = this.enemies.getWaveInfo();
     let s = this.hudSnap;
@@ -1276,6 +1295,8 @@ export class HeavyArenaGame {
     s.recentDps = Math.round(this.computeRecentDps());
     s.rawInputActive = this.input.isRawInput();
     s.fps = Math.round(this.fps);
+    s.detectedRefreshHz = this.refreshDetector.getDetectedHz();
+    s.targetRefreshHz = effectiveRefreshCapHz(this.settings.refreshRate, s.detectedRefreshHz);
     s.frameMs = this.frameMsAvg;
     s.simMs = this.simMsAvg;
     s.renderMs = this.renderMsAvg;

@@ -10,7 +10,8 @@ import type {
   KillfeedEntry,
   MinigunState,
 } from '../types';
-import { sanitizeSettings } from './settingsStore';
+import { computeFpsStatusLevel, SELECTABLE_REFRESH_RATES } from '../engine/refreshRate';
+import { readRefreshRate, sanitizeSettings } from './settingsStore';
 import {
   getCachedMe,
   loadSavedCallsign,
@@ -219,6 +220,11 @@ export class HudController {
   private fpsValEl!: HTMLSpanElement;
   private gfxBtns: HTMLButtonElement[] = [];
   private gfxHintEl!: HTMLElement;
+  private refreshButtons: HTMLButtonElement[] = [];
+  private refreshReadout!: HTMLElement;
+  private refreshHint!: HTMLElement;
+  private detectedHz = 60;
+  private refreshDetected = false;
 
   // Bottom-left Health
   private hpPanelEl!: HTMLDivElement;
@@ -330,6 +336,7 @@ export class HudController {
   private lastDps = -1;
   private lastRawKey = '';
   private lastFps = -1;
+  private lastTargetHz = -1;
   private lastFpsLevel = 0;
   private lastHpFill = '';
   private lastHealOpacity = '';
@@ -371,6 +378,10 @@ export class HudController {
     const gfxButtonsHtml = GRAPHICS_QUALITY_OPTIONS.map(
       (g) =>
         `<button type="button" class="ch-style-btn" data-gfx-quality="${g.id}" title="${g.hint}">${g.label}</button>`
+    ).join('');
+
+    const refreshButtonsHtml = ['auto', ...SELECTABLE_REFRESH_RATES].map(rate =>
+      `<button type="button" class="ch-style-btn" data-refresh-rate="${rate}">${rate === 'auto' ? 'Auto' : `${rate} Hz`}</button>`
     ).join('');
 
     const swatchesHtml = CROSSHAIR_SWATCHES.map(
@@ -602,6 +613,14 @@ export class HudController {
                   </div>
                   <div class="gfx-quality-hint" data-el="gfx-hint"></div>
                 </div>
+                <div class="setting-row" role="group" aria-labelledby="refresh-rate-label">
+                  <div class="setting-label-line">
+                    <label id="refresh-rate-label">Monitor Refresh Rate</label>
+                    <span class="setting-value-readout" data-el="refresh-readout">Auto (60 Hz)</span>
+                  </div>
+                  <div class="refresh-rate-grid">${refreshButtonsHtml}</div>
+                  <div class="gfx-quality-hint" data-el="refresh-hint"></div>
+                </div>
               </section>
             </div>
 
@@ -787,6 +806,9 @@ export class HudController {
     this.fpsValEl = q('fps-val');
     this.gfxBtns = Array.from(this.root.querySelectorAll<HTMLButtonElement>('[data-gfx-quality]'));
     this.gfxHintEl = q('gfx-hint');
+    this.refreshButtons = Array.from(this.root.querySelectorAll<HTMLButtonElement>('[data-refresh-rate]'));
+    this.refreshReadout = q('refresh-readout');
+    this.refreshHint = q('refresh-hint');
 
     this.hpPanelEl = q('hp-panel');
     this.hpCrossFillEl = q('hp-cross-fill');
@@ -870,7 +892,6 @@ export class HudController {
     this.deathSoundVolSliderEl = q('deathsound-vol-slider');
     this.deathSoundVolReadoutEl = q('deathsound-vol-readout');
 
-    // Pre-allocate pooled Killfeed rows (6 slots)
     const kfContainer = q<HTMLDivElement>('killfeed');
     for (let i = 0; i < 6; i++) {
       const row = document.createElement('div');
@@ -887,7 +908,6 @@ export class HudController {
       this.killfeedSlots.push({ row, killer, victim, lastId: -1, visible: false });
     }
 
-    // Pre-allocate pooled Directional Damage Arcs (8 slots)
     const arcsContainer = q<HTMLDivElement>('dmg-arcs');
     for (let i = 0; i < 8; i++) {
       const el = document.createElement('div');
@@ -897,7 +917,6 @@ export class HudController {
       this.dmgArcSlots.push({ el, active: false, lastOpacity: '', lastTransform: '' });
     }
 
-    // Pre-allocate pooled Floating Damage Number elements (28 slots)
     for (let i = 0; i < 28; i++) {
       this.dmgNumSlots.push(this.createDamageNumberSlot());
     }
@@ -1120,6 +1139,12 @@ export class HudController {
       });
     }
 
+    for (const btn of this.refreshButtons) {
+      this.listen(btn, 'click', () => {
+        this.emitSettingsUpdate({ refreshRate: readRefreshRate(btn.dataset.refreshRate, 'auto') });
+      });
+    }
+
     for (const btn of this.chSwatchBtns) {
       this.listen(btn, 'click', () => {
         const color = btn.dataset.chColor;
@@ -1183,11 +1208,32 @@ export class HudController {
     });
   }
 
+  public setDetectedRefreshRate(hz: number, detected: boolean): void {
+    this.detectedHz = hz;
+    this.refreshDetected = detected;
+    this.updateRefreshReadout();
+  }
+
+  private updateRefreshReadout(): void {
+    const target = this.settings.refreshRate;
+    const hz = this.detectedHz;
+    if (target === 'auto') {
+      this.refreshReadout.textContent = `Auto (${hz} Hz)`;
+      this.refreshHint.textContent = this.refreshDetected
+        ? `Paced to detected ${hz} Hz display (no 60 FPS cap).`
+        : 'Detecting monitor refresh rate from display cadence...';
+    } else {
+      this.refreshReadout.textContent = `${target} Hz`;
+      this.refreshHint.textContent = target <= hz
+        ? `Capping render loop to ${target} Hz (detected ${hz} Hz display).`
+        : `Target ${target} Hz · Browser vsync upper-bounds output at detected ${hz} Hz.`;
+    }
+  }
+
   public applySettings(settings: GameSettings): void {
     const clean = sanitizeSettings(settings);
     this.settings = clean;
 
-    // Update Crosshair visuals (HUD + Menu Preview)
     if (this.lastCrosshairStyle !== clean.crosshairStyle) {
       const svg = getCrosshairSvg(clean.crosshairStyle);
       this.crosshairEl.innerHTML = svg;
@@ -1223,7 +1269,6 @@ export class HudController {
       btn.classList.toggle('is-active', Math.abs(preset - clean.sensitivity) < 0.005);
     }
 
-    // Sync FOV controls & vertical / 16:9 Hor+ readout
     this.fovSliderEl.value = String(clean.fovDesired);
     const vFov = tf2DesiredFovToVerticalFov(clean.fovDesired);
     const hFov16x9 = computeHorizontalFov16x9(vFov);
@@ -1236,7 +1281,6 @@ export class HudController {
     this.batchTextCheckEl.checked = clean.combatTextBatching;
     this.screenShakeCheckEl.checked = clean.screenShake;
 
-    // Sync Crosshair controls
     for (const btn of this.chStyleBtns) {
       btn.classList.toggle('is-active', btn.dataset.chStyle === clean.crosshairStyle);
     }
@@ -1254,12 +1298,17 @@ export class HudController {
       this.killmarkerEl.style.opacity = '0';
     }
 
-    // Sync Graphics Quality selector
     for (const btn of this.gfxBtns) {
       btn.classList.toggle('is-active', btn.dataset.gfxQuality === clean.graphicsQuality);
     }
     const gfxOpt = GRAPHICS_QUALITY_OPTIONS.find((o) => o.id === clean.graphicsQuality);
     this.gfxHintEl.textContent = gfxOpt ? gfxOpt.hint : '';
+    for (const button of this.refreshButtons) {
+      const selected = button.dataset.refreshRate === String(clean.refreshRate);
+      button.classList.toggle('is-active', selected);
+      button.setAttribute('aria-pressed', String(selected));
+    }
+    this.updateRefreshReadout();
 
     this.masterVolSliderEl.value = clean.masterVolume.toFixed(2);
     this.masterVolReadoutEl.textContent = `${Math.round(clean.masterVolume * 100)}%`;
@@ -1280,7 +1329,6 @@ export class HudController {
   }
 
   public update(snapshot: HudSnapshot): void {
-    // 1. Mode / Overlay transitions
     if (this.lastMode !== snapshot.mode) {
       this.lastMode = snapshot.mode;
       const isPlaying = snapshot.mode === 'playing';
@@ -1317,7 +1365,6 @@ export class HudController {
       }
     }
 
-    // Keep Game Over stats fresh if they change during gameover state (cached by key)
     if (snapshot.mode === 'gameover') {
       const goKey = `${snapshot.wave}|${snapshot.kills}|${snapshot.accuracyPct.toFixed(1)}|${Math.round(snapshot.totalDamage)}|${snapshot.bestStreak}|${Math.round(snapshot.score)}`;
       if (this.lastGameoverKey !== goKey) {
@@ -1331,7 +1378,6 @@ export class HudController {
       }
     }
 
-    // 2. Raw Input badge (menu + HUD)
     const rawKey = `${snapshot.rawInputActive ? 1 : 0}:${snapshot.pointerLocked ? 1 : 0}`;
     if (this.lastRawKey !== rawKey) {
       this.lastRawKey = rawKey;
@@ -1353,10 +1399,8 @@ export class HudController {
       }
     }
 
-    // Gameplay HUD is display:none in the main menu: skip all per-frame gameplay DOM work.
     if (snapshot.mode === 'menu') return;
 
-    // 3. Health Cross & Readout
     const hpDisplay = Math.max(0, Math.ceil(snapshot.hp));
     const maxHpDisplay = Math.max(1, Math.round(snapshot.maxHp));
     if (this.lastHp !== hpDisplay) {
@@ -1387,7 +1431,6 @@ export class HudController {
       this.hpPanelEl.classList.toggle('is-overheal', isOverheal);
     }
 
-    // Heal-on-hit pulse
     const healAlpha = Math.max(0, Math.min(1, snapshot.healFlash));
     const healOpacityStr = healAlpha > 0.01 ? healAlpha.toFixed(2) : '0';
     if (this.lastHealOpacity !== healOpacityStr) {
@@ -1402,7 +1445,6 @@ export class HudController {
       }
     }
 
-    // Speed & Crouch
     const speedInt = Math.round(snapshot.speedHU);
     if (this.lastSpeed !== speedInt) {
       this.lastSpeed = speedInt;
@@ -1447,7 +1489,6 @@ export class HudController {
       this.spinStateEl.classList.toggle('is-spun', isSpun);
     }
 
-    // 5. Top-Center Wave, Score & Tracking Telemetry
     const waveText =
       snapshot.waveState === 'intermission'
         ? `NEXT ${Math.max(1, Math.ceil(snapshot.waveIntermissionSec))}s`
@@ -1488,13 +1529,17 @@ export class HudController {
     }
 
     const fpsInt = Math.round(snapshot.fps);
-    if (this.lastFps !== fpsInt) {
+    const targetHz = snapshot.targetRefreshHz ?? snapshot.detectedRefreshHz ?? 60;
+    if (this.lastFps !== fpsInt || this.lastTargetHz !== targetHz) {
+      this.lastTargetHz = targetHz;
       this.lastFps = fpsInt;
       this.fpsValEl.textContent = fpsInt > 0 ? String(fpsInt) : '--';
       if (snapshot.frameMs !== undefined && snapshot.simMs !== undefined && snapshot.renderMs !== undefined) {
-        this.fpsValEl.title = `Frame ${snapshot.frameMs.toFixed(1)}ms (sim ${snapshot.simMs.toFixed(1)}ms · render ${snapshot.renderMs.toFixed(1)}ms)`;
+        this.fpsValEl.title = `Frame ${snapshot.frameMs.toFixed(1)}ms (sim ${snapshot.simMs.toFixed(1)}ms · render ${snapshot.renderMs.toFixed(1)}ms) · ${targetHz} Hz`;
+      } else {
+        this.fpsValEl.title = `${targetHz} Hz`;
       }
-      const level = fpsInt <= 0 ? 0 : fpsInt < 30 ? 2 : fpsInt < 55 ? 1 : 0;
+      const level = computeFpsStatusLevel(fpsInt, targetHz);
       if (this.lastFpsLevel !== level) {
         this.lastFpsLevel = level;
         this.fpsValEl.classList.toggle('is-warn', level === 1);
@@ -1530,10 +1575,8 @@ export class HudController {
       }
     }
 
-    // 7. Directional Damage Indicator Arcs
     this.updateDamageArcs(snapshot);
 
-    // 8. Killfeed Rows
     this.updateKillfeed(snapshot.killfeed);
   }
 

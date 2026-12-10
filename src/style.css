@@ -1215,8 +1215,8 @@ body.is-arena-active {
   cursor: pointer;
 }
 
-/* --- Crosshair Picker --- */
-.crosshair-style-grid {
+.crosshair-style-grid,
+.refresh-rate-grid {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 6px;

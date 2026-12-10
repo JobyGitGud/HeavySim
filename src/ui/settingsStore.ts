@@ -1,3 +1,4 @@
+import { SELECTABLE_REFRESH_RATES, type RefreshRateSetting } from '../engine/refreshRate';
 import { DEFAULT_SETTINGS, type CrosshairStyle, type GameSettings, type GraphicsQuality } from '../types';
 
 export const SETTINGS_STORAGE_KEY = 'tf2_heavy_arena_settings_v1';
@@ -40,6 +41,13 @@ function readGraphicsQuality(val: unknown, fallback: GraphicsQuality): GraphicsQ
     return val as GraphicsQuality;
   }
   return fallback;
+}
+
+export function readRefreshRate(val: unknown, fallback: RefreshRateSetting): RefreshRateSetting {
+  if (typeof val !== 'number' && typeof val !== 'string') return fallback;
+  if (typeof val === 'string' && val.trim().toLowerCase() === 'auto') return 'auto';
+  const hz = Number(val);
+  return SELECTABLE_REFRESH_RATES.find(rate => rate === hz) ?? fallback;
 }
 
 function readCrosshairColor(val: unknown, fallback: string): string {
@@ -153,6 +161,7 @@ export function sanitizeSettings(input: Partial<GameSettings> | null | undefined
     showHitmarker: readBoolean(raw.showHitmarker, DEFAULT_SETTINGS.showHitmarker),
     combatTextBatching: readBoolean(raw.combatTextBatching, DEFAULT_SETTINGS.combatTextBatching),
     screenShake: readBoolean(raw.screenShake, defaultScreenShake()),
+    refreshRate: readRefreshRate(raw.refreshRate, DEFAULT_SETTINGS.refreshRate),
     graphicsQuality: readGraphicsQuality(raw.graphicsQuality, DEFAULT_SETTINGS.graphicsQuality),
   };
 }
