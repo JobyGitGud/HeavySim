@@ -28,8 +28,8 @@ function smooth01(t: number): number {
 /** Real CC0 / CC-BY sample files (see CREDITS.md). */
 const SAMPLE_FILES = {
   minigun_spinup: 'minigun_spinup.mp3',
-  minigun_spin: 'minigun_spin.wav',
-  minigun_fire: 'minigun_fire.wav',
+  minigun_spin: 'minigun_spin.mp3',
+  minigun_fire: 'minigun_fire.mp3',
   minigun_spindown: 'minigun_spindown.mp3',
   rocket_fire: 'rocket_fire.mp3',
   explosion: 'explosion.mp3',
