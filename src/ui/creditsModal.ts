@@ -30,7 +30,7 @@ const CC_BY_CREDITS: ReadonlyArray<AudioCreditEntry> = [
   {
     title: 'Chaingun, pistol, rifle, shotgun shots',
     author: 'Michel Baradari (apollo-music.de)',
-    files: 'minigun_fire.wav, shotgun_fire.mp3',
+    files: 'minigun_fire.mp3, shotgun_fire.mp3',
     sourceUrl: 'https://opengameart.org/content/chaingun-pistol-rifle-shotgun-shots',
     sourceLabel: 'OpenGameArt (shots.mp3)',
     licenseName: 'CC-BY 3.0',
@@ -73,7 +73,7 @@ const CC0_CREDITS: ReadonlyArray<AudioCreditEntry> = [
   {
     title: 'Generator (loop) & (defect) motor loop',
     author: 'YCbCr; qubodup',
-    files: 'minigun_spin.wav, minigun_spinup.mp3, minigun_spindown.mp3',
+    files: 'minigun_spin.mp3, minigun_spinup.mp3, minigun_spindown.mp3',
     sourceUrl: 'https://opengameart.org/content/generator-loop',
     sourceLabel: 'OpenGameArt (CC0)',
     licenseName: 'CC0 1.0',

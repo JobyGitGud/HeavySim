@@ -11,7 +11,7 @@ Source pages are on OpenGameArt.org (files fetched from `https://opengameart.org
 
 | Output file(s) | Original | Author | Source page / file |
 |---|---|---|---|
-| `minigun_fire.wav`, `shotgun_fire.mp3` | "Chaingun, pistol, rifle, shotgun shots" (chaingun & shotgun segments) | Michel Baradari (apollo-music.de) | https://opengameart.org/content/chaingun-pistol-rifle-shotgun-shots — `shots.mp3` |
+| `minigun_fire.mp3`, `shotgun_fire.mp3` | "Chaingun, pistol, rifle, shotgun shots" (chaingun & shotgun segments) | Michel Baradari (apollo-music.de) | https://opengameart.org/content/chaingun-pistol-rifle-shotgun-shots — `shots.mp3` |
 | `rocket_fire.mp3`, `grenade_fire.mp3` | "4 projectile launches" (segments) | Michel Baradari | https://opengameart.org/content/4-projectile-launches — `la.mp3` |
 | `explosion.mp3` | "2 High Quality Explosions" (first explosion) | Michel Baradari | https://opengameart.org/content/2-high-quality-explosions — `exp.mp3` |
 | `medkit.mp3` | "Life Pickup (Yo Frankie!)" | Blender Foundation (Yo Frankie! project) | https://opengameart.org/content/life-pickup-yo-frankie — `life_pickup_0.mp3` |
@@ -20,7 +20,7 @@ Source pages are on OpenGameArt.org (files fetched from `https://opengameart.org
 
 | Output file(s) | Original | Author | Source page / file |
 |---|---|---|---|
-| `minigun_spin.wav`, `minigun_spinup.mp3`, `minigun_spindown.mp3` | "Generator (loop)" (pitched ~1.7x) mixed with "(defect) motor loop" (pitched ~1.25x); spin-up / spin-down are variable-rate sweeps of that loop | YCbCr; qubodup | https://opengameart.org/content/generator-loop — `loop_generator_1.mp3`; https://opengameart.org/content/defect-motor-loop — `fan_interval.wav` |
+| `minigun_spin.mp3`, `minigun_spinup.mp3`, `minigun_spindown.mp3` | "Generator (loop)" (pitched ~1.7x) mixed with "(defect) motor loop" (pitched ~1.25x); spin-up / spin-down are variable-rate sweeps of that loop | YCbCr; qubodup | https://opengameart.org/content/generator-loop — `loop_generator_1.mp3`; https://opengameart.org/content/defect-motor-loop — `fan_interval.wav` |
 | `flame_burst.mp3` | "Catching fire" + "Fire Staff Sound Effects" (first 1.3 s) layered | themightyglider; LEGIT Audio | https://opengameart.org/content/catching-fire — `flame.ogg`; https://opengameart.org/content/fire-staff-sound-effects — `00_-_legit_audio_-_legit_fir_fire_staff_20-audio.mp3` |
 | `voice_pain_1.mp3`, `voice_pain_2.mp3` | "grunts of male death and pain" (short grunt segments at ~6.9 s and ~29.9 s) | thebardofblasphemy | https://opengameart.org/content/grunts-male-death-and-pain — `death pain grunts.wav` |
 | `voice_death_1.mp3`, `voice_death_2.mp3` | "Aargh! (male screams)" — files `aargh5.ogg`, `aargh6.ogg` ("human male scream multi", Freesound #173944) | JohnsonBrandEditing (via congusbongus' OGA pack) | https://opengameart.org/content/aargh-male-screams — `aargh.zip`; https://freesound.org/people/JohnsonBrandEditing/sounds/173944/ |
@@ -35,6 +35,6 @@ Source pages are on OpenGameArt.org (files fetched from `https://opengameart.org
 
 ## Notes
 
-- `minigun_fire.wav` is a seamless 3-second loop built by stitching the chaingun shot at 10 shots/sec with slight per-shot pitch/gain variation.
+- `minigun_fire.mp3` is a seamless 3-second loop built by stitching the chaingun shot at 10 shots/sec with slight per-shot pitch/gain variation.
 - The runtime (`src/audio/soundEngine.ts`) routes everything through an ear-safe chain
   (warm low-pass → compressor → safety gain) and falls back to procedural synthesis if a file fails to load.
