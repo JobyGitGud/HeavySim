@@ -107,7 +107,7 @@ const CLASS_ASSET_CONFIGS: Record<EnemyClassId, AssetBundleConfig> = {
 
 const loadedAssets = new Map<EnemyClassId, LoadedClassAsset>();
 const loadingPromises = new Map<EnemyClassId, Promise<boolean>>();
-const readyCallbacks: Array<(classId: EnemyClassId) => void> = [];
+const allClasses = Object.keys(CLASS_ASSET_CONFIGS) as EnemyClassId[];
 
 let sharedLoader: GLTFLoader | null = null;
 
@@ -258,9 +258,6 @@ function loadClassAsset(classId: EnemyClassId, config: AssetBundleConfig): Promi
         additiveRecoilClip,
         weaponScene: weaponGltf.scene,
       });
-      for (let i = 0; i < readyCallbacks.length; i++) {
-        readyCallbacks[i](classId);
-      }
       return true;
     })
     .catch(() => {
@@ -272,19 +269,18 @@ function loadClassAsset(classId: EnemyClassId, config: AssetBundleConfig): Promi
   return promise;
 }
 
-export function preloadEnemyGlbAssets(onReady?: (classId: EnemyClassId) => void): Promise<void> {
-  if (onReady && !readyCallbacks.includes(onReady)) {
-    readyCallbacks.push(onReady);
-  }
-  const tasks: Promise<boolean>[] = [];
-  for (const [id, config] of Object.entries(CLASS_ASSET_CONFIGS) as Array<[EnemyClassId, AssetBundleConfig]>) {
-    if (loadedAssets.has(id)) {
-      onReady?.(id);
-    } else {
-      tasks.push(loadClassAsset(id, config));
-    }
-  }
-  return Promise.all(tasks).then(() => undefined);
+export function preloadEnemyGlbAsset(classId: EnemyClassId): Promise<boolean> {
+  return loadClassAsset(classId, CLASS_ASSET_CONFIGS[classId]);
+}
+
+export async function preloadEnemyGlbAssets(classes: readonly EnemyClassId[] = allClasses): Promise<void> {
+  await Promise.all(classes.map(preloadEnemyGlbAsset));
+}
+
+export async function prefetchLaterEnemyWaves(): Promise<void> {
+  await preloadEnemyGlbAsset('pyro');
+  await preloadEnemyGlbAssets(['medic', 'demoman']);
+  await preloadEnemyGlbAsset('heavy');
 }
 
 export function hasEnemyGlbAsset(classId: EnemyClassId): boolean {
@@ -1060,7 +1056,7 @@ export function createGlbEnemyModel(
   const hitFlashMeshes: THREE.Mesh[] = [];
   actorClone.traverse((obj) => {
     if (obj instanceof THREE.SkinnedMesh) {
-      obj.castShadow = true;
+      obj.castShadow = false;
       obj.receiveShadow = false;
       const srcMat = obj.material;
       if (srcMat instanceof THREE.MeshStandardMaterial) {
@@ -1099,6 +1095,7 @@ export function createGlbEnemyModel(
   glbWeaponContainer.add(weaponClone);
 
   const muzzleGlow = hooks.createMuzzleGlow(config.muzzleLocalPos, config.muzzleColor);
+  muzzleGlow.visible = false;
   glbWeaponContainer.add(muzzleGlow);
 
   hooks.populateAltWeapons(weaponPrimary, weaponSecondary, weaponMelee, config.weaponSlot);

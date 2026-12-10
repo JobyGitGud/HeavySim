@@ -160,9 +160,9 @@ export class CombatEffects {
     this.scene = scene;
     this.scene.add(this.root);
 
-    this.sparkGeo = new THREE.OctahedronGeometry(1, 0);
-    this.sphereGeo = new THREE.SphereGeometry(1, 14, 10);
-    this.ringGeo = new THREE.RingGeometry(0.72, 1.0, 24);
+    this.sparkGeo = new THREE.IcosahedronGeometry(0.62, 1);
+    this.sphereGeo = new THREE.SphereGeometry(1, 20, 14);
+    this.ringGeo = new THREE.RingGeometry(0.84, 0.96, 32);
     this.ringGeo.rotateX(-Math.PI * 0.5);
 
     // ---- Tracers: one LineSegments, 2 verts per slot ----
@@ -196,12 +196,12 @@ export class CombatEffects {
       });
     }
 
-    // ---- Sparks: one InstancedMesh ----
     this.sparkMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       transparent: true,
-      opacity: 0.95,
+      opacity: 0.72,
       depthWrite: false,
+      blending: THREE.AdditiveBlending,
     });
     this.sparkMesh = new THREE.InstancedMesh(this.sparkGeo, this.sparkMat, MAX_SPARKS);
     this.sparkMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -262,6 +262,7 @@ export class CombatEffects {
         transparent: true,
         opacity: 0,
         depthWrite: false,
+        blending: THREE.AdditiveBlending,
       });
       const outerMesh = new THREE.Mesh(this.sphereGeo, outerMat);
 
@@ -273,6 +274,7 @@ export class CombatEffects {
         depthWrite: false,
         blending: THREE.AdditiveBlending,
       });
+      ringMat.forceSinglePass = true;
       const ringMesh = new THREE.Mesh(this.ringGeo, ringMat);
 
       group.add(outerMesh, coreMesh, ringMesh);
@@ -472,19 +474,19 @@ export class CombatEffects {
 
     slot.active = true;
     slot.age = 0;
-    slot.maxAge = 0.38;
-    slot.maxRadius = Math.max(30, radius * 0.82);
+    slot.maxAge = 0.34;
+    slot.maxRadius = Math.max(22, radius * 0.52);
 
     slot.group.position.copy(pos);
     slot.group.visible = true;
     slot.group.updateMatrix();
 
-    slot.coreMesh.scale.setScalar(8);
-    slot.outerMesh.scale.setScalar(12);
-    slot.ringMesh.scale.setScalar(14);
-    slot.coreMat.opacity = 0.95;
-    slot.outerMat.opacity = 0.82;
-    slot.ringMat.opacity = 0.9;
+    slot.coreMesh.scale.setScalar(6);
+    slot.outerMesh.scale.setScalar(9);
+    slot.ringMesh.scale.setScalar(10);
+    slot.coreMat.opacity = 0.48;
+    slot.outerMat.opacity = 0.36;
+    slot.ringMat.opacity = 0.32;
 
     // Burst extra fiery sparks outward
     for (let i = 0; i < 8; i++) {
@@ -589,10 +591,9 @@ export class CombatEffects {
         colArr[o + 5] = slot.b * fade;
         n++;
       }
-      const prev = this.tracerGeo.drawRange.count;
       this.tracerGeo.setDrawRange(0, n * 2);
       this.tracerLines.visible = n > 0;
-      if (n > 0 || prev > 0) {
+      if (n > 0) {
         this.tracerPosAttr.needsUpdate = true;
         this.tracerColorAttr.needsUpdate = true;
       }
@@ -657,9 +658,9 @@ export class CombatEffects {
         slot.coreMesh.scale.setScalar(Math.max(1, coreR));
         slot.ringMesh.scale.setScalar(ringR);
 
-        slot.outerMat.opacity = 0.78 * (1 - t) * (1 - t * 0.3);
-        slot.coreMat.opacity = Math.max(0, 0.95 * (1 - t * 1.45));
-        slot.ringMat.opacity = 0.85 * (1 - t);
+        slot.outerMat.opacity = 0.36 * (1 - t) * (1 - t * 0.35);
+        slot.coreMat.opacity = Math.max(0, 0.48 * (1 - t * 1.45));
+        slot.ringMat.opacity = 0.32 * (1 - t);
       }
     }
 

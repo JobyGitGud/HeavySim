@@ -369,6 +369,7 @@ function createSkyDome(sunDir: THREE.Vector3): THREE.Mesh {
         vec4 worldPos = modelMatrix * vec4(position, 1.0);
         vWorldDir = normalize(position);
         gl_Position = projectionMatrix * viewMatrix * worldPos;
+        gl_Position.z = gl_Position.w;
       }
     `,
     fragmentShader: `
@@ -404,7 +405,7 @@ function createSkyDome(sunDir: THREE.Vector3): THREE.Mesh {
 
   const dome = new THREE.Mesh(skyGeo, skyMat);
   dome.name = 'sky-dome';
-  dome.renderOrder = -10;
+  dome.renderOrder = 10;
   dome.castShadow = false;
   dome.receiveShadow = false;
   dome.userData.noBatch = true;
@@ -433,7 +434,6 @@ function createMedkitVisual(): THREE.Group {
   });
 
   const body = new THREE.Mesh(new THREE.BoxGeometry(30, 20, 20), whiteMat);
-  body.castShadow = true;
   group.add(body);
 
   const seam = new THREE.Mesh(new THREE.BoxGeometry(30.6, 2.2, 20.6), trimMat);
@@ -468,7 +468,7 @@ function createMedkitVisual(): THREE.Group {
   return group;
 }
 
-export function buildArenaMap(): ArenaMap {
+export function buildArenaMap(onStaticReady?: () => void): ArenaMap {
   const root = new THREE.Group();
   root.name = 'tf2-arena-root';
 
@@ -1628,6 +1628,7 @@ export function buildArenaMap(): ArenaMap {
         bakedGroup.name = 'playable-static-baked';
 
         gltf.scene.updateMatrixWorld(true);
+        const bakedMaterials = new Map<THREE.MeshStandardMaterial, THREE.MeshStandardMaterial>();
         const bakedMeshes: THREE.Mesh[] = [];
         gltf.scene.traverse((obj) => {
           if (obj instanceof THREE.Mesh) bakedMeshes.push(obj);
@@ -1643,14 +1644,17 @@ export function buildArenaMap(): ArenaMap {
             playableMaterialsByName.get(matKey) ??
             playableMaterialsByName.get(rawMatName) ??
             concreteWallMat;
-          const bakedMat = baseMat.clone();
-          if (bakedMat.name !== 'warmEmissive' && bakedMat.name !== 'exitSign') {
-            bakedMat.lightMap = lightMapTex;
-            bakedMat.lightMapIntensity = 1.95;
-            bakedMat.aoMap = aoMapTex;
-            bakedMat.aoMapIntensity = 0.85;
+          let bakedMat = bakedMaterials.get(baseMat);
+          if (!bakedMat) {
+            bakedMat = baseMat.clone();
+            if (bakedMat.name !== 'warmEmissive' && bakedMat.name !== 'exitSign') {
+              bakedMat.lightMap = lightMapTex;
+              bakedMat.lightMapIntensity = 1.95;
+              bakedMat.aoMap = aoMapTex;
+              bakedMat.aoMapIntensity = 0.85;
+            }
+            bakedMaterials.set(baseMat, bakedMat);
           }
-          bakedMat.needsUpdate = true;
 
           const geo = srcMesh.geometry.clone();
           geo.applyMatrix4(srcMesh.matrixWorld);
@@ -1668,16 +1672,16 @@ export function buildArenaMap(): ArenaMap {
           playableStaticGroup.traverse((obj) => {
             if (obj instanceof THREE.Mesh) obj.geometry.dispose();
           });
-          bakedGroup.updateMatrix();
-          bakedGroup.matrixAutoUpdate = false;
+          batchStaticMeshes(bakedGroup, new Set());
+          freezeStaticTransforms(bakedGroup);
           root.add(bakedGroup);
           hemiLight.intensity = 0.28;
           fillLight.intensity = 0.16;
           contactAoMat.opacity = 0.35;
         }
       })
-      .catch(() => {
-      });
+      .catch(() => {})
+      .finally(onStaticReady);
   }
 
   const setShadowQuality = (quality: GraphicsQuality): void => {
