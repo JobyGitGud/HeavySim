@@ -13,6 +13,11 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { createGltfLoader } from '../utils/gltfLoader';
 import { pbrDecalsEnabled } from '../utils/decalMaterial';
 import { createArenaDecals } from './arenaDecals';
+import {
+  buildSupplyCrateCollider,
+  createSupplyCrates,
+  SUPPLY_CRATE_PLACEMENTS,
+} from './supplyCrates';
 import { createArenaTextures } from './textures';
 
 function createWorldMappedBoxGeometry(
@@ -1381,6 +1386,19 @@ export function buildArenaMap(onStaticReady?: () => void): ArenaMap {
     }
   }
 
+  for (const placement of SUPPLY_CRATE_PLACEMENTS) {
+    const box = buildSupplyCrateCollider(placement);
+    colliders.push(box);
+    const cx = (box.minX + box.maxX) * 0.5;
+    const cz = (box.minZ + box.maxZ) * 0.5;
+    const w = box.maxX - box.minX;
+    const d = box.maxZ - box.minZ;
+    addFloorAoStrip(cx, 0.45, box.minZ - 6, w + 4, 12, Math.PI);
+    addFloorAoStrip(cx, 0.45, box.maxZ + 6, w + 4, 12, 0);
+    addFloorAoStrip(box.minX - 6, 0.45, cz, d + 4, 12, -Math.PI / 2);
+    addFloorAoStrip(box.maxX + 6, 0.45, cz, d + 4, 12, Math.PI / 2);
+  }
+
   if (aoGeos.length > 0) {
     const mergedAo = mergeGeometries(aoGeos, false);
     for (const g of aoGeos) g.dispose();
@@ -1701,6 +1719,7 @@ export function buildArenaMap(onStaticReady?: () => void): ArenaMap {
   };
 
   const arenaDecals = pbrDecalsEnabled() ? createArenaDecals(root) : null;
+  const supplyCrates = createSupplyCrates(root, raycastMeshes);
 
   return {
     root,
@@ -1711,9 +1730,14 @@ export function buildArenaMap(onStaticReady?: () => void): ArenaMap {
     medkits,
     update,
     setShadowQuality,
-    waitForDecalsReady: () => arenaDecals?.waitForReady() ?? Promise.resolve(),
+    waitForDecalsReady: () =>
+      Promise.all([
+        arenaDecals?.waitForReady() ?? Promise.resolve(),
+        supplyCrates.waitForReady(),
+      ]).then(() => undefined),
     dispose: () => {
       arenaDecals?.dispose();
+      supplyCrates.dispose();
     },
   };
 }

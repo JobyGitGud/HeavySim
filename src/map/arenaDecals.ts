@@ -46,6 +46,14 @@ export const ARENA_DECAL_SPECS: readonly ArenaDecalLayerSpec[] = [
       { x: 124, y: 52, z: 500, normal: SOUTH_WALL_NORMAL, diameter: 68, roll: 3.95 },
     ],
   },
+  {
+    kind: 'wall_stencil',
+    name: 'arena-wall-stencils',
+    placements: [
+      { x: 0, y: 62, z: -500, normal: NORTH_WALL_NORMAL, diameter: 88, roll: 0 },
+      { x: 0, y: 62, z: 500, normal: SOUTH_WALL_NORMAL, diameter: 88, roll: 0 },
+    ],
+  },
 ];
 
 export function buildDecalQuaternion(

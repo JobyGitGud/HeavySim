@@ -424,7 +424,10 @@ export class HeavyArenaGame {
   }
 
   async waitForDecalsReady(): Promise<void> {
-    await (this.arena.waitForDecalsReady?.() ?? Promise.resolve());
+    await Promise.all([
+      this.arena.waitForDecalsReady?.() ?? Promise.resolve(),
+      this.effects.waitForDecalsReady(),
+    ]);
   }
 
   async setShowcaseView(
@@ -433,12 +436,33 @@ export class HeavyArenaGame {
     hideHud = false
   ): Promise<void> {
     this.benchMode = 'showcase';
-    this.effects.reset();
     this.camera.position.set(pos[0], pos[1], pos[2]);
     this.camera.lookAt(target[0], target[1], target[2]);
     const hudEl = document.getElementById('hud-root');
     if (hudEl) hudEl.style.visibility = hideHud ? 'hidden' : '';
-    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  }
+
+  spawnShowcaseBullets(): void {
+    let seed = 421309 >>> 0;
+    const random = () => {
+      seed = (seed + 0x6d2b79f5) >>> 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const point = new THREE.Vector3();
+    const normal = new THREE.Vector3(0, 0, 1);
+    for (let i = 0; i < 14; i++) {
+      point.set(-48 + random() * 96, 22 + random() * 34, -500);
+      this.effects.addImpactDecal(point, normal, random);
+    }
+    normal.set(0, 1, 0);
+    for (let i = 0; i < 10; i++) {
+      point.set(-70 + random() * 140, 0, -356 + random() * 44);
+      this.effects.addImpactDecal(point, normal, random);
+    }
   }
 
   getBenchmarkStats() {
