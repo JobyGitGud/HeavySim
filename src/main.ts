@@ -197,6 +197,7 @@ function exposeBenchmark(): void {
       startCombatBench: () => arena.startCombatBench(),
       showLineupBench: () => arena.showLineupBench(),
       waitForDecalsReady: () => arena.waitForDecalsReady(),
+      spawnShowcaseBullets: () => arena.spawnShowcaseBullets(),
       setShowcaseView: (
         pos: [number, number, number],
         target: [number, number, number],

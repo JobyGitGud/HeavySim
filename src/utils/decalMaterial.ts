@@ -2,7 +2,12 @@ import * as THREE from 'three';
 
 export const DECAL_NORMAL_LIFT = 0.35;
 
-export type ArenaDecalKind = 'arena_crater' | 'wall_scorch';
+export type ArenaDecalKind =
+  | 'arena_crater'
+  | 'wall_scorch'
+  | 'wall_stencil'
+  | 'bullet_impact'
+  | 'bullet_impact_b';
 
 export function pbrDecalsEnabled(): boolean {
   if (typeof window === 'undefined') return true;
@@ -15,6 +20,9 @@ export const ARENA_DECAL_TUNING: Record<
 > = {
   arena_crater: { color: 0xcbc2b4, normalScale: 1.4, aoIntensity: 0.82, envIntensity: 1.5 },
   wall_scorch: { color: 0xcbc2b4, normalScale: 0.65, aoIntensity: 0.72, envIntensity: 0.3 },
+  wall_stencil: { color: 0xe6dfd4, normalScale: 1.35, aoIntensity: 0.75, envIntensity: 0.5 },
+  bullet_impact: { color: 0xc8beb0, normalScale: 1.35, aoIntensity: 0.85, envIntensity: 0.45 },
+  bullet_impact_b: { color: 0xc8beb0, normalScale: 1.35, aoIntensity: 0.85, envIntensity: 0.45 },
 };
 
 export function createArenaDecalMaterial(kind: ArenaDecalKind) {

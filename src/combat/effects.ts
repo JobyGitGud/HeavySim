@@ -1,25 +1,21 @@
 import * as THREE from 'three';
 import type { DamageNumberItem } from '../types';
-
-/**
- * Zero-allocation pooled combat VFX.
- *  - ALL tracers  -> ONE LineSegments  (1 draw call, dynamic vertex buffer updated in place)
- *  - ALL sparks   -> ONE InstancedMesh (1 draw call, per-instance matrix + color)
- *  - Explosions   -> pre-pooled sphere/ring groups (no runtime geometry/material creation)
- */
+import {
+  createArenaDecalMaterial,
+  DECAL_NORMAL_LIFT,
+  pbrDecalsEnabled,
+} from '../utils/decalMaterial';
 
 interface TracerSlot {
   active: boolean;
   age: number;
   maxAge: number;
-  // start/end points (world space)
   sx: number;
   sy: number;
   sz: number;
   ex: number;
   ey: number;
   ez: number;
-  // base color
   r: number;
   g: number;
   b: number;
@@ -67,7 +63,6 @@ const MAX_EXPLOSIONS = 12;
 const BATCH_WINDOW_SEC = 0.55;
 const DAMAGE_NUM_LIFETIME = 0.95;
 const MAX_DAMAGE_NUMBERS = 40;
-const DECAL_NORMAL_LIFT = 0.35;
 
 const TRACER_TAIL_BRIGHTNESS = 0.25;
 const TRACER_PEAK_OPACITY = 0.9;
@@ -83,7 +78,7 @@ const _normalVec = new THREE.Vector3();
 const _zAxis = new THREE.Vector3(0, 0, 1);
 
 function createBulletDecalTexture(): THREE.CanvasTexture | null {
-  if (typeof document === 'undefined') return null;
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function') return null;
   const size = 64;
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -115,16 +110,36 @@ function createBulletDecalTexture(): THREE.CanvasTexture | null {
   return tex;
 }
 
+function createProceduralDecalMaterial() {
+  const texture = createBulletDecalTexture();
+  const material = new THREE.MeshBasicMaterial({
+    map: texture,
+    color: texture ? 0xffffff : 0x1d1916,
+    transparent: true,
+    opacity: 0.86,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -4,
+  });
+  return {
+    material,
+    waitForReady: () => Promise.resolve(),
+    dispose(): void {
+      texture?.dispose();
+      material.dispose();
+    },
+  };
+}
+
 export class CombatEffects {
   private readonly scene: THREE.Scene;
   private readonly root = new THREE.Group();
 
-  // Shared geometries
   private readonly sparkGeo: THREE.OctahedronGeometry;
   private readonly sphereGeo: THREE.SphereGeometry;
   private readonly ringGeo: THREE.RingGeometry;
 
-  // Tracers (single LineSegments)
   private readonly tracerGeo: THREE.BufferGeometry;
   private readonly tracerMat: THREE.LineBasicMaterial;
   private readonly tracerLines: THREE.LineSegments;
@@ -141,17 +156,21 @@ export class CombatEffects {
   private sparkCursor = 0;
 
   private readonly decalGeo: THREE.PlaneGeometry;
-  private readonly decalTex: THREE.CanvasTexture | null;
-  private readonly decalMat: THREE.MeshBasicMaterial;
+  private readonly decal: ReturnType<
+    typeof createArenaDecalMaterial | typeof createProceduralDecalMaterial
+  >;
+  private readonly decalAlt: ReturnType<typeof createArenaDecalMaterial> | null;
   private readonly decalMesh: THREE.InstancedMesh;
+  private readonly decalAltMesh: THREE.InstancedMesh | null;
   private decalCursor = 0;
   private decalCount = 0;
+  private decalAltCursor = 0;
+  private decalAltCount = 0;
+  private decalToggle = 0;
 
-  // Explosions
   private readonly explosions: ExplosionSlot[] = [];
   private explosionCursor = 0;
 
-  // Floating damage numbers (pooled items; worldPos Vector3 reused)
   private damageNumbers: DamageNumberItem[] = [];
   private damageNumberPool: DamageNumberItem[] = [];
   private nextDamageId = 1;
@@ -165,7 +184,6 @@ export class CombatEffects {
     this.ringGeo = new THREE.RingGeometry(0.84, 0.96, 32);
     this.ringGeo.rotateX(-Math.PI * 0.5);
 
-    // ---- Tracers: one LineSegments, 2 verts per slot ----
     this.tracerPos = new Float32Array(MAX_TRACERS * 2 * 3);
     this.tracerColor = new Float32Array(MAX_TRACERS * 2 * 3);
     this.tracerGeo = new THREE.BufferGeometry();
@@ -190,9 +208,18 @@ export class CombatEffects {
     this.root.add(this.tracerLines);
     for (let i = 0; i < MAX_TRACERS; i++) {
       this.tracers.push({
-        active: false, age: 0, maxAge: 0.06,
-        sx: 0, sy: 0, sz: 0, ex: 0, ey: 0, ez: 0,
-        r: 1, g: 1, b: 1,
+        active: false,
+        age: 0,
+        maxAge: 0.06,
+        sx: 0,
+        sy: 0,
+        sz: 0,
+        ex: 0,
+        ey: 0,
+        ez: 0,
+        r: 1,
+        g: 1,
+        b: 1,
       });
     }
 
@@ -205,7 +232,10 @@ export class CombatEffects {
     });
     this.sparkMesh = new THREE.InstancedMesh(this.sparkGeo, this.sparkMat, MAX_SPARKS);
     this.sparkMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.sparkMesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MAX_SPARKS * 3), 3);
+    this.sparkMesh.instanceColor = new THREE.InstancedBufferAttribute(
+      new Float32Array(MAX_SPARKS * 3),
+      3
+    );
     this.sparkMesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
     this.sparkMesh.count = 0;
     this.sparkMesh.frustumCulled = false;
@@ -215,26 +245,35 @@ export class CombatEffects {
     for (let i = 0; i < MAX_SPARKS; i++) {
       this.sparks.push({
         active: false,
-        px: 0, py: 0, pz: 0, vx: 0, vy: 0, vz: 0,
-        qx: 0, qy: 0, qz: 0, qw: 1,
-        r: 1, g: 1, b: 1,
-        age: 0, maxAge: 0.22, baseScale: 2, gravityScale: 1,
+        px: 0,
+        py: 0,
+        pz: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        qx: 0,
+        qy: 0,
+        qz: 0,
+        qw: 1,
+        r: 1,
+        g: 1,
+        b: 1,
+        age: 0,
+        maxAge: 0.22,
+        baseScale: 2,
+        gravityScale: 1,
       });
     }
 
     this.decalGeo = new THREE.PlaneGeometry(1, 1);
-    this.decalTex = createBulletDecalTexture();
-    this.decalMat = new THREE.MeshBasicMaterial({
-      map: this.decalTex,
-      color: this.decalTex ? 0xffffff : 0x1d1916,
-      transparent: true,
-      opacity: 0.86,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -4,
-    });
-    this.decalMesh = new THREE.InstancedMesh(this.decalGeo, this.decalMat, MAX_DECALS);
+    const usePbr = pbrDecalsEnabled() && typeof document !== 'undefined';
+    this.decal = usePbr
+      ? createArenaDecalMaterial('bullet_impact')
+      : createProceduralDecalMaterial();
+    this.decalAlt = usePbr ? createArenaDecalMaterial('bullet_impact_b') : null;
+    this.decalMesh = new THREE.InstancedMesh(this.decalGeo, this.decal.material, MAX_DECALS);
+    this.decalMesh.name = 'bullet-impacts-a';
+    this.decalMesh.receiveShadow = usePbr;
     this.decalMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.decalMesh.count = 0;
     this.decalMesh.visible = false;
@@ -243,7 +282,25 @@ export class CombatEffects {
     this.decalMesh.renderOrder = 2;
     this.root.add(this.decalMesh);
 
-    // ---- Explosion pool ----
+    if (this.decalAlt) {
+      this.decalAltMesh = new THREE.InstancedMesh(
+        this.decalGeo,
+        this.decalAlt.material,
+        MAX_DECALS
+      );
+      this.decalAltMesh.name = 'bullet-impacts-b';
+      this.decalAltMesh.receiveShadow = true;
+      this.decalAltMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      this.decalAltMesh.count = 0;
+      this.decalAltMesh.visible = false;
+      this.decalAltMesh.frustumCulled = false;
+      this.decalAltMesh.matrixAutoUpdate = false;
+      this.decalAltMesh.renderOrder = 2;
+      this.root.add(this.decalAltMesh);
+    } else {
+      this.decalAltMesh = null;
+    }
+
     for (let i = 0; i < MAX_EXPLOSIONS; i++) {
       const group = new THREE.Group();
       group.visible = false;
@@ -295,7 +352,6 @@ export class CombatEffects {
       });
     }
 
-    // Pre-allocate damage number items
     for (let i = 0; i < MAX_DAMAGE_NUMBERS + 4; i++) {
       this.damageNumberPool.push({
         id: 0,
@@ -308,21 +364,23 @@ export class CombatEffects {
     }
   }
 
-  /**
-   * Makes every pooled draw call visible for one `renderer.compile` so the first shot /
-   * first explosion never triggers a shader compile or buffer upload hitch.
-   */
   prewarm(renderer: THREE.WebGLRenderer, camera: THREE.Camera): void {
     const tracerWasVisible = this.tracerLines.visible;
     const sparkWasVisible = this.sparkMesh.visible;
     const sparkCount = this.sparkMesh.count;
     const decalWasVisible = this.decalMesh.visible;
     const decalCount = this.decalMesh.count;
+    const decalAltWasVisible = this.decalAltMesh?.visible ?? false;
+    const decalAltCount = this.decalAltMesh?.count ?? 0;
     this.tracerLines.visible = true;
     this.sparkMesh.visible = true;
     this.sparkMesh.count = 1;
     this.decalMesh.visible = true;
     this.decalMesh.count = 1;
+    if (this.decalAltMesh) {
+      this.decalAltMesh.visible = true;
+      this.decalAltMesh.count = 1;
+    }
     for (const slot of this.explosions) slot.group.visible = true;
     try {
       renderer.compile(this.scene, camera);
@@ -335,9 +393,11 @@ export class CombatEffects {
     this.sparkMesh.count = sparkCount;
     this.decalMesh.visible = decalWasVisible;
     this.decalMesh.count = decalCount;
+    if (this.decalAltMesh) {
+      this.decalAltMesh.visible = decalAltWasVisible;
+      this.decalAltMesh.count = decalAltCount;
+    }
   }
-
-  // ----- Tracers -----
 
   addTracer(start: THREE.Vector3, end: THREE.Vector3): void {
     const dx = end.x - start.x;
@@ -350,7 +410,6 @@ export class CombatEffects {
     const slot = this.tracers[this.tracerCursor];
     this.tracerCursor = (this.tracerCursor + 1) % MAX_TRACERS;
 
-    // Offset slightly forward from barrel to avoid visual clutter near camera
     const startOffset = Math.min(26, totalLen * 0.25);
 
     slot.active = true;
@@ -367,8 +426,6 @@ export class CombatEffects {
     slot.g = _col.g;
     slot.b = _col.b;
   }
-
-  // ----- Sparks -----
 
   private spawnSpark(
     pos: THREE.Vector3,
@@ -405,7 +462,12 @@ export class CombatEffects {
     s.b = _col.b;
   }
 
-  addImpactDecal(pos: THREE.Vector3, normal: THREE.Vector3): void {
+  async waitForDecalsReady(): Promise<void> {
+    await this.decal.waitForReady();
+    if (this.decalAlt) await this.decalAlt.waitForReady();
+  }
+
+  addImpactDecal(pos: THREE.Vector3, normal: THREE.Vector3, random = Math.random): void {
     _normalVec.copy(normal);
     const nLen = _normalVec.length();
     if (nLen < 1e-4) return;
@@ -417,12 +479,25 @@ export class CombatEffects {
     } else {
       _quat.setFromUnitVectors(_zAxis, _normalVec);
     }
-    _rollQuat.setFromAxisAngle(_zAxis, Math.random() * Math.PI * 2);
+    _rollQuat.setFromAxisAngle(_zAxis, random() * Math.PI * 2);
     _quat.multiply(_rollQuat);
 
-    const diameter = 4.4 + Math.random() * 2.4;
-    _scale.set(diameter, diameter, 1);
+    const isPbr = this.decal.material instanceof THREE.MeshStandardMaterial;
+    const diameter = isPbr ? 6.6 + random() * 2.8 : 4.4 + random() * 2.4;
+    const aspect = isPbr ? 0.88 + random() * 0.24 : 1;
+    _scale.set(diameter * aspect, diameter / aspect, 1);
     _m4.compose(_pos, _quat, _scale);
+
+    if (this.decalAltMesh && this.decalToggle++ % 2 === 1) {
+      const idx = this.decalAltCursor;
+      this.decalAltCursor = (this.decalAltCursor + 1) % MAX_DECALS;
+      if (this.decalAltCount < MAX_DECALS) this.decalAltCount++;
+      this.decalAltMesh.setMatrixAt(idx, _m4);
+      this.decalAltMesh.count = this.decalAltCount;
+      this.decalAltMesh.visible = true;
+      this.decalAltMesh.instanceMatrix.needsUpdate = true;
+      return;
+    }
 
     const idx = this.decalCursor;
     this.decalCursor = (this.decalCursor + 1) % MAX_DECALS;
@@ -488,7 +563,6 @@ export class CombatEffects {
     slot.outerMat.opacity = 0.36;
     slot.ringMat.opacity = 0.32;
 
-    // Burst extra fiery sparks outward
     for (let i = 0; i < 8; i++) {
       const speed = 160 + Math.random() * 220;
       const a = Math.random() * Math.PI * 2;
@@ -507,8 +581,6 @@ export class CombatEffects {
     }
   }
 
-  // ----- Damage numbers -----
-
   addDamageNumber(
     enemyId: number,
     amount: number,
@@ -522,7 +594,6 @@ export class CombatEffects {
         const item = this.damageNumbers[i];
         if (item.enemyId === enemyId && item.age <= BATCH_WINDOW_SEC) {
           item.amount += rounded;
-          // Refresh fade timer slightly so sustained tracking stays crisp
           item.age = Math.min(item.age, 0.14);
           item.worldPos.copy(headPos);
           return;
@@ -530,7 +601,6 @@ export class CombatEffects {
       }
     }
 
-    // Cap list length defensively (recycle oldest)
     if (this.damageNumbers.length >= MAX_DAMAGE_NUMBERS) {
       const oldest = this.damageNumbers.shift();
       if (oldest) this.damageNumberPool.push(oldest);
@@ -555,12 +625,9 @@ export class CombatEffects {
     this.damageNumbers.push(item);
   }
 
-  // ----- Update -----
-
   update(dt: number): void {
     const clampedDt = Math.min(dt, 0.1);
 
-    // Tracers -> rebuild compact vertex buffer in place
     {
       let n = 0;
       const posArr = this.tracerPos;
@@ -581,7 +648,6 @@ export class CombatEffects {
         posArr[o + 3] = slot.ex;
         posArr[o + 4] = slot.ey;
         posArr[o + 5] = slot.ez;
-        // Additive blending: darker == more transparent. Tail dim, head bright.
         const tail = fade * TRACER_TAIL_BRIGHTNESS;
         colArr[o] = slot.r * tail;
         colArr[o + 1] = slot.g * tail;
@@ -599,7 +665,6 @@ export class CombatEffects {
       }
     }
 
-    // Sparks -> compact instance buffer in place
     {
       let n = 0;
       const colAttr = this.sparkMesh.instanceColor as THREE.InstancedBufferAttribute;
@@ -620,7 +685,6 @@ export class CombatEffects {
 
         _pos.set(s.px, s.py, s.pz);
         _quat.set(s.qx, s.qy, s.qz, s.qw);
-        // Normal blending: fade by shrinking toward zero (no per-instance alpha needed)
         _scale.setScalar(s.baseScale * (1 - t * t * 0.96));
         _m4.compose(_pos, _quat, _scale);
         this.sparkMesh.setMatrixAt(n, _m4);
@@ -639,7 +703,6 @@ export class CombatEffects {
       }
     }
 
-    // Explosions
     for (let i = 0; i < MAX_EXPLOSIONS; i++) {
       const slot = this.explosions[i];
       if (!slot.active) continue;
@@ -664,7 +727,6 @@ export class CombatEffects {
       }
     }
 
-    // Floating combat damage numbers
     for (let i = this.damageNumbers.length - 1; i >= 0; i--) {
       const item = this.damageNumbers[i];
       item.age += clampedDt;
@@ -695,6 +757,13 @@ export class CombatEffects {
     this.decalCount = 0;
     this.decalMesh.count = 0;
     this.decalMesh.visible = false;
+    this.decalAltCursor = 0;
+    this.decalAltCount = 0;
+    this.decalToggle = 0;
+    if (this.decalAltMesh) {
+      this.decalAltMesh.count = 0;
+      this.decalAltMesh.visible = false;
+    }
     while (this.damageNumbers.length > 0) {
       this.damageNumberPool.push(this.damageNumbers.pop() as DamageNumberItem);
     }
@@ -713,9 +782,10 @@ export class CombatEffects {
     this.sparkMesh.dispose();
     this.sparkGeo.dispose();
     this.decalMesh.dispose();
+    this.decalAltMesh?.dispose();
     this.decalGeo.dispose();
-    this.decalMat.dispose();
-    this.decalTex?.dispose();
+    this.decal.dispose();
+    this.decalAlt?.dispose();
     this.sphereGeo.dispose();
     this.ringGeo.dispose();
     this.scene.remove(this.root);
