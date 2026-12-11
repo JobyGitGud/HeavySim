@@ -111,8 +111,9 @@ export interface ArenaMap {
   enemySpawns: SpawnPoint[];
   medkits: MedkitPad[];
   update(dt: number, elapsed: number): void;
-  /** Updates sun shadow map size / enabled state for the given graphics preset. */
   setShadowQuality?(quality: GraphicsQuality): void;
+  waitForDecalsReady?(): Promise<void>;
+  dispose?(): void;
 }
 
 // === Enemies ===

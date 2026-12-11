@@ -11,6 +11,8 @@ import type {
 } from '../types';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { createGltfLoader } from '../utils/gltfLoader';
+import { pbrDecalsEnabled } from '../utils/decalMaterial';
+import { createArenaDecals } from './arenaDecals';
 import { createArenaTextures } from './textures';
 
 function createWorldMappedBoxGeometry(
@@ -1698,6 +1700,8 @@ export function buildArenaMap(onStaticReady?: () => void): ArenaMap {
     }
   };
 
+  const arenaDecals = pbrDecalsEnabled() ? createArenaDecals(root) : null;
+
   return {
     root,
     colliders,
@@ -1707,5 +1711,9 @@ export function buildArenaMap(onStaticReady?: () => void): ArenaMap {
     medkits,
     update,
     setShadowQuality,
+    waitForDecalsReady: () => arenaDecals?.waitForReady() ?? Promise.resolve(),
+    dispose: () => {
+      arenaDecals?.dispose();
+    },
   };
 }

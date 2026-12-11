@@ -196,6 +196,12 @@ function exposeBenchmark(): void {
       ready: arena.prepareBenchmark(),
       startCombatBench: () => arena.startCombatBench(),
       showLineupBench: () => arena.showLineupBench(),
+      waitForDecalsReady: () => arena.waitForDecalsReady(),
+      setShowcaseView: (
+        pos: [number, number, number],
+        target: [number, number, number],
+        hideHud?: boolean
+      ) => arena.setShowcaseView(pos, target, hideHud),
       getStats: () => arena.getBenchmarkStats(),
     }),
   });
