@@ -460,7 +460,7 @@ export class HeavyArenaGame {
     }
     normal.set(0, 1, 0);
     for (let i = 0; i < 10; i++) {
-      point.set(-70 + random() * 140, 0, -356 + random() * 44);
+      point.set(-70 + random() * 140, 0.42, -415 + random() * 50);
       this.effects.addImpactDecal(point, normal, random);
     }
   }
