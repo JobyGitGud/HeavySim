@@ -375,7 +375,7 @@ export class HeavyArenaGame {
   private laterWavesRequested = false;
   private arenaAssetsSettled = false;
   private waveOneAssetsSettled = false;
-  private benchMode: 'initial' | 'combat' | 'lineup' | null = null;
+  private benchMode: 'initial' | 'combat' | 'lineup' | 'showcase' | null = null;
   private benchSimMs = 0;
   private benchRenderMs = 0;
   private benchFrameMs = 0;
@@ -420,6 +420,24 @@ export class HeavyArenaGame {
     this.enemies.interpolateVisuals(1, 1 / 60, this.currEyePos);
     this.camera.position.copy(this.currEyePos);
     this.camera.rotation.set(-0.15, 0, 0, 'YXZ');
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+  }
+
+  async waitForDecalsReady(): Promise<void> {
+    await (this.arena.waitForDecalsReady?.() ?? Promise.resolve());
+  }
+
+  async setShowcaseView(
+    pos: [number, number, number],
+    target: [number, number, number],
+    hideHud = false
+  ): Promise<void> {
+    this.benchMode = 'showcase';
+    this.effects.reset();
+    this.camera.position.set(pos[0], pos[1], pos[2]);
+    this.camera.lookAt(target[0], target[1], target[2]);
+    const hudEl = document.getElementById('hud-root');
+    if (hudEl) hudEl.style.visibility = hideHud ? 'hidden' : '';
     await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
   }
 
@@ -678,7 +696,7 @@ export class HeavyArenaGame {
     }
 
     const frameStartMs = performance.now();
-    if (this.mode === 'playing' && this.benchMode !== 'lineup') {
+    if (this.mode === 'playing' && this.benchMode !== 'lineup' && this.benchMode !== 'showcase') {
       const simStartMs = performance.now();
       this.simAccumulator = Math.min(
         this.simAccumulator + dt,
@@ -730,7 +748,10 @@ export class HeavyArenaGame {
       this.renderer.clear();
       this.renderer.render(this.scene, this.camera);
       if (this.mode === 'playing' || this.mode === 'paused') {
-        this.viewmodel.render(this.renderer, this.settings.drawViewmodel && this.benchMode !== 'lineup');
+        this.viewmodel.render(
+          this.renderer,
+          this.settings.drawViewmodel && this.benchMode !== 'lineup' && this.benchMode !== 'showcase'
+        );
       }
       if (!this.laterWavesRequested && this.mode === 'playing' &&
           this.arenaAssetsSettled && this.waveOneAssetsSettled) {
@@ -1337,6 +1358,7 @@ export class HeavyArenaGame {
     this.sound.dispose();
     this.enemies.dispose();
     this.effects.dispose();
+    this.arena.dispose?.();
     this.hud.dispose();
     this.renderer.dispose();
   }
