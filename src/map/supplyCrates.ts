@@ -231,7 +231,11 @@ export function createSupplyCrates(root: THREE.Group, raycastMeshes: THREE.Objec
           mapped.normalScale = new THREE.Vector2(0.95, 0.95);
           mapped.roughnessMap = plateRgh;
           mapped.roughness = 1.0;
-          mapped.metalness = 0.35;
+          mapped.metalness = 0.25;
+          mapped.emissive = new THREE.Color(0xffefd6);
+          mapped.emissiveMap = plateAlb;
+          mapped.emissiveIntensity = 0.44;
+          mapped.envMapIntensity = 0.95;
         } else if (matName === 'sasha_drum_steel' || matName === 'gunmetal_trim') {
           mapped.normalMap = oliveNrm;
           mapped.normalScale = new THREE.Vector2(0.35, 0.35);

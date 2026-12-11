@@ -14,6 +14,11 @@ import { createGltfLoader } from '../utils/gltfLoader';
 import { pbrDecalsEnabled } from '../utils/decalMaterial';
 import { createArenaDecals } from './arenaDecals';
 import {
+  buildMedCabinetCollider,
+  createMedCabinets,
+  MED_CABINET_PLACEMENTS,
+} from './medCabinets';
+import {
   buildSupplyCrateCollider,
   createSupplyCrates,
   SUPPLY_CRATE_PLACEMENTS,
@@ -962,6 +967,30 @@ export function buildArenaMap(onStaticReady?: () => void): ArenaMap {
   addSolidRamp(180, 308, -60, 60, 0, 0, 32, '-x', 'cp-ramp-east');
   addSolidRamp(-308, -180, -60, 60, 0, 0, 32, '+x', 'cp-ramp-west');
 
+  const rampToeApronGroup = new THREE.Group();
+  rampToeApronGroup.name = 'cp-ramp-toe-aprons';
+  root.add(rampToeApronGroup);
+  addDecorBox(0, 0.24, -308, 120, 0.48, 10, darkSteelMat, {
+    tileU: 64,
+    tileV: 32,
+    target: rampToeApronGroup,
+  });
+  addDecorBox(0, 0.24, 308, 120, 0.48, 10, darkSteelMat, {
+    tileU: 64,
+    tileV: 32,
+    target: rampToeApronGroup,
+  });
+  addDecorBox(308, 0.24, 0, 10, 0.48, 120, darkSteelMat, {
+    tileU: 64,
+    tileV: 32,
+    target: rampToeApronGroup,
+  });
+  addDecorBox(-308, 0.24, 0, 10, 0.48, 120, darkSteelMat, {
+    tileU: 64,
+    tileV: 32,
+    target: rampToeApronGroup,
+  });
+
   const buildBattlement = (side: 'north' | 'south') => {
     const sign = side === 'north' ? -1 : 1;
     const minZ = side === 'north' ? -660 : 500;
@@ -1399,6 +1428,19 @@ export function buildArenaMap(onStaticReady?: () => void): ArenaMap {
     addFloorAoStrip(box.maxX + 6, 0.45, cz, d + 4, 12, Math.PI / 2);
   }
 
+  for (const placement of MED_CABINET_PLACEMENTS) {
+    const box = buildMedCabinetCollider(placement);
+    colliders.push(box);
+    const cx = (box.minX + box.maxX) * 0.5;
+    const cz = (box.minZ + box.maxZ) * 0.5;
+    const w = box.maxX - box.minX;
+    const d = box.maxZ - box.minZ;
+    addFloorAoStrip(cx, 0.45, box.minZ - 6, w + 4, 12, Math.PI);
+    addFloorAoStrip(cx, 0.45, box.maxZ + 6, w + 4, 12, 0);
+    addFloorAoStrip(box.minX - 6, 0.45, cz, d + 4, 12, -Math.PI / 2);
+    addFloorAoStrip(box.maxX + 6, 0.45, cz, d + 4, 12, Math.PI / 2);
+  }
+
   if (aoGeos.length > 0) {
     const mergedAo = mergeGeometries(aoGeos, false);
     for (const g of aoGeos) g.dispose();
@@ -1609,6 +1651,7 @@ export function buildArenaMap(onStaticReady?: () => void): ArenaMap {
 
   const raycastSet = new Set<THREE.Object3D>(raycastMeshes);
   batchStaticMeshes(playableStaticGroup, raycastSet);
+  batchStaticMeshes(rampToeApronGroup, raycastSet);
   batchStaticMeshes(sceneryGroup, raycastSet);
   for (const kit of medkits) {
     batchStaticMeshes(kit.mesh, raycastSet);
@@ -1720,6 +1763,7 @@ export function buildArenaMap(onStaticReady?: () => void): ArenaMap {
 
   const arenaDecals = pbrDecalsEnabled() ? createArenaDecals(root) : null;
   const supplyCrates = createSupplyCrates(root, raycastMeshes);
+  const medCabinets = createMedCabinets(root, raycastMeshes);
 
   return {
     root,
@@ -1734,10 +1778,12 @@ export function buildArenaMap(onStaticReady?: () => void): ArenaMap {
       Promise.all([
         arenaDecals?.waitForReady() ?? Promise.resolve(),
         supplyCrates.waitForReady(),
+        medCabinets.waitForReady(),
       ]).then(() => undefined),
     dispose: () => {
       arenaDecals?.dispose();
       supplyCrates.dispose();
+      medCabinets.dispose();
     },
   };
 }
