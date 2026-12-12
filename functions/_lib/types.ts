@@ -52,9 +52,35 @@ export interface WaveCheckpoint {
   shotsHit: number;
 }
 
+export interface InputSample {
+  tick: number;
+  yaw: number;
+  pitch: number;
+  buttons: number;
+  targetEvent?: boolean;
+  reactionMs?: number;
+}
+
+export type InputSampleTuple = [tick: number, yaw: number, pitch: number, buttons: number];
+
+export type InputSampleEntry = InputSample | InputSampleTuple;
+
+export interface KinematicsSummary {
+  tickRateHz?: number;
+  totalTicks?: number;
+  activeWallSec?: number;
+  reactionSamplesMs?: number[];
+  snapCount?: number;
+  zeroJitterWindows?: number;
+  fireIntervalsMs?: number[];
+  jumpIntervalsMs?: number[];
+}
+
 export interface RunSubmissionPayload {
   runToken: string;
   playerName?: string;
+  runSeed?: number;
+  simVersion?: string;
   wave: number;
   kills: number;
   score: number;
@@ -65,6 +91,8 @@ export interface RunSubmissionPayload {
   durationSec: number;
   checkpoints: WaveCheckpoint[];
   digest?: string;
+  kinematicsSummary?: KinematicsSummary;
+  inputSamples?: InputSampleEntry[];
 }
 
 export interface AccountRecord {
