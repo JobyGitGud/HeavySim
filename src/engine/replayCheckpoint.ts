@@ -1,6 +1,9 @@
-type Uint32 = number;
-type Float64 = number;
-type Int32Over64 = number;
+import type { DemoCheckpoint } from '../types';
+import {
+  CHECKPOINT_HP_SCALE, CHECKPOINT_POS_SCALE, DEMO_TICK_RATE, type DemoPlaybackHeader, fnv1aUpdateFloat64,
+  fnv1aUpdateInt32, fnv1aUpdateString, fnv1aUpdateUint32, quantizeFixedInt32, validateDemoVersion,
+} from './demoFormat';
+import { isUint32 } from './prng';
 
 interface Motion {
   readonly pos: Vector3;
@@ -8,111 +11,74 @@ interface Motion {
 }
 
 interface Vector3 {
-  readonly x: Float64;
-  readonly y: Float64;
-  readonly z: Float64;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
 }
 
 export interface ReplayActor extends Motion {
-  readonly id: Uint32;
+  readonly id: number;
   readonly classId: string;
-  readonly hp: Float64;
+  readonly hp: number;
 }
 
-export interface ReplayCheckpointSample {
-  readonly simVersion: string;
-  readonly mapVersion: string;
-  readonly seed: Uint32;
-  readonly tickRate: 200;
-  readonly completedTicks: Uint32;
-  readonly wave: Uint32;
-  readonly kills: Uint32;
-  readonly rngState: Uint32;
-  readonly hp: Float64;
+type ReplayMetadata = Pick<DemoPlaybackHeader, 'simVersion' | 'mapVersion' | 'seed' | 'tickRate'>;
+
+export interface ReplayCheckpointSample extends Readonly<ReplayMetadata> {
+  readonly completedTicks: number;
+  readonly wave: number;
+  readonly kills: number;
+  readonly rngState: number;
+  readonly hp: number;
   readonly player: Motion;
   readonly actors: readonly ReplayActor[];
 }
 
-export interface ReplayCheckpoint {
-  tick: Uint32;
-  stateHash: Uint32;
-  wave: Uint32;
-  kills: Uint32;
-  hp: Int32Over64;
-  posX: Int32Over64;
-  posY: Int32Over64;
-  posZ: Int32Over64;
-}
+export type ReplayCheckpoint = Readonly<DemoCheckpoint>;
 
-const schema = 'HeavySim/replay-state/v1';
-const utf8 = new TextEncoder();
-const littleEndian = true;
+const schemaHash = fnv1aUpdateString('HeavySim/replay-state/v1');
 
-class Fnv1a32 {
-  private hash = 0x811c9dc5;
-  private readonly bytes = new Uint8Array(8);
-  private readonly view = new DataView(this.bytes.buffer);
+class ReplayStateHash {
+  private hash = schemaHash;
 
-  private append(bytes: Uint8Array, length = bytes.length): void {
-    for (let i = 0; i < length; i++) {
-      this.hash = Math.imul(this.hash ^ bytes[i], 0x01000193);
-    }
-  }
-
-  uint32(field: string, value: Uint32): Uint32 {
-    if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) {
-      throw new RangeError(`${field} must be a uint32`);
-    }
-    this.view.setUint32(0, value, littleEndian);
-    this.append(this.bytes, 4);
+  uint32(field: string, value: number): number {
+    if (!isUint32(value)) throw new RangeError(`${field} must be a uint32`);
+    this.hash = fnv1aUpdateUint32(this.hash, value);
     return value >>> 0;
   }
 
-  text(field: string, value: string): void {
-    if (typeof value !== 'string' || !value.trim() || /[\ud800-\udfff]/u.test(value)) {
-      throw new TypeError(`${field} must be a nonempty Unicode string`);
-    }
-    const bytes = utf8.encode(value);
-    this.uint32(field, bytes.length);
-    this.append(bytes);
+  text(value: string): void {
+    this.hash = fnv1aUpdateString(value, this.hash);
   }
 
-  int32Over64(field: string, value: Float64): Int32Over64 {
-    if (!Number.isFinite(value)) throw new RangeError(`${field} must be finite`);
-    const units = Math.round(value * 64);
-    if (units < -0x80000000 || units > 0x7fffffff) {
-      throw new RangeError(`${field} exceeds int32 at 1/64 precision`);
-    }
-    this.view.setInt32(0, units, littleEndian);
-    this.append(this.bytes, 4);
-    return units === 0 ? 0 : units / 64;
+  fixed(value: number, scale: number): number {
+    const units = quantizeFixedInt32(value, scale);
+    this.hash = fnv1aUpdateInt32(this.hash, units);
+    return units / scale;
   }
 
-  float64(field: string, value: Float64): void {
-    if (!Number.isFinite(value)) throw new RangeError(`${field} must be finite`);
-    this.view.setFloat64(0, value === 0 ? 0 : value, littleEndian);
-    this.append(this.bytes);
+  float64(value: number): void {
+    this.hash = fnv1aUpdateFloat64(this.hash, value);
   }
 
-  vector(field: string, value: Vector3): void {
-    this.float64(field, value.x);
-    this.float64(field, value.y);
-    this.float64(field, value.z);
+  vector(value: Vector3): void {
+    this.float64(value.x);
+    this.float64(value.y);
+    this.float64(value.z);
   }
 
-  digest(): Uint32 {
-    return this.hash >>> 0;
+  digest(): number {
+    return this.hash;
   }
 }
 
 export function buildReplayCheckpoint(sample: ReplayCheckpointSample): ReplayCheckpoint {
-  if (sample.tickRate !== 200) throw new RangeError('tickRate must be 200');
+  if (sample.tickRate !== DEMO_TICK_RATE) throw new RangeError(`tickRate must be ${DEMO_TICK_RATE}`);
   if (!Array.isArray(sample.actors)) throw new TypeError('actors must be an array');
 
-  const hash = new Fnv1a32();
-  hash.text('schema', schema);
-  hash.text('simVersion', sample.simVersion);
-  hash.text('mapVersion', sample.mapVersion);
+  const hash = new ReplayStateHash();
+  hash.text(validateDemoVersion(sample.simVersion, 'simVersion'));
+  hash.text(validateDemoVersion(sample.mapVersion, 'mapVersion'));
   hash.uint32('seed', sample.seed);
   hash.uint32('tickRate', sample.tickRate);
   const tick = hash.uint32('completedTicks', sample.completedTicks);
@@ -120,24 +86,31 @@ export function buildReplayCheckpoint(sample: ReplayCheckpointSample): ReplayChe
   const kills = hash.uint32('kills', sample.kills);
   hash.uint32('rngState', sample.rngState);
 
-  const hp = hash.int32Over64('hp', sample.hp);
-  const posX = hash.int32Over64('posX', sample.player.pos.x);
-  const posY = hash.int32Over64('posY', sample.player.pos.y);
-  const posZ = hash.int32Over64('posZ', sample.player.pos.z);
-  hash.vector('player.vel', sample.player.vel);
+  const hp = hash.fixed(sample.hp, CHECKPOINT_HP_SCALE);
+  const posX = hash.fixed(sample.player.pos.x, CHECKPOINT_POS_SCALE);
+  const posY = hash.fixed(sample.player.pos.y, CHECKPOINT_POS_SCALE);
+  const posZ = hash.fixed(sample.player.pos.z, CHECKPOINT_POS_SCALE);
+  hash.vector(sample.player.vel);
 
-  const actors: ReplayActor[] = [...sample.actors];
+  const actors: ReplayActor[] = [];
+  for (const actor of sample.actors) {
+    if (!isUint32(actor.id)) throw new RangeError('actor.id must be a uint32');
+    actors.push(actor);
+  }
   actors.sort((a, b) => a.id - b.id);
   hash.uint32('actor count', actors.length);
-  let previousId: Uint32 | undefined;
+  let previousId: number | undefined;
   for (const actor of actors) {
     const id = hash.uint32('actor.id', actor.id);
     if (id === previousId) throw new RangeError(`Duplicate actor ID ${id}`);
     previousId = id;
-    hash.text('actor.classId', actor.classId);
-    hash.vector('actor.pos', actor.pos);
-    hash.vector('actor.vel', actor.vel);
-    hash.float64('actor.hp', actor.hp);
+    if (typeof actor.classId !== 'string' || !actor.classId.trim() || /[\ud800-\udfff]/u.test(actor.classId)) {
+      throw new TypeError('actor.classId must be a nonempty Unicode string');
+    }
+    hash.text(actor.classId);
+    hash.vector(actor.pos);
+    hash.vector(actor.vel);
+    hash.float64(actor.hp);
   }
 
   return { tick, stateHash: hash.digest(), wave, kills, hp, posX, posY, posZ };

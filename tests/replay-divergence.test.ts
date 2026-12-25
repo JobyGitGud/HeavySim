@@ -170,3 +170,32 @@ it('finds the earliest changed field and occurrence in seeded ordered streams', 
     });
   }), { seed: 173391, numRuns: 300 });
 });
+
+it('closes the first stream if opening the second stream fails', () => {
+  let closed = false;
+  const expected = {
+    [Symbol.iterator]() {
+      return {
+        next: () => ({ done: true as const, value: undefined }),
+        return() {
+          closed = true;
+          return { done: true as const, value: undefined };
+        },
+      };
+    },
+  };
+  const observed = { [Symbol.iterator](): never { throw new Error('unavailable'); } };
+  expect(() => compare(expected, observed)).toThrow('unavailable');
+  expect(closed).toBe(true);
+});
+
+it('compares independent values when two streams reuse the same scratch checkpoint', () => {
+  const scratch = checkpoint(0);
+  function* stream(hp: number) {
+    yield Object.assign(scratch, { hp });
+  }
+  expect(compare(stream(30), stream(20))).toStrictEqual({
+    status: 'mismatch', tick: 0, occurrence: 1, matched: 0,
+    differences: [{ field: 'hp', expected: 30, observed: 20 }],
+  });
+});

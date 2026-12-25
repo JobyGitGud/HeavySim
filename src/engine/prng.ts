@@ -2,8 +2,8 @@ export type PrngState = [number, number, number, number];
 
 const UINT32_RANGE = 0x100000000;
 const SPLITMIX_INCREMENT = 0x9e3779b9;
-const FNV1A_OFFSET_BASIS = 0x811c9dc5;
-const FNV1A_PRIME = 0x01000193;
+export const FNV1A_OFFSET_BASIS = 0x811c9dc5;
+export const FNV1A_PRIME = 0x01000193;
 
 function rotl32(value: number, shift: number): number {
   return ((value << shift) | (value >>> (32 - shift))) >>> 0;
@@ -16,14 +16,19 @@ function mixSplitMix32(state: number): number {
   return (z ^ (z >>> 16)) >>> 0;
 }
 
-function normalizeSeed(seed: number): number {
-  if (!Number.isFinite(seed)) {
-    return 0;
-  }
-  return Math.trunc(seed) >>> 0;
+export function isUint32(value: number): boolean {
+  return Number.isInteger(value) && value >= 0 && value < UINT32_RANGE;
 }
 
-function fnv1aMixUint32(hash: number, value: number): number {
+function previousFloat(value: number): number {
+  if (value === 0) return -Number.MIN_VALUE;
+  const float = new Float64Array([value]);
+  const bits = new BigUint64Array(float.buffer);
+  bits[0] += value > 0 ? -1n : 1n;
+  return float[0];
+}
+
+export function fnv1aMixUint32(hash: number, value: number): number {
   let h = hash >>> 0;
   const v = value >>> 0;
   h = Math.imul(h ^ (v & 0xff), FNV1A_PRIME) >>> 0;
@@ -41,7 +46,8 @@ export class SeededPrng {
   private s3: number;
 
   constructor(seed: number) {
-    this.initialSeed = normalizeSeed(seed);
+    if (!isUint32(seed)) throw new RangeError('SeededPrng seed must be a uint32');
+    this.initialSeed = seed >>> 0;
     let sm = this.initialSeed;
     sm = (sm + SPLITMIX_INCREMENT) >>> 0;
     this.s0 = mixSplitMix32(sm);
@@ -89,28 +95,27 @@ export class SeededPrng {
     if (max <= min) {
       return min;
     }
-    return min + this.nextFloat() * (max - min);
+    const unit = this.nextFloat();
+    const width = max - min;
+    const value = Number.isFinite(width) ? min + unit * width : min * (1 - unit) + max * unit;
+    return value < max ? value : previousFloat(max);
   }
 
   public nextInt(maxExclusive: number): number {
-    if (!Number.isFinite(maxExclusive)) {
-      throw new RangeError('maxExclusive must be a finite positive integer');
+    if (!Number.isInteger(maxExclusive) || maxExclusive < 1 || maxExclusive > UINT32_RANGE) {
+      throw new RangeError('maxExclusive must be an integer in [1, 2^32]');
     }
-    const bound = Math.floor(maxExclusive);
-    if (bound <= 0) {
-      throw new RangeError('maxExclusive must be greater than 0');
-    }
-    if (bound === 1) {
+    if (maxExclusive === 1) {
       return 0;
     }
-    if (bound >= UINT32_RANGE) {
+    if (maxExclusive === UINT32_RANGE) {
       return this.nextUint32();
     }
-    const threshold = UINT32_RANGE - (UINT32_RANGE % bound);
+    const threshold = UINT32_RANGE - (UINT32_RANGE % maxExclusive);
     for (;;) {
       const value = this.nextUint32();
       if (value < threshold) {
-        return value % bound;
+        return value % maxExclusive;
       }
     }
   }
@@ -129,21 +134,21 @@ export class SeededPrng {
     return [this.s0, this.s1, this.s2, this.s3];
   }
 
-  public setState(state: readonly [number, number, number, number]): void {
-    if (state.length !== 4) {
-      throw new RangeError('SeededPrng state must contain exactly 4 uint32 values');
+  public setState(state: Readonly<PrngState>): void {
+    if (!Array.isArray(state) || state.length !== 4) {
+      throw new RangeError('SeededPrng state must be a four-word array');
     }
-    const next0 = state[0] >>> 0;
-    const next1 = state[1] >>> 0;
-    const next2 = state[2] >>> 0;
-    const next3 = state[3] >>> 0;
+    const [next0, next1, next2, next3] = state;
+    if (!isUint32(next0) || !isUint32(next1) || !isUint32(next2) || !isUint32(next3)) {
+      throw new RangeError('SeededPrng state words must be uint32 values');
+    }
     if ((next0 | next1 | next2 | next3) === 0) {
       throw new RangeError('SeededPrng state cannot be all zeros');
     }
-    this.s0 = next0;
-    this.s1 = next1;
-    this.s2 = next2;
-    this.s3 = next3;
+    this.s0 = next0 >>> 0;
+    this.s1 = next1 >>> 0;
+    this.s2 = next2 >>> 0;
+    this.s3 = next3 >>> 0;
   }
 
   public hashState(): number {

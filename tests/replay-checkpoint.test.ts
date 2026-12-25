@@ -183,3 +183,10 @@ test('200 Hz PlayerPhysics reproduces every sample and first diverges on the com
   expect(jumped[firstChange].tick).toBe(73);
   expect(jumped[firstChange].posY).toBeGreaterThan(reference[firstChange].posY);
 });
+
+test('checkpoint versions obey the same byte limit as the archive header', () => {
+  for (const field of ['simVersion', 'mapVersion']) {
+    expect(() => buildReplayCheckpoint({ ...sample, [field]: '🚀'.repeat(32) })).not.toThrow();
+    expect(() => buildReplayCheckpoint({ ...sample, [field]: '🚀'.repeat(33) })).toThrow();
+  }
+});

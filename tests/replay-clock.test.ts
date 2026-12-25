@@ -229,3 +229,37 @@ test('clocked movement matches direct PlayerPhysics ticks, jump and landing even
   });
   expect(replay).toEqual(direct);
 });
+
+test('mixed speeds and pauses preserve exact fractional credit and bounded catch-up on every frame', () => {
+  const frame = fc.record({
+    speed: fc.constantFrom(0.25, 0.5, 1, 2, 4),
+    elapsed: fc.oneof(fc.nat(35_000), fc.constantFrom(0, 1, 1249, 4999, 5000, 5001, 2_000_007)),
+    paused: fc.boolean(),
+  });
+  fc.assert(fc.property(
+    fc.array(frame, { minLength: 30, maxLength: 90, size: 'max' }),
+    fc.integer({ min: 1, max: 32 }),
+    (frames, budget) => {
+      const tickCount = 20_000;
+      const clock = new ReplayClock({ tickCount, tickRate: 200, maxTicksPerAdvance: budget });
+      let quarterMicros = 0;
+      let delivered = 0;
+      const seen: number[] = [];
+      const actual: number[][] = [];
+      const expected: number[][] = [];
+      for (const { elapsed, paused, speed } of frames) {
+        clock.setSpeed(speed);
+        if (paused) clock.pause();
+        else clock.resume();
+        if (!paused) quarterMicros += elapsed * speed * 4;
+        const due = Math.min(tickCount, Math.floor(quarterMicros / 20_000));
+        const take = paused ? 0 : Math.min(due - delivered, budget);
+        delivered += take;
+        expected.push([take, delivered, due - delivered]);
+        const advanced = clock.advance(elapsed, tick => seen.push(tick));
+        actual.push([advanced, clock.nextTick, clock.pendingTicks]);
+      }
+      expect(actual).toStrictEqual(expected);
+      expect(seen).toStrictEqual(ticks(delivered));
+    }), { seed: 440200, numRuns: 120 });
+});

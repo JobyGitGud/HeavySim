@@ -174,6 +174,32 @@ test('invalid snapshots fail before any state is written', () => {
   expect(player.captureState()).toStrictEqual(limits);
 });
 
+test('capture and restore enforce the eye height range without changing the player', () => {
+  const player = playerAt(0, 0);
+  const before = player.captureState();
+  for (const eyeHeight of [TF2.PLAYER_EYE_CROUCH - 0.01, TF2.PLAYER_EYE_STAND + 0.01]) {
+    expect(() => player.restoreState({ ...before, eyeHeight })).toThrow(/eye height/);
+    expect(player.captureState()).toStrictEqual(before);
+    const invalid = playerAt(0, 0);
+    invalid.eyeHeight = eyeHeight;
+    expect(() => invalid.captureState()).toThrow(/eye height/);
+  }
+});
+
+test('rejects finite snapshots that overflow friction or displacement before resuming', () => {
+  const player = playerAt(0, 0);
+  const before = player.captureState();
+  const limit = Number.MAX_VALUE;
+  for (const invalid of [
+    { ...before, isGrounded: true, vel: { x: limit, y: 0, z: limit } },
+    { ...before, pos: { x: 0, y: limit, z: 0 }, vel: { x: 0, y: limit, z: 0 } },
+    { ...before, pos: { x: -limit, y: 0, z: 0 }, vel: { x: -limit / 8, y: 0, z: 0 } },
+  ]) {
+    expect(() => player.restoreState(invalid)).toThrow(/overflow/);
+    expect(player.captureState()).toStrictEqual(before);
+  }
+});
+
 test('arbitrary 200 Hz split points preserve every subsequent event and state', () => {
   const command = fc.record({
     forward: fc.integer({ min: -1, max: 1 }), right: fc.integer({ min: -1, max: 1 }),

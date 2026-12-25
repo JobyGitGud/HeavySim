@@ -52,8 +52,6 @@ export const DEFAULT_SETTINGS: GameSettings = {
   refreshRate: 'auto',
 };
 
-// === Map Geometry & Colliders ===
-
 export interface AABBCollider {
   kind: 'box';
   minX: number;
@@ -65,10 +63,6 @@ export interface AABBCollider {
   tag?: string;
 }
 
-/**
- * Axis-aligned walkable ramp prism.
- * Height interpolates linearly along `axis` from `lowPos -> lowY` to `highPos -> highY`.
- */
 export interface RampCollider {
   kind: 'ramp';
   minX: number;
@@ -78,7 +72,6 @@ export interface RampCollider {
   baseY: number;
   lowY: number;
   highY: number;
-  /** Direction pointing uphill */
   uphillDir: '+x' | '-x' | '+z' | '-z';
   tag?: string;
 }
@@ -116,8 +109,6 @@ export interface ArenaMap {
   dispose?(): void;
 }
 
-// === Enemies ===
-
 export type EnemyClassId = 'scout' | 'soldier' | 'pyro' | 'demoman' | 'heavy' | 'medic';
 
 export type EnemyWeaponSlot = 'primary' | 'secondary' | 'melee';
@@ -126,9 +117,9 @@ export interface EnemyClassSpec {
   id: EnemyClassId;
   displayName: string;
   maxHp: number;
-  moveSpeed: number; // HU/s
-  height: number; // HU (72-82)
-  radius: number; // Hitbox horizontal radius HU
+  moveSpeed: number;
+  height: number;
+  radius: number;
   scoreValue: number;
   accentColor: number;
 }
@@ -150,8 +141,6 @@ export interface PlayerDamageEvent {
   attackerName: string;
 }
 
-// === HUD & Stats ===
-
 export interface KillfeedEntry {
   id: number;
   killer: string;
@@ -171,7 +160,7 @@ export interface DamageNumberItem {
 
 export interface DamageIndicator {
   id: number;
-  angleRad: number; // Relative to player facing (0 = front, PI = behind, +PI/2 = right)
+  angleRad: number;
   age: number;
   maxAge: number;
   intensity: number;
@@ -186,10 +175,10 @@ export interface HudSnapshot {
   hp: number;
   maxHp: number;
   overhealCap: number;
-  healFlash: number; // 0..1 recent heal-on-hit pulse
+  healFlash: number;
   minigunState: MinigunState;
-  spinProgress: number; // 0..1
-  rampProgress: number; // 0..1 (accuracy/dmg ramp-up)
+  spinProgress: number;
+  rampProgress: number;
   speedHU: number;
   isCrouching: boolean;
   isGrounded: boolean;

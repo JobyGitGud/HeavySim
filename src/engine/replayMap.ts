@@ -1,4 +1,5 @@
 import type { ArenaMap, MapCollider, MedkitPad, SpawnPoint } from '../types';
+import { validateDemoVersion } from './demoFormat';
 
 export const REPLAY_MAP_SCHEMA_VERSION = 1;
 
@@ -34,7 +35,11 @@ function finite(value: unknown, path: string): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     throw new TypeError(`Expected a finite number at ${path}`);
   }
-  return value;
+  return value === 0 ? 0 : value;
+}
+
+function validSpan(min: number, max: number): boolean {
+  return min < max && Number.isFinite(max - min);
 }
 
 function position(point: Record<string, unknown>, path: string) {
@@ -61,13 +66,13 @@ function readCollider(value: unknown, path: string): MapCollider {
     maxZ: finite(collider.maxZ, `${path}.maxZ`),
     ...(tag === undefined ? {} : { tag }),
   };
-  if (bounds.minX >= bounds.maxX || bounds.minZ >= bounds.maxZ) {
+  if (!validSpan(bounds.minX, bounds.maxX) || !validSpan(bounds.minZ, bounds.maxZ)) {
     throw new RangeError(`Invalid horizontal bounds at ${path}`);
   }
   if (kind === 'box') {
     const minY = finite(collider.minY, `${path}.minY`);
     const maxY = finite(collider.maxY, `${path}.maxY`);
-    if (minY >= maxY) throw new RangeError(`Invalid box height at ${path}`);
+    if (!validSpan(minY, maxY)) throw new RangeError(`Invalid box height at ${path}`);
     return { kind, ...bounds, minY, maxY };
   }
   if (kind === 'ramp') {
@@ -78,7 +83,7 @@ function readCollider(value: unknown, path: string): MapCollider {
     const baseY = finite(collider.baseY, `${path}.baseY`);
     const lowY = finite(collider.lowY, `${path}.lowY`);
     const highY = finite(collider.highY, `${path}.highY`);
-    if (baseY > lowY || lowY >= highY) throw new RangeError(`Invalid ramp heights at ${path}`);
+    if (baseY > lowY || !validSpan(lowY, highY)) throw new RangeError(`Invalid ramp heights at ${path}`);
     return { kind, ...bounds, baseY, lowY, highY, uphillDir };
   }
   throw new TypeError(`Invalid ${path}.kind`);
@@ -92,7 +97,7 @@ export function restoreReplayMap(value: unknown): ReplayMapSnapshot {
   const ids = new Set<string>();
   return {
     schemaVersion: REPLAY_MAP_SCHEMA_VERSION,
-    mapVersion: identifier(map.mapVersion, 'mapVersion'),
+    mapVersion: validateDemoVersion(map.mapVersion, 'mapVersion'),
     colliders: list(map.colliders, 'colliders', readCollider),
     playerSpawn: readSpawn(map.playerSpawn, 'playerSpawn'),
     enemySpawns: list(map.enemySpawns, 'enemySpawns', readSpawn),

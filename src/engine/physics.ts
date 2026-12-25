@@ -44,14 +44,38 @@ function snapshotVector({ x, y, z }: SnapshotVector): SnapshotVector {
   return { x, y, z };
 }
 
-function validTimer(seconds: number, max: number): boolean {
-  return Number.isFinite(seconds) && seconds >= 0 && seconds <= max;
+function inRange(value: number, min: number, max: number): boolean {
+  return Number.isFinite(value) && value >= min && value <= max;
 }
 
-/**
- * Exact TF2 Heavy Source Engine movement and collision solver in Hammer Units (Y-up).
- * `pos` represents the player's feet position.
- */
+function checkedSnapshot(snapshot: PlayerPhysicsSnapshot): PlayerPhysicsSnapshot {
+  const version = snapshot?.version;
+  if (version !== PLAYER_PHYSICS_SNAPSHOT_VERSION) {
+    throw new RangeError('Unsupported player physics snapshot version');
+  }
+  const pos = snapshotVector(snapshot.pos);
+  const vel = snapshotVector(snapshot.vel);
+  if (
+    !Number.isFinite(Math.hypot(vel.x, vel.z) * TF2.FRICTION) ||
+    !Number.isFinite(pos.x + vel.x * MAX_FRAME_DT) ||
+    !Number.isFinite(pos.y + vel.y * MAX_FRAME_DT) ||
+    !Number.isFinite(pos.z + vel.z * MAX_FRAME_DT)
+  ) {
+    throw new RangeError('Player motion would overflow');
+  }
+  const { isGrounded, isCrouching, eyeHeight, coyoteTimer, jumpBufferTimer } = snapshot;
+  if (typeof isGrounded !== 'boolean' || typeof isCrouching !== 'boolean') {
+    throw new TypeError('Invalid player physics flags');
+  }
+  if (!inRange(eyeHeight, TF2.PLAYER_EYE_CROUCH, TF2.PLAYER_EYE_STAND)) {
+    throw new RangeError('Invalid player eye height');
+  }
+  if (!inRange(coyoteTimer, 0, COYOTE_TIME_SEC) || !inRange(jumpBufferTimer, 0, JUMP_BUFFER_SEC)) {
+    throw new RangeError('Invalid player physics timer');
+  }
+  return { version, pos, vel, isGrounded, isCrouching, eyeHeight, coyoteTimer, jumpBufferTimer };
+}
+
 export class PlayerPhysics {
   public readonly pos = new THREE.Vector3();
   public readonly vel = new THREE.Vector3();
@@ -62,39 +86,27 @@ export class PlayerPhysics {
   private jumpBufferTimer = 0;
 
   public captureState(): PlayerPhysicsSnapshot {
-    return {
+    return checkedSnapshot({
       version: PLAYER_PHYSICS_SNAPSHOT_VERSION,
-      pos: snapshotVector(this.pos),
-      vel: snapshotVector(this.vel),
+      pos: this.pos,
+      vel: this.vel,
       isGrounded: this.isGrounded,
       isCrouching: this.isCrouching,
       eyeHeight: this.eyeHeight,
       coyoteTimer: this.coyoteTimer,
       jumpBufferTimer: this.jumpBufferTimer,
-    };
+    });
   }
 
   public restoreState(snapshot: PlayerPhysicsSnapshot): void {
-    if (snapshot?.version !== PLAYER_PHYSICS_SNAPSHOT_VERSION) {
-      throw new RangeError('Unsupported player physics snapshot version');
-    }
-    const pos = snapshotVector(snapshot.pos);
-    const vel = snapshotVector(snapshot.vel);
-    const { isGrounded, isCrouching, eyeHeight, coyoteTimer, jumpBufferTimer } = snapshot;
-    if (typeof isGrounded !== 'boolean' || typeof isCrouching !== 'boolean' || !Number.isFinite(eyeHeight)) {
-      throw new TypeError('Invalid player physics flags or eye height');
-    }
-    if (!validTimer(coyoteTimer, COYOTE_TIME_SEC) || !validTimer(jumpBufferTimer, JUMP_BUFFER_SEC)) {
-      throw new RangeError('Invalid player physics timer');
-    }
-
-    this.pos.copy(pos);
-    this.vel.copy(vel);
-    this.isGrounded = isGrounded;
-    this.isCrouching = isCrouching;
-    this.eyeHeight = eyeHeight;
-    this.coyoteTimer = coyoteTimer;
-    this.jumpBufferTimer = jumpBufferTimer;
+    const state = checkedSnapshot(snapshot);
+    this.pos.copy(state.pos);
+    this.vel.copy(state.vel);
+    this.isGrounded = state.isGrounded;
+    this.isCrouching = state.isCrouching;
+    this.eyeHeight = state.eyeHeight;
+    this.coyoteTimer = state.coyoteTimer;
+    this.jumpBufferTimer = state.jumpBufferTimer;
   }
 
   public reset(spawn: SpawnPoint): void {

@@ -1,6 +1,7 @@
 import { Group, Mesh } from 'three';
 import { expect, test } from 'vitest';
 import { TF2 } from '../src/constants/tf2';
+import { DEMO_LIMITS } from '../src/engine/demoFormat';
 import { PlayerPhysics } from '../src/engine/physics';
 import { captureReplayMap, createReplayMapLookup, restoreReplayMap } from '../src/engine/replayMap';
 import type { ArenaMap, RampCollider } from '../src/types';
@@ -102,6 +103,40 @@ test('lookup uses exact versions, accepts equivalent duplicates and rejects conf
   expect(() => createReplayMapLookup([old, { ...current, mapVersion: 'v1' }])).toThrow(/Conflicting/);
   const reordered = { ...old, enemySpawns: [...old.enemySpawns].reverse() };
   expect(() => createReplayMapLookup([old, reordered])).toThrow(/Conflicting/);
+});
+
+test('map versions fit the demo header without Unicode replacement or truncation', () => {
+  const version = '🗺'.repeat(DEMO_LIMITS.MAX_STRING_BYTES / 4);
+  const snapshot = captureReplayMap(version, course());
+  expect(createReplayMapLookup([snapshot])(version).mapVersion).toBe(version);
+  for (const mapVersion of [version + 'a', 'v\ud800', '\udfff']) {
+    expect(() => captureReplayMap(mapVersion, course())).toThrow(/mapVersion/);
+    expect(() => restoreReplayMap({ ...snapshot, mapVersion })).toThrow(/mapVersion/);
+  }
+});
+
+test('signed zero in map coordinates is stable across JSON and duplicate registration order', () => {
+  const map = course();
+  map.playerSpawn.x = -0;
+  map.enemySpawns[0].facingYaw = -0;
+  map.medkits[0].y = -0;
+  const snapshot = captureReplayMap('v1', map);
+  const parsed = JSON.parse(JSON.stringify(snapshot));
+  expect(snapshot).toStrictEqual(parsed);
+  expect(createReplayMapLookup([parsed, snapshot])('v1')).toStrictEqual(parsed);
+  expect(createReplayMapLookup([snapshot, parsed])('v1')).toStrictEqual(parsed);
+});
+
+test('finite ramp endpoints cannot overflow interpolation spans', () => {
+  const snapshot = captureReplayMap('v1', course());
+  const limit = Number.MAX_VALUE;
+  for (const collider of [
+    { ...ramp('+x'), minX: -limit, maxX: limit },
+    { ...ramp('-z'), minZ: -limit, maxZ: limit },
+    { ...ramp('-x'), baseY: -limit, lowY: -limit, highY: limit },
+  ]) {
+    expect(() => restoreReplayMap({ ...snapshot, colliders: [collider] })).toThrow(/colliders\[0\]/);
+  }
 });
 
 test('rejects malformed schemas, collections, spawns and medkits at the data boundary', () => {

@@ -3,23 +3,25 @@ import type {
   DemoCheckpoint,
   DemoHeader,
 } from '../types';
+import { FNV1A_OFFSET_BASIS, FNV1A_PRIME, fnv1aMixUint32 as fnv1aUpdateUint32, isUint32 } from './prng';
+
+export { FNV1A_OFFSET_BASIS, FNV1A_PRIME, fnv1aUpdateUint32 };
 
 export const DEMO_FORMAT_VERSION = 1;
 export const CURRENT_SIM_VERSION = 'sim-2026-12-v1';
 export const CURRENT_MAP_VERSION = 'arena-v1';
 export const DEMO_TICK_RATE = 200;
+export type DemoPlaybackHeader = DemoHeader & { tickRate: typeof DEMO_TICK_RATE };
 
-export const DEMO_MAGIC = new Uint8Array([0x48, 0x53, 0x44, 0x4d]);
+const magic = new Uint8Array([0x48, 0x53, 0x44, 0x4d]);
+export const DEMO_MAGIC = magic.slice();
 export const ANGLE_MICRO_RAD_SCALE = 1_000_000;
 export const CHECKPOINT_POS_SCALE = 64;
 export const CHECKPOINT_HP_SCALE = 64;
 
-export const FNV1A_OFFSET_BASIS = 0x811c9dc5;
-export const FNV1A_PRIME = 0x01000193;
-
 export const DEMO_LIMITS = Object.freeze({
   MAX_BINARY_BYTES: 8 * 1024 * 1024,
-  MAX_TICKS: 200 * 60 * 60,
+  MAX_TICKS: DEMO_TICK_RATE * 60 * 60,
   MAX_CHECKPOINTS: 16_384,
   MAX_STRING_BYTES: 128,
   MIN_TICK_RATE: 1,
@@ -38,7 +40,7 @@ export const DEMO_BUTTON = Object.freeze({
   ALT_FIRE: 1 << 8,
 } as const);
 
-export const DEMO_BUTTON_MASK = 0x01ff;
+export const DEMO_BUTTON_MASK = Object.values(DEMO_BUTTON).reduce((mask, bit) => mask | bit, 0);
 
 export interface DemoButtonState {
   forward: boolean;
@@ -59,6 +61,7 @@ export type DemoDecodeErrorCode =
   | 'INVALID_MAGIC'
   | 'UNSUPPORTED_FORMAT_VERSION'
   | 'INVALID_TICK_RATE'
+  | 'INVALID_TIMESTAMP'
   | 'INVALID_STRING'
   | 'TICK_COUNT_EXCEEDS_LIMIT'
   | 'CHECKPOINT_COUNT_EXCEEDS_LIMIT'
@@ -85,6 +88,7 @@ const PI_MICRO_RAD = Math.round(Math.PI * ANGLE_MICRO_RAD_SCALE);
 const MAX_PITCH_MICRO_RAD = Math.round(HALF_PI * ANGLE_MICRO_RAD_SCALE);
 const MIN_BINARY_BYTES = 42;
 const MIN_CHECKPOINT_WIRE_BYTES = 11;
+const MIN_DELTA_WIRE_BYTES = 2;
 const INT32_MIN = -2147483648;
 const INT32_MAX = 2147483647;
 const UINT32_MOD = 0x100000000;
@@ -97,16 +101,32 @@ const OP_HAS_PITCH_DELTA = 0x04;
 const OP_RESERVED_MASK = 0x78;
 
 const textEncoder = new TextEncoder();
-const textDecoder = new TextDecoder('utf-8', { fatal: true });
+const textDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+const textScratch = new Uint8Array(3 * DEMO_LIMITS.MAX_STRING_BYTES);
+
+function validateHeaderString(value: unknown, field: string): string {
+  if (typeof value !== 'string' || value.length > DEMO_LIMITS.MAX_STRING_BYTES ||
+      /[\ud800-\udfff]/u.test(value) || (value.length * 3 > DEMO_LIMITS.MAX_STRING_BYTES &&
+        textEncoder.encodeInto(value, textScratch).written > DEMO_LIMITS.MAX_STRING_BYTES)) {
+    throw new TypeError(`Invalid UTF-8 or excessive length for ${field}`);
+  }
+  return value;
+}
+
+export function validateDemoVersion(value: unknown, field: 'simVersion' | 'mapVersion'): string {
+  const version = validateHeaderString(value, field);
+  if (!version.trim()) throw new TypeError(`${field} must be nonblank`);
+  return version;
+}
 
 const scratchFloatBuf = new ArrayBuffer(8);
 const scratchFloatView = new DataView(scratchFloatBuf);
 
-const BASE64URL_ALPHABET =
-  'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+const BASE64URL_ALPHABET = textEncoder.encode('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_');
 const BASE64URL_DECODE_TABLE = new Int8Array(128).fill(-1);
 for (let i = 0; i < BASE64URL_ALPHABET.length; i++) {
-  BASE64URL_DECODE_TABLE[BASE64URL_ALPHABET.charCodeAt(i)] = i;
+  BASE64URL_DECODE_TABLE[BASE64URL_ALPHABET[i]] = i;
 }
 
 export function packDemoButtons(state: DemoButtonState): number {
@@ -123,8 +143,14 @@ export function packDemoButtons(state: DemoButtonState): number {
   return mask;
 }
 
+function validateButtons(mask: number): void {
+  if (!Number.isInteger(mask) || mask < 0 || mask > DEMO_BUTTON_MASK) {
+    throw new RangeError('Demo buttons contain reserved bits');
+  }
+}
+
 export function unpackDemoButtons(mask: number, out?: DemoButtonState): DemoButtonState {
-  const m = mask & DEMO_BUTTON_MASK;
+  validateButtons(mask);
   const target: DemoButtonState = out ?? {
     forward: false,
     back: false,
@@ -136,79 +162,73 @@ export function unpackDemoButtons(mask: number, out?: DemoButtonState): DemoButt
     fire: false,
     altFire: false,
   };
-  target.forward = (m & DEMO_BUTTON.FORWARD) !== 0;
-  target.back = (m & DEMO_BUTTON.BACK) !== 0;
-  target.left = (m & DEMO_BUTTON.LEFT) !== 0;
-  target.right = (m & DEMO_BUTTON.RIGHT) !== 0;
-  target.jump = (m & DEMO_BUTTON.JUMP) !== 0;
-  target.crouch = (m & DEMO_BUTTON.CROUCH) !== 0;
-  target.walk = (m & DEMO_BUTTON.WALK) !== 0;
-  target.fire = (m & DEMO_BUTTON.FIRE) !== 0;
-  target.altFire = (m & DEMO_BUTTON.ALT_FIRE) !== 0;
+  target.forward = (mask & DEMO_BUTTON.FORWARD) !== 0;
+  target.back = (mask & DEMO_BUTTON.BACK) !== 0;
+  target.left = (mask & DEMO_BUTTON.LEFT) !== 0;
+  target.right = (mask & DEMO_BUTTON.RIGHT) !== 0;
+  target.jump = (mask & DEMO_BUTTON.JUMP) !== 0;
+  target.crouch = (mask & DEMO_BUTTON.CROUCH) !== 0;
+  target.walk = (mask & DEMO_BUTTON.WALK) !== 0;
+  target.fire = (mask & DEMO_BUTTON.FIRE) !== 0;
+  target.altFire = (mask & DEMO_BUTTON.ALT_FIRE) !== 0;
   return target;
 }
 
 export function wrapYawRadians(yaw: number): number {
-  if (!Number.isFinite(yaw)) {
-    return 0;
-  }
-  const wrapped = ((((yaw + Math.PI) % TWO_PI) + TWO_PI) % TWO_PI) - Math.PI;
+  if (!Number.isFinite(yaw)) throw new RangeError('Yaw must be finite');
+  const wrapped = yaw % TWO_PI;
+  if (wrapped >= Math.PI) return wrapped - TWO_PI;
+  if (wrapped < -Math.PI) return wrapped + TWO_PI;
   return wrapped === 0 ? 0 : wrapped;
 }
 
 export function clampPitchRadians(pitch: number): number {
-  if (!Number.isFinite(pitch)) {
-    return 0;
-  }
+  if (!Number.isFinite(pitch)) throw new RangeError('Pitch must be finite');
   if (pitch > HALF_PI) return HALF_PI;
   if (pitch < -HALF_PI) return -HALF_PI;
   return pitch === 0 ? 0 : pitch;
 }
 
 export function quantizeYawMicroRad(yawRad: number): number {
-  const scaled = Math.round(wrapYawRadians(yawRad) * ANGLE_MICRO_RAD_SCALE);
-  if (scaled > PI_MICRO_RAD) return PI_MICRO_RAD;
-  if (scaled < -PI_MICRO_RAD) return -PI_MICRO_RAD;
-  return scaled | 0;
+  if (yawRad === PI_MICRO_RAD / ANGLE_MICRO_RAD_SCALE) return PI_MICRO_RAD;
+  if (yawRad === -PI_MICRO_RAD / ANGLE_MICRO_RAD_SCALE) return -PI_MICRO_RAD;
+  return quantizeFixedInt32(wrapYawRadians(yawRad), ANGLE_MICRO_RAD_SCALE);
 }
 
 export function quantizePitchMicroRad(pitchRad: number): number {
-  const scaled = Math.round(clampPitchRadians(pitchRad) * ANGLE_MICRO_RAD_SCALE);
-  if (scaled > MAX_PITCH_MICRO_RAD) return MAX_PITCH_MICRO_RAD;
-  if (scaled < -MAX_PITCH_MICRO_RAD) return -MAX_PITCH_MICRO_RAD;
-  return scaled | 0;
+  return quantizeFixedInt32(clampPitchRadians(pitchRad), ANGLE_MICRO_RAD_SCALE);
 }
 
 export function dequantizeMicroRad(microRad: number): number {
-  return (microRad | 0) / ANGLE_MICRO_RAD_SCALE;
+  return dequantizeFixedInt32(microRad, ANGLE_MICRO_RAD_SCALE);
+}
+
+function checkInt32(value: number): number {
+  if (!Number.isInteger(value) || value < INT32_MIN || value > INT32_MAX) {
+    throw new RangeError('Fixed point value exceeds signed int32');
+  }
+  return value === 0 ? 0 : value;
+}
+
+function checkScale(scale: number): void {
+  if (!Number.isFinite(scale) || scale <= 0) throw new RangeError('Scale must be positive and finite');
 }
 
 export function quantizeFixedInt32(value: number, scale: number): number {
-  if (!Number.isFinite(value)) {
-    return 0;
-  }
-  const scaled = Math.round(value * scale);
-  if (scaled > INT32_MAX) return INT32_MAX;
-  if (scaled < INT32_MIN) return INT32_MIN;
-  return scaled | 0;
+  checkScale(scale);
+  if (!Number.isFinite(value)) throw new RangeError('Fixed point input must be finite');
+  return checkInt32(Math.round(value * scale));
 }
 
 export function dequantizeFixedInt32(quantized: number, scale: number): number {
-  return (quantized | 0) / scale;
+  checkScale(scale);
+  const result = checkInt32(quantized) / scale;
+  if (!Number.isFinite(result)) throw new RangeError('Fixed point result exceeds float64');
+  return result;
 }
 
 export function fnv1aUpdateByte(hash: number, byte: number): number {
   return Math.imul((hash >>> 0) ^ (byte & 0xff), FNV1A_PRIME) >>> 0;
-}
-
-export function fnv1aUpdateUint32(hash: number, value: number): number {
-  let h = hash >>> 0;
-  const v = value >>> 0;
-  h = Math.imul(h ^ (v & 0xff), FNV1A_PRIME) >>> 0;
-  h = Math.imul(h ^ ((v >>> 8) & 0xff), FNV1A_PRIME) >>> 0;
-  h = Math.imul(h ^ ((v >>> 16) & 0xff), FNV1A_PRIME) >>> 0;
-  h = Math.imul(h ^ ((v >>> 24) & 0xff), FNV1A_PRIME) >>> 0;
-  return h;
 }
 
 export function fnv1aUpdateInt32(hash: number, value: number): number {
@@ -216,7 +236,8 @@ export function fnv1aUpdateInt32(hash: number, value: number): number {
 }
 
 export function fnv1aUpdateFloat64(hash: number, value: number): number {
-  const normalized = Number.isFinite(value) ? (value === 0 ? 0 : value) : 0;
+  if (!Number.isFinite(value)) throw new RangeError('Hash input must be finite');
+  const normalized = value === 0 ? 0 : value;
   scratchFloatView.setFloat64(0, normalized, true);
   let h = fnv1aUpdateUint32(hash, scratchFloatView.getUint32(0, true));
   h = fnv1aUpdateUint32(h, scratchFloatView.getUint32(4, true));
@@ -238,9 +259,13 @@ export function fnv1aUpdateString(
   text: string,
   initialHash: number = FNV1A_OFFSET_BASIS
 ): number {
-  const encoded = textEncoder.encode(text);
-  let h = fnv1aUpdateUint32(initialHash, encoded.length);
-  h = fnv1aUpdateBytes(encoded, h);
+  if (text.length > DEMO_LIMITS.MAX_STRING_BYTES) {
+    const encoded = textEncoder.encode(text);
+    return fnv1aUpdateBytes(encoded, fnv1aUpdateUint32(initialHash, encoded.length));
+  }
+  const { written } = textEncoder.encodeInto(text, textScratch);
+  let h = fnv1aUpdateUint32(initialHash, written);
+  for (let i = 0; i < written; i++) h = fnv1aUpdateByte(h, textScratch[i]);
   return h;
 }
 
@@ -248,6 +273,7 @@ export function hashDemoState(
   values: ArrayLike<number>,
   initialHash: number = FNV1A_OFFSET_BASIS
 ): number {
+  if (!Number.isSafeInteger(values.length) || values.length < 0) throw new RangeError('Invalid state length');
   let h = initialHash >>> 0;
   for (let i = 0; i < values.length; i++) {
     h = fnv1aUpdateFloat64(h, values[i]);
@@ -255,7 +281,34 @@ export function hashDemoState(
   return h;
 }
 
+function validTickRate(rate: number): boolean {
+  return Number.isInteger(rate) && rate >= DEMO_LIMITS.MIN_TICK_RATE && rate <= DEMO_LIMITS.MAX_TICK_RATE;
+}
+
+export function normalizeDemoHeader({
+  demoFormat, tickRate, simVersion, mapVersion, seed, createdAtMs, runId, playerName,
+}: DemoHeader): DemoHeader {
+  const header: DemoHeader = {
+    demoFormat, tickRate, simVersion, mapVersion,
+    seed: seed === 0 ? 0 : seed,
+    createdAtMs: createdAtMs === 0 ? 0 : createdAtMs,
+  };
+  if (runId !== undefined && runId !== '') header.runId = runId;
+  if (playerName !== undefined && playerName !== '') header.playerName = playerName;
+  return header;
+}
+
 export function computeHeaderRollingHash(header: DemoHeader): number {
+  if (header.demoFormat !== DEMO_FORMAT_VERSION) throw new RangeError('Unsupported demo format version');
+  if (!validTickRate(header.tickRate)) throw new RangeError('Demo tickRate out of bounds');
+  if (!isUint32(header.seed)) throw new RangeError('Demo seed must be a uint32');
+  if (!Number.isSafeInteger(header.createdAtMs) || header.createdAtMs < 0) {
+    throw new RangeError('Demo timestamp must be a nonnegative safe integer');
+  }
+  validateDemoVersion(header.simVersion, 'simVersion');
+  validateDemoVersion(header.mapVersion, 'mapVersion');
+  if (header.runId !== undefined) validateHeaderString(header.runId, 'runId');
+  if (header.playerName !== undefined) validateHeaderString(header.playerName, 'playerName');
   let h = FNV1A_OFFSET_BASIS;
   h = fnv1aUpdateUint32(h, header.demoFormat >>> 0);
   h = fnv1aUpdateUint32(h, header.tickRate >>> 0);
@@ -271,10 +324,32 @@ export function updateDemoRollingHash(
   yawMicroRad: number,
   pitchMicroRad: number
 ): number {
-  let h = fnv1aUpdateUint32(hash, buttons & DEMO_BUTTON_MASK);
-  h = fnv1aUpdateInt32(h, yawMicroRad);
-  h = fnv1aUpdateInt32(h, pitchMicroRad);
-  return h;
+  validateButtons(buttons);
+  if (!Number.isInteger(yawMicroRad) || Math.abs(yawMicroRad) > PI_MICRO_RAD) {
+    throw new RangeError('Demo yawMicroRad out of range');
+  }
+  if (!Number.isInteger(pitchMicroRad) || Math.abs(pitchMicroRad) > MAX_PITCH_MICRO_RAD) {
+    throw new RangeError('Demo pitchMicroRad out of range');
+  }
+  return mixTickHash(hash, buttons, yawMicroRad, pitchMicroRad);
+}
+
+function mixTickHash(hash: number, buttons: number, yawMicroRad: number, pitchMicroRad: number): number {
+  const h = fnv1aUpdateUint32(hash, buttons);
+  return fnv1aUpdateInt32(fnv1aUpdateInt32(h, yawMicroRad), pitchMicroRad);
+}
+
+function validateTickBuffers(
+  tickCount: number, buttons: Uint16Array, yawMicroRad: Int32Array, pitchMicroRad: Int32Array
+): void {
+  if (!Number.isInteger(tickCount) || tickCount < 0 || tickCount > DEMO_LIMITS.MAX_TICKS) {
+    throw new RangeError('Demo tickCount out of bounds');
+  }
+  if (!(buttons instanceof Uint16Array) || !(yawMicroRad instanceof Int32Array) ||
+      !(pitchMicroRad instanceof Int32Array) || buttons.length < tickCount ||
+      yawMicroRad.length < tickCount || pitchMicroRad.length < tickCount) {
+    throw new RangeError('Invalid demo tick buffers');
+  }
 }
 
 export function computeDemoRollingHash(
@@ -284,6 +359,7 @@ export function computeDemoRollingHash(
   yawMicroRad: Int32Array,
   pitchMicroRad: Int32Array
 ): number {
+  validateTickBuffers(tickCount, buttons, yawMicroRad, pitchMicroRad);
   let h = computeHeaderRollingHash(header);
   for (let i = 0; i < tickCount; i++) {
     h = updateDemoRollingHash(h, buttons[i], yawMicroRad[i], pitchMicroRad[i]);
@@ -301,6 +377,10 @@ function zigzagDecodeInt32(value: number): number {
   return ((u >>> 1) ^ -(u & 1)) | 0;
 }
 
+function varUint32Bytes(value: number): number {
+  return Math.max(1, Math.ceil((32 - Math.clz32(value)) / 7));
+}
+
 class BinaryWriter {
   private buffer: Uint8Array;
   private offset = 0;
@@ -314,10 +394,10 @@ class BinaryWriter {
     if (needed <= this.buffer.length) {
       return;
     }
-    let nextCapacity = this.buffer.length * 2;
-    while (nextCapacity < needed) {
-      nextCapacity *= 2;
+    if (needed > DEMO_LIMITS.MAX_BINARY_BYTES) {
+      throw new RangeError('Encoded demo exceeds maximum binary byte limit');
     }
+    const nextCapacity = Math.min(DEMO_LIMITS.MAX_BINARY_BYTES, Math.max(needed, this.buffer.length * 2));
     const next = new Uint8Array(nextCapacity);
     next.set(this.buffer.subarray(0, this.offset));
     this.buffer = next;
@@ -345,9 +425,8 @@ class BinaryWriter {
   }
 
   public writeUint64MsLE(value: number): void {
-    const safe = Number.isFinite(value) && value > 0 ? Math.trunc(value) : 0;
-    const lo = safe >>> 0;
-    const hi = Math.floor(safe / UINT32_MOD) >>> 0;
+    const lo = value >>> 0;
+    const hi = Math.floor(value / UINT32_MOD);
     this.writeUint32LE(lo);
     this.writeUint32LE(hi);
   }
@@ -359,8 +438,8 @@ class BinaryWriter {
   }
 
   public writeVarUint32(value: number): void {
-    this.ensure(5);
-    let v = value >>> 0;
+    if (this.offset + 5 > this.buffer.length) this.ensure(varUint32Bytes(value));
+    let v = value;
     while (v >= 0x80) {
       this.buffer[this.offset++] = (v & 0x7f) | 0x80;
       v >>>= 7;
@@ -370,9 +449,6 @@ class BinaryWriter {
 
   public writeString(text: string): void {
     const encoded = textEncoder.encode(text);
-    if (encoded.length > DEMO_LIMITS.MAX_STRING_BYTES) {
-      throw new RangeError('Demo header string exceeds maximum length');
-    }
     this.writeVarUint32(encoded.length);
     this.writeBytes(encoded);
   }
@@ -394,6 +470,12 @@ class BinaryReader {
   constructor(bytes: Uint8Array, end: number) {
     this.bytes = bytes;
     this.end = end;
+  }
+
+  public fork(): BinaryReader {
+    const reader = new BinaryReader(this.bytes, this.end);
+    reader.offset = this.offset;
+    return reader;
   }
 
   public remaining(): number {
@@ -444,7 +526,7 @@ class BinaryReader {
         return null;
       }
       const byte = this.bytes[this.offset++];
-      if (i === 4 && byte > 0x0f) {
+      if ((i === 4 && byte > 0x0f) || (i > 0 && byte === 0)) {
         return null;
       }
       result = (result | ((byte & 0x7f) << shift)) >>> 0;
@@ -473,58 +555,72 @@ class BinaryReader {
       return '';
     }
     try {
-      return textDecoder.decode(slice);
+      const value = textDecoder.decode(slice);
+      return required && !value.trim() ? null : value;
     } catch {
       return null;
     }
   }
 }
 
-function failDecode(code: DemoDecodeErrorCode, message: string): DemoDecodeResult {
+type DecodeFailure = Extract<DemoDecodeResult, { ok: false }>;
+
+function failDecode(code: DemoDecodeErrorCode, message: string): DecodeFailure {
   return { ok: false, code, message };
 }
 
-function validateArchiveForEncode(archive: DemoArchive): void {
-  const { header, tickCount, buttons, yawMicroRad, pitchMicroRad, checkpoints } = archive;
-  if (header.demoFormat !== DEMO_FORMAT_VERSION) {
-    throw new RangeError('Unsupported demo format version');
+export function normalizeDemoCheckpoint(
+  checkpoint: DemoCheckpoint, tickCount: number, previousTick: number
+): DemoCheckpoint {
+  const { tick, stateHash, wave, kills, hp, posX, posY, posZ } = checkpoint;
+  if (!Number.isInteger(tick) || tick < previousTick || tick > tickCount) {
+    throw new RangeError('Demo checkpoints must be within tick range and non-decreasing');
   }
-  if (
-    !Number.isInteger(header.tickRate) ||
-    header.tickRate < DEMO_LIMITS.MIN_TICK_RATE ||
-    header.tickRate > DEMO_LIMITS.MAX_TICK_RATE
-  ) {
-    throw new RangeError('Demo tickRate out of bounds');
+  if (!isUint32(stateHash) || !isUint32(wave) || !isUint32(kills)) {
+    throw new RangeError('Checkpoint hash and counters must be uint32');
   }
-  if (!header.simVersion || !header.mapVersion) {
-    throw new RangeError('Demo header requires non-empty simVersion and mapVersion');
+  return {
+    tick: tick >>> 0, stateHash: stateHash >>> 0, wave: wave >>> 0, kills: kills >>> 0,
+    hp: quantizeFixedInt32(hp, CHECKPOINT_HP_SCALE) / CHECKPOINT_HP_SCALE,
+    posX: quantizeFixedInt32(posX, CHECKPOINT_POS_SCALE) / CHECKPOINT_POS_SCALE,
+    posY: quantizeFixedInt32(posY, CHECKPOINT_POS_SCALE) / CHECKPOINT_POS_SCALE,
+    posZ: quantizeFixedInt32(posZ, CHECKPOINT_POS_SCALE) / CHECKPOINT_POS_SCALE,
+  };
+}
+
+export function snapshotDemoArchive(source: DemoArchive): DemoArchive {
+  const { tickCount, buttons, yawMicroRad, pitchMicroRad, checkpoints, rollingHash } = source;
+  validateTickBuffers(tickCount, buttons, yawMicroRad, pitchMicroRad);
+  if (!Array.isArray(checkpoints)) throw new TypeError('Demo checkpoints must be an array');
+  const count = checkpoints.length;
+  if (count > DEMO_LIMITS.MAX_CHECKPOINTS) {
+    throw new RangeError('Invalid demo checkpoint list');
   }
-  if (!Number.isInteger(tickCount) || tickCount < 0 || tickCount > DEMO_LIMITS.MAX_TICKS) {
-    throw new RangeError('Demo tickCount out of bounds');
+  const header = normalizeDemoHeader(source.header);
+  const normalized: DemoCheckpoint[] = [];
+  for (let i = 0; i < count; i++) {
+    normalized.push(normalizeDemoCheckpoint(checkpoints[i], tickCount, normalized.at(-1)?.tick ?? 0));
   }
-  if (
-    buttons.length < tickCount ||
-    yawMicroRad.length < tickCount ||
-    pitchMicroRad.length < tickCount
-  ) {
-    throw new RangeError('Demo tick buffers are shorter than tickCount');
-  }
-  if (checkpoints.length > DEMO_LIMITS.MAX_CHECKPOINTS) {
-    throw new RangeError('Demo checkpoint count exceeds limit');
-  }
+  const ticks = {
+    buttons: buttons.slice(0, tickCount),
+    yawMicroRad: yawMicroRad.slice(0, tickCount),
+    pitchMicroRad: pitchMicroRad.slice(0, tickCount),
+  };
+  const hash = computeDemoRollingHash(header, tickCount, ticks.buttons, ticks.yawMicroRad, ticks.pitchMicroRad);
+  if (rollingHash !== hash) throw new RangeError('Demo rolling hash mismatch');
+  return { header, tickCount: tickCount >>> 0, rollingHash: hash, checkpoints: normalized, ...ticks };
 }
 
 export function encodeDemoBinary(archive: DemoArchive): Uint8Array {
-  validateArchiveForEncode(archive);
-
-  const { header, tickCount, buttons, yawMicroRad, pitchMicroRad, checkpoints } = archive;
+  const { header, tickCount, buttons, yawMicroRad, pitchMicroRad, rollingHash, checkpoints } =
+    snapshotDemoArchive(archive);
   const estimatedSize = Math.min(
     DEMO_LIMITS.MAX_BINARY_BYTES,
     128 + tickCount * 4 + checkpoints.length * 24
   );
   const writer = new BinaryWriter(estimatedSize);
 
-  writer.writeBytes(DEMO_MAGIC);
+  writer.writeBytes(magic);
   writer.writeUint16LE(header.demoFormat);
   writer.writeUint16LE(header.tickRate);
   writer.writeUint32LE(header.seed >>> 0);
@@ -535,14 +631,6 @@ export function encodeDemoBinary(archive: DemoArchive): Uint8Array {
   writer.writeString(header.playerName ?? '');
   writer.writeUint32LE(tickCount);
   writer.writeUint32LE(checkpoints.length);
-
-  const rollingHash = computeDemoRollingHash(
-    header,
-    tickCount,
-    buttons,
-    yawMicroRad,
-    pitchMicroRad
-  );
   writer.writeUint32LE(rollingHash);
 
   let prevButtons = 0;
@@ -564,16 +652,9 @@ export function encodeDemoBinary(archive: DemoArchive): Uint8Array {
   };
 
   for (let i = 0; i < tickCount; i++) {
-    const curButtons = buttons[i] & DEMO_BUTTON_MASK;
-    const curYaw = yawMicroRad[i] | 0;
-    const curPitch = pitchMicroRad[i] | 0;
-
-    if (curYaw < -PI_MICRO_RAD || curYaw > PI_MICRO_RAD) {
-      throw new RangeError('Demo yawMicroRad out of range');
-    }
-    if (curPitch < -MAX_PITCH_MICRO_RAD || curPitch > MAX_PITCH_MICRO_RAD) {
-      throw new RangeError('Demo pitchMicroRad out of range');
-    }
+    const curButtons = buttons[i];
+    const curYaw = yawMicroRad[i];
+    const curPitch = pitchMicroRad[i];
 
     if (curButtons === prevButtons && curYaw === prevYaw && curPitch === prevPitch) {
       runLength++;
@@ -609,38 +690,136 @@ export function encodeDemoBinary(archive: DemoArchive): Uint8Array {
 
   flushRun();
 
-  let prevCheckpointTick = 0;
-  for (let i = 0; i < checkpoints.length; i++) {
-    const cp = checkpoints[i];
-    const cpTick = Math.trunc(cp.tick);
-    if (
-      !Number.isFinite(cp.tick) ||
-      cpTick < 0 ||
-      cpTick > tickCount ||
-      (i > 0 && cpTick < prevCheckpointTick)
-    ) {
-      throw new RangeError('Demo checkpoints must be within tick range and monotonic');
-    }
-    prevCheckpointTick = cpTick;
-
-    writer.writeVarUint32(cpTick >>> 0);
-    writer.writeUint32LE(cp.stateHash >>> 0);
-    writer.writeVarUint32(Math.max(0, Math.trunc(cp.wave)) >>> 0);
-    writer.writeVarUint32(Math.max(0, Math.trunc(cp.kills)) >>> 0);
-    writer.writeVarUint32(zigzagEncodeInt32(quantizeFixedInt32(cp.hp, CHECKPOINT_HP_SCALE)));
-    writer.writeVarUint32(zigzagEncodeInt32(quantizeFixedInt32(cp.posX, CHECKPOINT_POS_SCALE)));
-    writer.writeVarUint32(zigzagEncodeInt32(quantizeFixedInt32(cp.posY, CHECKPOINT_POS_SCALE)));
-    writer.writeVarUint32(zigzagEncodeInt32(quantizeFixedInt32(cp.posZ, CHECKPOINT_POS_SCALE)));
+  for (const cp of checkpoints) {
+    writer.writeVarUint32(cp.tick);
+    writer.writeUint32LE(cp.stateHash);
+    writer.writeVarUint32(cp.wave);
+    writer.writeVarUint32(cp.kills);
+    writer.writeVarUint32(zigzagEncodeInt32(cp.hp * CHECKPOINT_HP_SCALE));
+    writer.writeVarUint32(zigzagEncodeInt32(cp.posX * CHECKPOINT_POS_SCALE));
+    writer.writeVarUint32(zigzagEncodeInt32(cp.posY * CHECKPOINT_POS_SCALE));
+    writer.writeVarUint32(zigzagEncodeInt32(cp.posZ * CHECKPOINT_POS_SCALE));
   }
 
   const checksum = fnv1aUpdateBytes(writer.getWrittenSlice());
   writer.writeUint32LE(checksum);
 
-  const output = writer.finish();
-  if (output.byteLength > DEMO_LIMITS.MAX_BINARY_BYTES) {
-    throw new RangeError('Encoded demo exceeds maximum binary byte limit');
+  return writer.finish();
+}
+
+type TickBuffers = Pick<DemoArchive, 'buttons' | 'yawMicroRad' | 'pitchMicroRad'>;
+
+function allocateTicks(tickCount: number): TickBuffers {
+  return {
+    buttons: new Uint16Array(tickCount),
+    yawMicroRad: new Int32Array(tickCount),
+    pitchMicroRad: new Int32Array(tickCount),
+  };
+}
+
+function writeRun(ticks: TickBuffers, start: number, count: number, mask: number, yaw: number, pitch: number): void {
+  if (count === 1) {
+    ticks.buttons[start] = mask;
+    ticks.yawMicroRad[start] = yaw;
+    ticks.pitchMicroRad[start] = pitch;
+  } else {
+    ticks.buttons.fill(mask, start, start + count);
+    ticks.yawMicroRad.fill(yaw, start, start + count);
+    ticks.pitchMicroRad.fill(pitch, start, start + count);
   }
-  return output;
+}
+
+function readTickStream(
+  reader: BinaryReader,
+  tickCount: number,
+  consume: (start: number, count: number, buttons: number, yaw: number, pitch: number) => void
+): DecodeFailure | null {
+  let prevButtons = 0;
+  let prevYaw = 0;
+  let prevPitch = 0;
+  let decodedTicks = 0;
+  let previousWasRun = false;
+
+  while (decodedTicks < tickCount) {
+    const op = reader.readUint8();
+    if (op === null) {
+      return failDecode('TICK_STREAM_UNDERFLOW', 'Unexpected end of tick stream');
+    }
+
+    if ((op & OP_RLE_FLAG) !== 0) {
+      if (previousWasRun) return failDecode('INVALID_OPCODE', 'Consecutive runs must be combined');
+      let runLength = op & OP_RLE_COUNT_MASK;
+      if (runLength === 0) {
+        const ext = reader.readVarUint32();
+        if (ext === null || ext <= OP_RLE_COUNT_MASK) {
+          return failDecode('INVALID_VARINT', 'Invalid extended RLE tick count');
+        }
+        runLength = ext;
+      }
+      if (runLength > tickCount - decodedTicks) {
+        return failDecode('TICK_STREAM_OVERFLOW', 'RLE run exceeds declared tick count');
+      }
+      consume(decodedTicks, runLength, prevButtons, prevYaw, prevPitch);
+      decodedTicks += runLength;
+      previousWasRun = true;
+      continue;
+    }
+
+    if (op === 0 || (op & OP_RESERVED_MASK) !== 0) {
+      return failDecode('INVALID_OPCODE', `Invalid tick stream opcode: ${op}`);
+    }
+
+    let curButtons = prevButtons;
+    let curYaw = prevYaw;
+    let curPitch = prevPitch;
+
+    if ((op & OP_HAS_BUTTONS) !== 0) {
+      const nextButtons = reader.readVarUint32();
+      if (nextButtons === null) {
+        return failDecode('INVALID_VARINT', 'Invalid button bitmask varint');
+      }
+      if (nextButtons > DEMO_BUTTON_MASK) {
+        return failDecode('INVALID_BUTTON_MASK', 'Button bitmask contains reserved bits');
+      }
+      if (nextButtons === prevButtons) return failDecode('INVALID_OPCODE', 'Redundant button update');
+      curButtons = nextButtons;
+    }
+
+    if ((op & OP_HAS_YAW_DELTA) !== 0) {
+      const encodedDelta = reader.readVarUint32();
+      if (encodedDelta === null) {
+        return failDecode('INVALID_VARINT', 'Invalid yaw delta varint');
+      }
+      if (encodedDelta === 0) return failDecode('INVALID_OPCODE', 'Redundant yaw update');
+      const nextYaw = prevYaw + zigzagDecodeInt32(encodedDelta);
+      if (nextYaw < -PI_MICRO_RAD || nextYaw > PI_MICRO_RAD) {
+        return failDecode('ANGLE_OUT_OF_RANGE', 'Decoded yaw exceeds valid radian range');
+      }
+      curYaw = nextYaw | 0;
+    }
+
+    if ((op & OP_HAS_PITCH_DELTA) !== 0) {
+      const encodedDelta = reader.readVarUint32();
+      if (encodedDelta === null) {
+        return failDecode('INVALID_VARINT', 'Invalid pitch delta varint');
+      }
+      if (encodedDelta === 0) return failDecode('INVALID_OPCODE', 'Redundant pitch update');
+      const nextPitch = prevPitch + zigzagDecodeInt32(encodedDelta);
+      if (nextPitch < -MAX_PITCH_MICRO_RAD || nextPitch > MAX_PITCH_MICRO_RAD) {
+        return failDecode('ANGLE_OUT_OF_RANGE', 'Decoded pitch exceeds valid radian range');
+      }
+      curPitch = nextPitch | 0;
+    }
+
+    consume(decodedTicks, 1, curButtons, curYaw, curPitch);
+    decodedTicks++;
+    previousWasRun = false;
+    prevButtons = curButtons;
+    prevYaw = curYaw;
+    prevPitch = curPitch;
+  }
+
+  return null;
 }
 
 export function decodeDemoBinary(bytes: Uint8Array): DemoDecodeResult {
@@ -654,8 +833,9 @@ export function decodeDemoBinary(bytes: Uint8Array): DemoDecodeResult {
     return failDecode('TOO_LARGE', 'Demo payload exceeds maximum allowed size');
   }
 
-  for (let i = 0; i < DEMO_MAGIC.length; i++) {
-    if (bytes[i] !== DEMO_MAGIC[i]) {
+  if (!(bytes.buffer instanceof ArrayBuffer)) bytes = new Uint8Array(bytes);
+  for (let i = 0; i < magic.length; i++) {
+    if (bytes[i] !== magic[i]) {
       return failDecode('INVALID_MAGIC', 'Demo payload has invalid magic header');
     }
   }
@@ -687,11 +867,7 @@ export function decodeDemoBinary(bytes: Uint8Array): DemoDecodeResult {
   }
 
   const tickRate = reader.readUint16LE();
-  if (
-    tickRate === null ||
-    tickRate < DEMO_LIMITS.MIN_TICK_RATE ||
-    tickRate > DEMO_LIMITS.MAX_TICK_RATE
-  ) {
+  if (tickRate === null || !validTickRate(tickRate)) {
     return failDecode('INVALID_TICK_RATE', 'Demo tick rate is missing or out of bounds');
   }
 
@@ -699,6 +875,10 @@ export function decodeDemoBinary(bytes: Uint8Array): DemoDecodeResult {
   const createdAtMs = reader.readUint64MsLE();
   if (seed === null || createdAtMs === null) {
     return failDecode('TRUNCATED_DATA', 'Truncated demo header fields');
+  }
+
+  if (!Number.isSafeInteger(createdAtMs)) {
+    return failDecode('INVALID_TIMESTAMP', 'Demo timestamp exceeds safe integer precision');
   }
 
   const simVersion = reader.readString(true);
@@ -734,11 +914,10 @@ export function decodeDemoBinary(bytes: Uint8Array): DemoDecodeResult {
       'Demo checkpoint count exceeds maximum limit'
     );
   }
-  if (checkpointCount * MIN_CHECKPOINT_WIRE_BYTES > reader.remaining()) {
-    return failDecode('TRUNCATED_DATA', 'Insufficient payload bytes for declared checkpoints');
-  }
-  if (tickCount > 0 && reader.remaining() <= checkpointCount * MIN_CHECKPOINT_WIRE_BYTES) {
-    return failDecode('TRUNCATED_DATA', 'Insufficient payload bytes for declared ticks');
+  const tickByteBudget = reader.remaining() - checkpointCount * MIN_CHECKPOINT_WIRE_BYTES;
+  const minTickBytes = tickCount > OP_RLE_COUNT_MASK ? 1 + varUint32Bytes(tickCount) : Math.min(1, tickCount);
+  if (tickByteBudget < minTickBytes) {
+    return failDecode('TRUNCATED_DATA', 'Insufficient payload bytes for declared ticks and checkpoints');
   }
 
   const header: DemoHeader = {
@@ -756,98 +935,14 @@ export function decodeDemoBinary(bytes: Uint8Array): DemoDecodeResult {
     header.playerName = playerNameRaw;
   }
 
-  const buttons = new Uint16Array(tickCount);
-  const yawMicroRad = new Int32Array(tickCount);
-  const pitchMicroRad = new Int32Array(tickCount);
-
-  let prevButtons = 0;
-  let prevYaw = 0;
-  let prevPitch = 0;
-  let decodedTicks = 0;
+  const stream = reader.fork();
+  const dense = tickByteBudget >= tickCount * MIN_DELTA_WIRE_BYTES ? allocateTicks(tickCount) : null;
   let rollingHash = computeHeaderRollingHash(header);
-
-  while (decodedTicks < tickCount) {
-    const op = reader.readUint8();
-    if (op === null) {
-      return failDecode('TICK_STREAM_UNDERFLOW', 'Unexpected end of tick stream');
-    }
-
-    if ((op & OP_RLE_FLAG) !== 0) {
-      let runLength = op & OP_RLE_COUNT_MASK;
-      if (runLength === 0) {
-        const ext = reader.readVarUint32();
-        if (ext === null || ext <= OP_RLE_COUNT_MASK) {
-          return failDecode('INVALID_VARINT', 'Invalid extended RLE tick count');
-        }
-        runLength = ext;
-      }
-      if (runLength > tickCount - decodedTicks) {
-        return failDecode('TICK_STREAM_OVERFLOW', 'RLE run exceeds declared tick count');
-      }
-      for (let i = 0; i < runLength; i++) {
-        buttons[decodedTicks] = prevButtons;
-        yawMicroRad[decodedTicks] = prevYaw;
-        pitchMicroRad[decodedTicks] = prevPitch;
-        rollingHash = updateDemoRollingHash(rollingHash, prevButtons, prevYaw, prevPitch);
-        decodedTicks++;
-      }
-      continue;
-    }
-
-    if (op === 0 || (op & OP_RESERVED_MASK) !== 0) {
-      return failDecode('INVALID_OPCODE', `Invalid tick stream opcode: ${op}`);
-    }
-
-    let curButtons = prevButtons;
-    let curYaw = prevYaw;
-    let curPitch = prevPitch;
-
-    if ((op & OP_HAS_BUTTONS) !== 0) {
-      const nextButtons = reader.readVarUint32();
-      if (nextButtons === null) {
-        return failDecode('INVALID_VARINT', 'Invalid button bitmask varint');
-      }
-      if (nextButtons > DEMO_BUTTON_MASK) {
-        return failDecode('INVALID_BUTTON_MASK', 'Button bitmask contains reserved bits');
-      }
-      curButtons = nextButtons;
-    }
-
-    if ((op & OP_HAS_YAW_DELTA) !== 0) {
-      const encodedDelta = reader.readVarUint32();
-      if (encodedDelta === null) {
-        return failDecode('INVALID_VARINT', 'Invalid yaw delta varint');
-      }
-      const nextYaw = prevYaw + zigzagDecodeInt32(encodedDelta);
-      if (nextYaw < -PI_MICRO_RAD || nextYaw > PI_MICRO_RAD) {
-        return failDecode('ANGLE_OUT_OF_RANGE', 'Decoded yaw exceeds valid radian range');
-      }
-      curYaw = nextYaw | 0;
-    }
-
-    if ((op & OP_HAS_PITCH_DELTA) !== 0) {
-      const encodedDelta = reader.readVarUint32();
-      if (encodedDelta === null) {
-        return failDecode('INVALID_VARINT', 'Invalid pitch delta varint');
-      }
-      const nextPitch = prevPitch + zigzagDecodeInt32(encodedDelta);
-      if (nextPitch < -MAX_PITCH_MICRO_RAD || nextPitch > MAX_PITCH_MICRO_RAD) {
-        return failDecode('ANGLE_OUT_OF_RANGE', 'Decoded pitch exceeds valid radian range');
-      }
-      curPitch = nextPitch | 0;
-    }
-
-    buttons[decodedTicks] = curButtons;
-    yawMicroRad[decodedTicks] = curYaw;
-    pitchMicroRad[decodedTicks] = curPitch;
-    rollingHash = updateDemoRollingHash(rollingHash, curButtons, curYaw, curPitch);
-    decodedTicks++;
-
-    prevButtons = curButtons;
-    prevYaw = curYaw;
-    prevPitch = curPitch;
-  }
-
+  const invalid = readTickStream(reader, tickCount, (start, count, buttons, yaw, pitch) => {
+    if (dense) writeRun(dense, start, count, buttons, yaw, pitch);
+    for (let i = 0; i < count; i++) rollingHash = mixTickHash(rollingHash, buttons, yaw, pitch);
+  });
+  if (invalid) return invalid;
   if (rollingHash !== storedRollingHash) {
     return failDecode('ROLLING_HASH_MISMATCH', 'Decoded tick rolling hash mismatch');
   }
@@ -897,61 +992,37 @@ export function decodeDemoBinary(bytes: Uint8Array): DemoDecodeResult {
     return failDecode('TRAILING_DATA', 'Unexpected trailing bytes after checkpoints');
   }
 
-  return {
-    ok: true,
-    archive: {
-      header,
-      tickCount,
-      buttons,
-      yawMicroRad,
-      pitchMicroRad,
-      checkpoints,
-      rollingHash,
-    },
-  };
+  const ticks = dense ?? allocateTicks(tickCount);
+  if (!dense) {
+    const failure = readTickStream(stream, tickCount, (start, count, mask, yaw, pitch) => {
+      writeRun(ticks, start, count, mask, yaw, pitch);
+    });
+    if (failure) return failure;
+  }
+  return { ok: true, archive: { header, tickCount, ...ticks, checkpoints, rollingHash } };
 }
 
 export function encodeBase64Url(bytes: Uint8Array): string {
-  const len = bytes.length;
-  if (len === 0) {
-    return '';
+  if (!(bytes instanceof Uint8Array) || bytes.length > DEMO_LIMITS.MAX_BINARY_BYTES) {
+    throw new RangeError('Invalid base64url input or byte count');
   }
-  const chunks: string[] = [];
-  let i = 0;
-  const fullGroupsEnd = len - (len % 3);
-  while (i < fullGroupsEnd) {
-    const n = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
-    chunks.push(
-      BASE64URL_ALPHABET[(n >>> 18) & 0x3f] +
-        BASE64URL_ALPHABET[(n >>> 12) & 0x3f] +
-        BASE64URL_ALPHABET[(n >>> 6) & 0x3f] +
-        BASE64URL_ALPHABET[n & 0x3f]
-    );
-    i += 3;
+  const chars = new Uint8Array(Math.ceil(bytes.length * 4 / 3));
+  let at = 0;
+  for (let i = 0; i < bytes.length; i += 3) {
+    const n = (bytes[i] << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0);
+    chars[at++] = BASE64URL_ALPHABET[n >>> 18];
+    chars[at++] = BASE64URL_ALPHABET[(n >>> 12) & 63];
+    if (i + 1 < bytes.length) chars[at++] = BASE64URL_ALPHABET[(n >>> 6) & 63];
+    if (i + 2 < bytes.length) chars[at++] = BASE64URL_ALPHABET[n & 63];
   }
-
-  const rem = len - fullGroupsEnd;
-  if (rem === 1) {
-    const n = bytes[i];
-    chunks.push(
-      BASE64URL_ALPHABET[(n >>> 2) & 0x3f] + BASE64URL_ALPHABET[(n << 4) & 0x3f]
-    );
-  } else if (rem === 2) {
-    const n = (bytes[i] << 8) | bytes[i + 1];
-    chunks.push(
-      BASE64URL_ALPHABET[(n >>> 10) & 0x3f] +
-        BASE64URL_ALPHABET[(n >>> 4) & 0x3f] +
-        BASE64URL_ALPHABET[(n << 2) & 0x3f]
-    );
-  }
-  return chunks.join('');
+  return textDecoder.decode(chars);
 }
 
 export function decodeBase64Url(
   encoded: string,
   maxBytes: number = DEMO_LIMITS.MAX_BINARY_BYTES
 ): Uint8Array | null {
-  if (typeof encoded !== 'string') {
+  if (typeof encoded !== 'string' || !Number.isSafeInteger(maxBytes) || maxBytes < 0) {
     return null;
   }
   const len = encoded.length;
@@ -964,7 +1035,7 @@ export function decodeBase64Url(
   }
   const fullQuads = Math.floor(len / 4);
   const outLen = fullQuads * 3 + (rem === 2 ? 1 : rem === 3 ? 2 : 0);
-  if (outLen > maxBytes) {
+  if (outLen > Math.min(maxBytes, DEMO_LIMITS.MAX_BINARY_BYTES)) {
     return null;
   }
 

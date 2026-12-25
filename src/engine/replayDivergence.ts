@@ -1,13 +1,8 @@
-export interface ReplayCheckpoint {
-  readonly tick: number;
-  readonly stateHash: number;
-  readonly wave: number;
-  readonly kills: number;
-  readonly hp: number;
-  readonly posX: number;
-  readonly posY: number;
-  readonly posZ: number;
-}
+import { CHECKPOINT_HP_SCALE, CHECKPOINT_POS_SCALE } from './demoFormat';
+import { isUint32 } from './prng';
+import type { ReplayCheckpoint } from './replayCheckpoint';
+
+export type { ReplayCheckpoint } from './replayCheckpoint';
 
 const counters = ['wave', 'kills'] as const;
 const exactFields = ['stateHash', ...counters] as const;
@@ -48,8 +43,8 @@ function isCounter(value: number): boolean {
   return Number.isSafeInteger(value) && value >= 0;
 }
 
-function recorderUnits(value: number): number {
-  return Math.round(value * 64);
+function recorderUnits(field: typeof stateFields[number], value: number): number {
+  return Math.round(value * (field === 'hp' ? CHECKPOINT_HP_SCALE : CHECKPOINT_POS_SCALE));
 }
 
 function readHead(
@@ -71,7 +66,11 @@ function readHead(
       reason: 'tick-regression', previousTick: previous.tick,
     };
   }
-  return { status: 'ready', tick, occurrence, checkpoint };
+  const { stateHash, wave, kills, hp, posX, posY, posZ } = checkpoint;
+  return {
+    status: 'ready', tick, occurrence,
+    checkpoint: { tick, stateHash, wave, kills, hp, posX, posY, posZ },
+  };
 }
 
 function validateState(checkpoint: ReplayCheckpoint, side: Side, occurrence: number): InvalidCheckpoint | null {
@@ -79,13 +78,13 @@ function validateState(checkpoint: ReplayCheckpoint, side: Side, occurrence: num
   const invalid = (field: Field, reason: InvalidCheckpoint['reason']): InvalidCheckpoint =>
     ({ status: 'invalid', side, tick, occurrence, field, value: checkpoint[field], reason });
 
-  if (!isCounter(stateHash) || stateHash > 0xffffffff) return invalid('stateHash', 'uint32');
+  if (!isUint32(stateHash)) return invalid('stateHash', 'uint32');
   for (const field of counters) {
     if (!isCounter(checkpoint[field])) return invalid(field, 'nonnegative-integer');
   }
   for (const field of stateFields) {
     if (!Number.isFinite(checkpoint[field])) return invalid(field, 'nonfinite');
-    const rounded = recorderUnits(checkpoint[field]);
+    const rounded = recorderUnits(field, checkpoint[field]);
     if (rounded < -0x80000000 || rounded > 0x7fffffff) return invalid(field, 'int32-overflow');
   }
   return null;
@@ -99,7 +98,7 @@ function compareState(expected: ReplayCheckpoint, observed: ReplayCheckpoint): D
     }
   }
   for (const field of stateFields) {
-    if (recorderUnits(expected[field]) !== recorderUnits(observed[field])) {
+    if (recorderUnits(field, expected[field]) !== recorderUnits(field, observed[field])) {
       differences.push({ field, expected: expected[field], observed: observed[field] });
     }
   }
@@ -110,10 +109,11 @@ export function compareReplayCheckpoints(
   expected: Iterable<ReplayCheckpoint>, observed: Iterable<ReplayCheckpoint>,
 ): ReplayComparison {
   const left = expected[Symbol.iterator]();
-  const right = observed[Symbol.iterator]();
+  let right: Iterator<ReplayCheckpoint> | undefined;
   let matched = 0;
   let previous: Position = { tick: -1, occurrence: 0 };
   try {
+    right = observed[Symbol.iterator]();
     while (true) {
       const a = readHead(left.next(), 'expected', previous);
       if (a?.status === 'invalid') return { matched, ...a };
@@ -146,7 +146,7 @@ export function compareReplayCheckpoints(
     try {
       left.return?.();
     } finally {
-      right.return?.();
+      right?.return?.();
     }
   }
 }
