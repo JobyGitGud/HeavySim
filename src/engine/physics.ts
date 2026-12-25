@@ -14,6 +14,21 @@ export interface PhysicsStepEvents {
   landSpeed: number;
 }
 
+export const PLAYER_PHYSICS_SNAPSHOT_VERSION = 1;
+
+type SnapshotVector = { x: number; y: number; z: number };
+
+export interface PlayerPhysicsSnapshot {
+  version: typeof PLAYER_PHYSICS_SNAPSHOT_VERSION;
+  pos: SnapshotVector;
+  vel: SnapshotVector;
+  isGrounded: boolean;
+  isCrouching: boolean;
+  eyeHeight: number;
+  coyoteTimer: number;
+  jumpBufferTimer: number;
+}
+
 const EPS = 0.01;
 const MAX_SUBSTEP_DT = 1 / 120;
 const MAX_FRAME_DT = 0.05;
@@ -22,10 +37,45 @@ const EYE_INTERP_RATE = 18;
 const COYOTE_TIME_SEC = 0.08;
 const JUMP_BUFFER_SEC = 0.1;
 
-/**
- * Exact TF2 Heavy Source Engine movement and collision solver in Hammer Units (Y-up).
- * `pos` represents the player's feet position.
- */
+function snapshotVector({ x, y, z }: SnapshotVector): SnapshotVector {
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+    throw new TypeError('Player physics vectors must have finite coordinates');
+  }
+  return { x, y, z };
+}
+
+function inRange(value: number, min: number, max: number): boolean {
+  return Number.isFinite(value) && value >= min && value <= max;
+}
+
+function checkedSnapshot(snapshot: PlayerPhysicsSnapshot): PlayerPhysicsSnapshot {
+  const version = snapshot?.version;
+  if (version !== PLAYER_PHYSICS_SNAPSHOT_VERSION) {
+    throw new RangeError('Unsupported player physics snapshot version');
+  }
+  const pos = snapshotVector(snapshot.pos);
+  const vel = snapshotVector(snapshot.vel);
+  if (
+    !Number.isFinite(Math.hypot(vel.x, vel.z) * TF2.FRICTION) ||
+    !Number.isFinite(pos.x + vel.x * MAX_FRAME_DT) ||
+    !Number.isFinite(pos.y + vel.y * MAX_FRAME_DT) ||
+    !Number.isFinite(pos.z + vel.z * MAX_FRAME_DT)
+  ) {
+    throw new RangeError('Player motion would overflow');
+  }
+  const { isGrounded, isCrouching, eyeHeight, coyoteTimer, jumpBufferTimer } = snapshot;
+  if (typeof isGrounded !== 'boolean' || typeof isCrouching !== 'boolean') {
+    throw new TypeError('Invalid player physics flags');
+  }
+  if (!inRange(eyeHeight, TF2.PLAYER_EYE_CROUCH, TF2.PLAYER_EYE_STAND)) {
+    throw new RangeError('Invalid player eye height');
+  }
+  if (!inRange(coyoteTimer, 0, COYOTE_TIME_SEC) || !inRange(jumpBufferTimer, 0, JUMP_BUFFER_SEC)) {
+    throw new RangeError('Invalid player physics timer');
+  }
+  return { version, pos, vel, isGrounded, isCrouching, eyeHeight, coyoteTimer, jumpBufferTimer };
+}
+
 export class PlayerPhysics {
   public readonly pos = new THREE.Vector3();
   public readonly vel = new THREE.Vector3();
@@ -34,6 +84,30 @@ export class PlayerPhysics {
   public eyeHeight: number = TF2.PLAYER_EYE_STAND;
   private coyoteTimer = 0;
   private jumpBufferTimer = 0;
+
+  public captureState(): PlayerPhysicsSnapshot {
+    return checkedSnapshot({
+      version: PLAYER_PHYSICS_SNAPSHOT_VERSION,
+      pos: this.pos,
+      vel: this.vel,
+      isGrounded: this.isGrounded,
+      isCrouching: this.isCrouching,
+      eyeHeight: this.eyeHeight,
+      coyoteTimer: this.coyoteTimer,
+      jumpBufferTimer: this.jumpBufferTimer,
+    });
+  }
+
+  public restoreState(snapshot: PlayerPhysicsSnapshot): void {
+    const state = checkedSnapshot(snapshot);
+    this.pos.copy(state.pos);
+    this.vel.copy(state.vel);
+    this.isGrounded = state.isGrounded;
+    this.isCrouching = state.isCrouching;
+    this.eyeHeight = state.eyeHeight;
+    this.coyoteTimer = state.coyoteTimer;
+    this.jumpBufferTimer = state.jumpBufferTimer;
+  }
 
   public reset(spawn: SpawnPoint): void {
     this.pos.set(spawn.x, spawn.y, spawn.z);
@@ -205,10 +279,8 @@ export class PlayerPhysics {
       this.vel.y -= 0.5 * TF2.GRAVITY * dt;
     }
 
-    // 5. Horizontal movement with smooth wall sliding, 18 HU step-up, and ramp climbing
     this.moveHorizontalWithStep(dt, hw, hullHeight, wasGrounded, colliders);
 
-    // 6. Vertical movement and floor/ceiling resolution
     const prevY = this.pos.y;
     const preLandVelY = this.vel.y;
     this.pos.y += this.vel.y * dt;
@@ -229,7 +301,6 @@ export class PlayerPhysics {
       }
     }
 
-    // 7. Ground sticking for smooth downhill ramp/stair descent
     if (!hitFloor && !jumpedThisStep && this.vel.y <= 0) {
       const probeDist = wasGrounded ? TF2.STEP_HEIGHT : GROUND_PROBE_DIST;
       const supportY = this.findHighestFloorBelow(
@@ -247,7 +318,6 @@ export class PlayerPhysics {
       }
     }
 
-    // Update grounded state and landing event
     if (hitFloor) {
       if (!wasGrounded && preLandVelY < -120) {
         events.landed = true;
@@ -256,11 +326,9 @@ export class PlayerPhysics {
       this.isGrounded = true;
     } else {
       this.isGrounded = false;
-      // Second half of gravity (Source FinishGravity)
       this.vel.y -= 0.5 * TF2.GRAVITY * dt;
     }
 
-    // Emergency floor guard against falling into the void
     if (this.pos.y < -512) {
       this.pos.y = 0;
       this.vel.y = 0;
@@ -342,14 +410,11 @@ export class PlayerPhysics {
       return;
     }
 
-    // Candidate 1: normal horizontal slide at current Y
     const normal = this.slideHorizontal(startX, startY, startZ, dx, dz, this.vel.x, this.vel.z, hw, hullHeight, colliders);
 
-    // Candidate 2: Source StepMove (when grounded, or gently grazing a ramp while falling)
     const allowStep = wasGrounded || this.vel.y <= 0;
     if (allowStep && normal.blocked) {
       const maxStep = wasGrounded ? TF2.STEP_HEIGHT : 8;
-      // Raise up by maxStep, stopping at any ceiling
       let steppedY = startY + maxStep;
       const ceilY = this.resolveCeilingCollision(startX, startY, steppedY, startZ, hw, hullHeight, colliders);
       if (ceilY !== null) {
@@ -420,7 +485,6 @@ export class PlayerPhysics {
     hullHeight: number,
     colliders: MapCollider[]
   ): { x: number; z: number; vx: number; vz: number; blocked: boolean } {
-    // Resolve larger displacement axis first to avoid snagging on outer corners
     if (Math.abs(dx) >= Math.abs(dz)) {
       const rx = this.resolveAxisX(x, y, z, dx, vx, hw, hullHeight, colliders);
       const rz = this.resolveAxisZ(rx.x, y, z, dz, vz, hw, hullHeight, colliders);
@@ -471,7 +535,6 @@ export class PlayerPhysics {
             if (nextVx < 0) nextVx = 0;
             blocked = true;
           } else {
-            // Already embedded slightly — push out toward nearest face
             const pushLeft = c.minX - hw;
             const pushRight = c.maxX + hw;
             if (Math.abs(x - pushLeft) < Math.abs(x - pushRight)) {
@@ -485,7 +548,6 @@ export class PlayerPhysics {
           }
         }
       } else {
-        // RampCollider horizontal X resolution at height y
         if (
           z + hw <= c.minZ + EPS ||
           z - hw >= c.maxZ - EPS ||
@@ -566,7 +628,6 @@ export class PlayerPhysics {
           }
         }
       } else {
-        // RampCollider horizontal Z resolution at height y
         if (
           x + hw <= c.minX + EPS ||
           x - hw >= c.maxX - EPS ||
@@ -706,10 +767,8 @@ export class PlayerPhysics {
       const bottomY = c.kind === 'box' ? c.minY : c.baseY;
       const topY = c.kind === 'box' ? c.maxY : PlayerPhysics.rampSurfaceYAtOverlap(c, x, z, hw);
 
-      // Ignore floors below our feet
       if (topY <= y + 0.5) continue;
 
-      // Any solid intruding into the upper standing volume blocks uncrouching
       if (bottomY < standTop - EPS && topY > crouchTop - 1.0) {
         return false;
       }
@@ -758,9 +817,6 @@ export class PlayerPhysics {
     );
   }
 
-  /**
-   * Computes the highest point of a ramp's sloped surface inside the player's XZ footprint overlap.
-   */
   private static rampSurfaceYAtOverlap(
     r: RampCollider,
     x: number,
@@ -794,9 +850,6 @@ export class PlayerPhysics {
     return r.lowY + (r.highY - r.lowY) * clampedT;
   }
 
-  /**
-   * Effective solid X interval of a ramp prism at player feet height `y`.
-   */
   private static rampEffectiveXBounds(
     r: RampCollider,
     y: number,
@@ -814,16 +867,12 @@ export class PlayerPhysics {
         return [r.minX, slopeX];
       }
     } else {
-      // Ramp slopes along Z: check if the ramp surface over our Z overlap rises above y
       const surfY = PlayerPhysics.rampSurfaceYAtOverlap(r, (r.minX + r.maxX) * 0.5, z, hw);
       if (y >= surfY - EPS) return [0, 0];
       return [r.minX, r.maxX];
     }
   }
 
-  /**
-   * Effective solid Z interval of a ramp prism at player feet height `y`.
-   */
   private static rampEffectiveZBounds(
     r: RampCollider,
     y: number,
@@ -841,7 +890,6 @@ export class PlayerPhysics {
         return [r.minZ, slopeZ];
       }
     } else {
-      // Ramp slopes along X: check if the ramp surface over our X overlap rises above y
       const surfY = PlayerPhysics.rampSurfaceYAtOverlap(r, x, (r.minZ + r.maxZ) * 0.5, hw);
       if (y >= surfY - EPS) return [0, 0];
       return [r.minZ, r.maxZ];
