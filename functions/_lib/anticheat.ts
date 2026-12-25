@@ -1,10 +1,23 @@
 import { TF2 } from '../../src/constants/tf2';
 import { sha256Hex } from './crypto';
+import { analyzeInputKinematics } from './inputKinematics';
 import type { RunSubmissionPayload, WaveCheckpoint } from './types';
+
+export const CURRENT_SIM_VERSION = 'sim-2026-12-v1';
+export const CURRENT_MAP_VERSION = 'arena-v1';
+const MAX_WAVE = 250;
+
+export function generateRunSeed(): number {
+  const buf = new Uint32Array(1);
+  crypto.getRandomValues(buf);
+  return buf[0] >>> 0;
+}
 
 export interface AntiCheatVerdict {
   trustStatus: 'verified' | 'flagged';
   flagReasons: string[];
+  riskScore: number;
+  signals: Record<string, number>;
   normalized: {
     wave: number;
     kills: number;
@@ -72,35 +85,45 @@ export async function computeRunDigest(
   return sha256Hex(canonical);
 }
 
-function toBoundedInt(value: unknown, min: number, max: number): number {
-  const n = typeof value === 'number' ? value : Number(value);
-  if (!Number.isFinite(n)) return min;
-  return Math.max(min, Math.min(max, Math.round(n)));
+function boundedNumber(value: unknown, min: number, max: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return min;
+  return Math.max(min, Math.min(max, value));
 }
 
-function toBoundedFloat(value: unknown, min: number, max: number): number {
-  const n = typeof value === 'number' ? value : Number(value);
-  if (!Number.isFinite(n)) return min;
-  return Math.max(min, Math.min(max, n));
+function toBoundedInt(value: unknown, min: number, max: number): number {
+  return Math.round(boundedNumber(value, min, max));
 }
 
 function sanitizeCheckpoints(raw: unknown): WaveCheckpoint[] {
   if (!Array.isArray(raw)) return [];
   const list: WaveCheckpoint[] = [];
-  const cap = Math.min(raw.length, 200);
-  for (let i = 0; i < cap; i++) {
-    const item = raw[i] as Record<string, unknown> | null;
+  for (let i = 0; i < Math.min(raw.length, MAX_WAVE); i++) {
+    const item = raw[i] as WaveCheckpoint | null;
     if (!item || typeof item !== 'object') continue;
+    if (
+      !Number.isSafeInteger(item.wave) ||
+      item.elapsedSec !== boundedNumber(item.elapsedSec, 0, 86400) ||
+      item.kills !== toBoundedInt(item.kills, 0, 50000) ||
+      item.damage !== boundedNumber(item.damage, 0, 50000000) ||
+      item.shotsFired !== toBoundedInt(item.shotsFired, 0, 5000000) ||
+      item.shotsHit !== toBoundedInt(item.shotsHit, 0, 5000000)
+    ) continue;
     list.push({
-      wave: typeof item.wave === 'number' && Number.isSafeInteger(item.wave) ? item.wave : 0,
-      elapsedSec: Math.round(toBoundedFloat(item.elapsedSec, 0, 86400) * 10) / 10,
-      kills: toBoundedInt(item.kills, 0, 50000),
-      damage: toBoundedInt(item.damage, 0, 50000000),
-      shotsFired: toBoundedInt(item.shotsFired, 0, 5000000),
-      shotsHit: toBoundedInt(item.shotsHit, 0, 5000000),
+      wave: item.wave,
+      elapsedSec: Math.round(item.elapsedSec * 10) / 10,
+      kills: item.kills,
+      damage: Math.round(item.damage),
+      shotsFired: item.shotsFired,
+      shotsHit: item.shotsHit,
     });
   }
   return list;
+}
+
+function matchesVersion(value: unknown, expected?: string | null): boolean {
+  if (value === undefined) return true;
+  return typeof value === 'string' && value.length <= 64 && value.trim().length > 0 &&
+    (expected == null || value === expected);
 }
 
 export async function evaluateRunAntiCheat(
@@ -108,9 +131,13 @@ export async function evaluateRunAntiCheat(
   sessionContext: {
     nonce: string;
     serverElapsedSec: number;
+    runSeed?: number | null;
+    simVersion?: string | null;
+    mapVersion?: string | null;
   }
 ): Promise<AntiCheatVerdict> {
   const flags: string[] = [];
+  const signals: Record<string, number> = {};
 
   const wave = toBoundedInt(payload.wave, 1, 500);
   const kills = toBoundedInt(payload.kills, 0, 50000);
@@ -119,7 +146,7 @@ export async function evaluateRunAntiCheat(
   const shotsFired = toBoundedInt(payload.shotsFired, 0, 5000000);
   const shotsHit = toBoundedInt(payload.shotsHit, 0, 5000000);
   const bestStreak = toBoundedInt(payload.bestStreak, 0, 50000);
-  const durationSec = Math.round(toBoundedFloat(payload.durationSec, 0, 86400) * 10) / 10;
+  const durationSec = Math.round(boundedNumber(payload.durationSec, 0, 86400) * 10) / 10;
   const checkpoints = sanitizeCheckpoints(payload.checkpoints);
 
   const accuracyPct =
@@ -130,11 +157,26 @@ export async function evaluateRunAntiCheat(
     flags.push('wave_out_of_range');
   }
 
-  if (wave > 250) {
+  if (wave > MAX_WAVE) {
     flags.push('wave_exceeds_ceiling');
   }
 
-  if (!Number.isFinite(payload.durationSec) || payload.durationSec < 0) {
+  if (
+    payload.kills !== kills ||
+    payload.score !== score ||
+    payload.totalDamage !== boundedNumber(payload.totalDamage, 0, 50000000) ||
+    payload.shotsFired !== shotsFired ||
+    payload.shotsHit !== shotsHit ||
+    payload.bestStreak !== bestStreak
+  ) {
+    flags.push('run_stats_invalid');
+  }
+
+  if (!Array.isArray(payload.checkpoints) || checkpoints.length !== payload.checkpoints.length) {
+    flags.push('checkpoint_invalid');
+  }
+
+  if (payload.durationSec !== boundedNumber(payload.durationSec, 0, 86400)) {
     flags.push('duration_invalid');
   }
 
@@ -220,7 +262,7 @@ export async function evaluateRunAntiCheat(
       cp.damage < prevDamage ||
       cp.shotsFired < prevShots ||
       cp.shotsHit < prevHits ||
-      cp.shotsHit > cp.shotsFired
+      cp.shotsHit - prevHits > cp.shotsFired - prevShots
     ) {
       flags.push('checkpoint_order_invalid');
       break;
@@ -251,7 +293,14 @@ export async function evaluateRunAntiCheat(
 
   if (checkpoints.length > 0) {
     const lastCp = checkpoints[checkpoints.length - 1];
-    if (lastCp.kills > kills || lastCp.damage > totalDamage + 5 || lastCp.elapsedSec > durationSec + 1) {
+    if (
+      lastCp.kills > kills ||
+      lastCp.damage > totalDamage + 5 ||
+      lastCp.elapsedSec > durationSec + 1 ||
+      lastCp.shotsFired > shotsFired ||
+      lastCp.shotsHit > shotsHit ||
+      shotsHit - lastCp.shotsHit > shotsFired - lastCp.shotsFired
+    ) {
       flags.push('checkpoint_exceeds_final_stats');
     }
   }
@@ -275,9 +324,32 @@ export async function evaluateRunAntiCheat(
     }
   }
 
+  if (payload.runSeed !== undefined) {
+    const seed = payload.runSeed;
+    const valid = Number.isInteger(seed) && seed >= 0 && seed <= 0xffffffff;
+    if (!valid || (sessionContext.runSeed != null && seed !== sessionContext.runSeed)) {
+      flags.push('run_seed_mismatch');
+      signals.seedMatched = 0;
+    } else if (sessionContext.runSeed != null) {
+      signals.seedMatched = 1;
+    }
+  }
+  if (!matchesVersion(payload.simVersion, sessionContext.simVersion)) flags.push('sim_version_mismatch');
+  if (!matchesVersion(payload.mapVersion, sessionContext.mapVersion)) flags.push('map_version_mismatch');
+
+  const kinematics = analyzeInputKinematics(payload, {
+    serverElapsedSec: sessionContext.serverElapsedSec,
+    durationSec,
+  });
+  Object.assign(signals, kinematics.signals);
+  flags.push(...kinematics.flags);
+  const riskScore = Math.min(100, kinematics.riskScore + (signals.seedMatched === 0 ? 50 : 0));
+
   return {
     trustStatus: flags.length === 0 ? 'verified' : 'flagged',
     flagReasons: flags,
+    riskScore,
+    signals,
     normalized: {
       wave,
       kills,

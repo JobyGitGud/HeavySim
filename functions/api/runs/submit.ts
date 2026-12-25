@@ -4,23 +4,54 @@ import {
   hashClientIp,
   isRateLimited,
   jsonResponse,
-  readJsonBody,
   resolveIdentity,
 } from '../../_lib/auth';
 import { sha256Hex } from '../../_lib/crypto';
+import { MAX_SUBMISSION_BODY_BYTES } from '../../_lib/security';
 import type { PagesHandler, RunSubmissionPayload } from '../../_lib/types';
 
 interface RunSessionRow {
   token_hash: string;
   nonce: string;
+  run_seed: number | null;
+  sim_version: string | null;
+  map_version: string | null;
   account_id: string | null;
   guest_id: string;
   created_at: number;
   used_at: number | null;
 }
 
+async function readSubmissionBody(request: Request): Promise<RunSubmissionPayload | Response | null> {
+  const reader = request.body?.getReader();
+  if (!reader) return null;
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let size = 0;
+  let raw = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_SUBMISSION_BODY_BYTES) {
+        await reader.cancel();
+        return jsonResponse({ error: 'Request payload too large.' }, 413);
+      }
+      raw += decoder.decode(value, { stream: true });
+    }
+    const parsed: unknown = JSON.parse(raw + decoder.decode());
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    return parsed as RunSubmissionPayload;
+  } catch {
+    return null;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export const onRequestPost: PagesHandler = async ({ request, env }) => {
-  const body = await readJsonBody<RunSubmissionPayload>(request);
+  const body = await readSubmissionBody(request);
+  if (body instanceof Response) return body;
   if (!body || typeof body.runToken !== 'string' || body.runToken.length < 24) {
     return jsonResponse({ error: 'Invalid or missing run session token.' }, 400);
   }
@@ -34,7 +65,7 @@ export const onRequestPost: PagesHandler = async ({ request, env }) => {
 
   const tokenHash = await sha256Hex(body.runToken);
   const session = await env.DB.prepare(
-    `SELECT token_hash, nonce, account_id, guest_id, created_at, used_at
+    `SELECT token_hash, nonce, run_seed, sim_version, map_version, account_id, guest_id, created_at, used_at
      FROM run_sessions
      WHERE token_hash = ?
      LIMIT 1`
@@ -61,6 +92,9 @@ export const onRequestPost: PagesHandler = async ({ request, env }) => {
   const verdict = await evaluateRunAntiCheat(body, {
     nonce: session.nonce,
     serverElapsedSec,
+    runSeed: session.run_seed,
+    simVersion: session.sim_version,
+    mapVersion: session.map_version,
   });
 
   const effectiveGuestId = identity.guestId || session.guest_id;
@@ -92,13 +126,20 @@ export const onRequestPost: PagesHandler = async ({ request, env }) => {
   const runId = crypto.randomUUID();
   const norm = verdict.normalized;
 
+  const anticheatSignalsJson = JSON.stringify({
+    riskScore: verdict.riskScore,
+    signals: verdict.signals,
+  });
+
   await env.DB.prepare(
     `INSERT INTO runs (
        id, account_id, guest_id, player_name, is_account,
        wave, kills, score, total_damage, shots_fired, shots_hit,
        accuracy_pct, best_streak, duration_sec, avg_dps,
-       trust_status, flag_reasons, checkpoints_json, ip_hash, created_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       trust_status, flag_reasons, checkpoints_json,
+       run_seed, sim_version, map_version, anticheat_signals_json,
+       ip_hash, created_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
     .bind(
       runId,
@@ -119,6 +160,10 @@ export const onRequestPost: PagesHandler = async ({ request, env }) => {
       verdict.trustStatus,
       JSON.stringify(verdict.flagReasons),
       JSON.stringify(norm.checkpoints),
+      session.run_seed,
+      session.sim_version,
+      session.map_version,
+      anticheatSignalsJson,
       ipHash,
       now
     )
