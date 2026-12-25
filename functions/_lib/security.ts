@@ -14,6 +14,7 @@ export const DUMMY_PASSWORD_HASH =
   'pbkdf2_sha256$100000$0102030405060708090a0b0c0d0e0f10$0000000000000000000000000000000000000000000000000000000000000000';
 
 const MAX_API_BODY_BYTES = 32768;
+export const MAX_SUBMISSION_BODY_BYTES = 512 * 1024;
 
 export function isAllowedOrigin(origin: string, requestOrigin: string): boolean {
   if (origin === requestOrigin) return true;
@@ -39,10 +40,14 @@ export function checkMutationSecurity(request: Request): { status: number; error
     return null;
   }
 
+  const url = new URL(request.url);
+  const maxBytes = method === 'POST' && url.pathname === '/api/runs/submit'
+    ? MAX_SUBMISSION_BODY_BYTES
+    : MAX_API_BODY_BYTES;
   const contentLengthHeader = request.headers.get('content-length');
   if (contentLengthHeader) {
     const len = Number(contentLengthHeader);
-    if (Number.isFinite(len) && len > MAX_API_BODY_BYTES) {
+    if (len > maxBytes) {
       return { status: 413, error: 'Request payload too large.' };
     }
   }
@@ -52,7 +57,7 @@ export function checkMutationSecurity(request: Request): { status: number; error
     return { status: 403, error: 'Cross-site requests are not allowed.' };
   }
 
-  const reqOrigin = new URL(request.url).origin;
+  const reqOrigin = url.origin;
   const originHeader = request.headers.get('origin');
   if (originHeader) {
     if (!isAllowedOrigin(originHeader, reqOrigin)) {
