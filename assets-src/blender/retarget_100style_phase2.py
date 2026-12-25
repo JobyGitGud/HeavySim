@@ -19,6 +19,41 @@ CLASS_STYLE_MAP = {
     "medic.glb": ("Neutral", 0.66),
 }
 
+STRAFE_DEFAULTS = dict(
+    leg_yaw_extra=28.0, cross_yaw_extra=17.0, cross_reach=14.5, cross_trail=12.0, outer_trim=4.5,
+    pelvis_pitch=7.0, pelvis_roll=5.2, thigh_target_amp=34.0, thigh_cap=54.0, shin_scale=0.88,
+    shin_cap=58.0, foot_scale=0.68, foot_min=-16.0, foot_max=24.0, hip_sway=2.4, sway_amp=1.5,
+    hip_yaw_amp=2.8, toe_out=2.0,
+)
+
+STRAFE_CLASS_CONFIG = {
+    "heavy.glb": dict(
+        STRAFE_DEFAULTS, yaw_deg=45.0, cross_yaw_extra=23.0, cross_reach=17.5, cross_trail=14.0,
+        outer_trim=5.5, pelvis_pitch=6.5, pelvis_roll=4.8, thigh_target_amp=33.5, shin_scale=0.86,
+        shin_cap=56.0, foot_scale=0.66, foot_max=23.0, stance_spread=5.0, hip_sway=2.2,
+        sway_amp=1.4, hip_yaw_amp=2.5,
+    ),
+    "rocket_trooper.glb": dict(STRAFE_DEFAULTS, yaw_deg=47.5, stance_spread=-0.8),
+    "demoman.glb": dict(
+        STRAFE_DEFAULTS, yaw_deg=47.0, pelvis_roll=5.5, stance_spread=-0.4, hip_sway=2.5,
+        sway_amp=1.6, toe_out=2.5,
+    ),
+    "pyro.glb": dict(
+        STRAFE_DEFAULTS, yaw_deg=46.5, leg_yaw_extra=29.0, cross_yaw_extra=20.0, cross_reach=17.0,
+        cross_trail=13.5, outer_trim=5.0, shin_scale=0.90, foot_max=23.0, stance_spread=3.0,
+        sway_amp=1.4, hip_yaw_amp=2.5, toe_out=2.5,
+    ),
+    "scout.glb": dict(
+        STRAFE_DEFAULTS, yaw_deg=49.0, leg_yaw_extra=25.0, cross_yaw_extra=13.0, cross_reach=11.5,
+        cross_trail=9.5, outer_trim=4.0, pelvis_pitch=6.8, pelvis_roll=5.8, thigh_target_amp=34.5,
+        shin_cap=60.0, foot_max=25.0, stance_spread=1.0, hip_sway=2.6, sway_amp=1.8, hip_yaw_amp=3.0,
+    ),
+    "medic.glb": dict(
+        STRAFE_DEFAULTS, yaw_deg=48.0, leg_yaw_extra=26.0, cross_yaw_extra=13.0, cross_reach=11.5,
+        cross_trail=9.5, outer_trim=4.0, stance_spread=0.5, hip_sway=2.5,
+    ),
+}
+
 
 def read_glb(path):
     with open(path, "rb") as f:
@@ -882,11 +917,101 @@ def append_animation_clip(gltf, bin_data, name, times, tracks_t, tracks_q):
     gltf["animations"].append({"name": name, "channels": channels, "samplers": samplers})
 
 
-def build_locomotion_clip(gltf, bin_data, skel, clip_name, cycle, target_dur, skin_data=None):
+def build_symmetric_strafe_curves(cycle, cfg):
+    n = len(cycle["hip_dy_norm"]) - 1
+    if n < 2 or n % 2:
+        raise ValueError("A symmetric stride requires an even number of intervals")
+
+    def leg_angles(side):
+        rotations = cycle["rot"]
+        thigh = np.asarray(rotations[side + "UpLeg"][:n])
+        pitch = np.degrees(np.arctan2(-thigh[:, 2, 1], thigh[:, 1, 1]))
+        shin = [hinge_x_deg(m) for m in rotations[side + "Leg"][:n]]
+        foot = np.array([hinge_x_deg(m) for m in rotations[side + "Foot"]])
+        return np.array([pitch, shin, foot[:n] - np.percentile(foot, 15), cycle["hip_dy_norm"][:n]])
+
+    left = leg_angles("Left")
+    right = leg_angles("Right")
+    paired = 0.5 * (left + np.roll(right, -n // 2, axis=1))
+    reach = np.sin(np.radians(paired[0])) - np.sin(np.radians(paired[1]))
+    thigh, shin, foot, rise = np.roll(paired, -np.argmax(reach), axis=1)
+    phase = np.arange(n) / n
+    strike = np.exp(-(np.minimum(phase, 1.0 - phase) / 0.09) ** 2)
+    stance = np.exp(-((phase - 0.25) / 0.11) ** 2)
+    push = np.exp(-((phase - 0.50) / 0.10) ** 2)
+    drive = np.exp(-((phase - 0.75) / 0.11) ** 2)
+
+    def blend(angle, target, weight):
+        return angle * (1.0 - weight) + target * weight
+
+    amplitude = cfg["thigh_target_amp"]
+    midpoint = 0.5 * (thigh.max() + thigh.min())
+    thigh = (thigh - midpoint) * (amplitude / max(1e-4, 0.5 * np.ptp(thigh))) + amplitude * 0.16
+    thigh = blend(thigh, 6.0, 0.55 * stance)
+    thigh = blend(thigh, -amplitude * 0.72, 0.50 * push)
+    thigh = blend(thigh, amplitude * 0.88, 0.55 * drive)
+    thigh = np.clip(thigh, -cfg["thigh_cap"] * 0.68, cfg["thigh_cap"])
+
+    shin = blend(shin * cfg["shin_scale"], 2.0, 0.65 * strike)
+    shin = blend(shin, 15.0, 0.55 * stance)
+    shin = np.maximum.reduce([shin, 52.0 * push, (cfg["shin_cap"] - 2.0) * drive])
+    shin = np.maximum(np.clip(shin, -4.0, cfg["shin_cap"]), 8.0 - thigh)
+
+    foot = np.clip(foot * cfg["foot_scale"], cfg["foot_min"], cfg["foot_max"])
+    foot = blend(foot, 0.0, 0.94 * stance)
+    foot = blend(foot, cfg["foot_min"] * 0.90, 0.82 * strike)
+    foot = blend(foot, cfg["foot_max"] * 0.85, 0.60 * push)
+    foot = blend(foot, 15.0, 0.45 * drive)
+    return {"thigh": thigh, "shin": shin, "foot": np.clip(foot, cfg["foot_min"], cfg["foot_max"]), "rise": rise}
+
+
+def strafe_pose(curves, cfg, k, sign, foot_fix_l, foot_fix_r):
+    n = len(curves["rise"])
+    phase = k / n
+    cross_phase = 0.5 if sign > 0 else 0.0
+    distance = abs(phase - cross_phase)
+    distance = min(distance, 1.0 - distance)
+    cross = math.exp(-(distance / 0.15) ** 2)
+    trim = cfg["outer_trim"] * math.exp(-((0.5 - distance) / 0.15) ** 2)
+
+    samples = [k % n, (k + n // 2) % n]
+    thigh = curves["thigh"][samples]
+    shin = curves["shin"][samples]
+    foot = curves["foot"][samples]
+    outer, inner = (0, 1) if sign > 0 else (1, 0)
+    thigh[inner] = min(cfg["thigh_cap"] + 4.0, thigh[inner] + cfg["cross_reach"] * cross) + 0.5 * trim
+    thigh[outer] = max(-cfg["thigh_cap"] * 0.86, thigh[outer] - cfg["cross_trail"] * cross) - trim
+    shin[inner] = max(-6.0, shin[inner] - 6.0 * cross)
+    shin[outer] = min(cfg["shin_cap"], shin[outer] + 5.0 * cross)
+
+    difference = thigh[1] - thigh[0]
+    swing = np.clip(difference * 0.08, -cfg["hip_yaw_amp"], cfg["hip_yaw_amp"])
+    hips = euler_xyz_mat3(
+        cfg["pelvis_pitch"], sign * cfg["yaw_deg"] + swing, sign * cfg["pelvis_roll"] - difference * 0.04,
+    )
+    turn = cfg["yaw_deg"] + cfg["leg_yaw_extra"] + cfg["cross_yaw_extra"] * cross
+    yaw = euler_xyz_mat3(0.0, sign * turn + swing * 0.30, 0.0)
+
+    def leg(index, side, foot_fix):
+        spread = side * cfg["stance_spread"]
+        return (
+            yaw @ euler_xyz_mat3(-thigh[index], 0.0, spread),
+            yaw @ euler_xyz_mat3(shin[index], 0.0, spread * 0.35),
+            yaw @ euler_xyz_mat3(foot[index], side * cfg["toe_out"], -spread * 0.25) @ foot_fix,
+        )
+
+    return hips, yaw, leg(0, 1, foot_fix_l), leg(1, -1, foot_fix_r)
+
+
+def build_locomotion_clip(gltf, bin_data, skel, clip_name, cycle, target_dur, skin_data=None, *, fname):
+    is_strafe = clip_name in ("run_left", "run_right")
     n_samples = len(cycle["hip_dy_norm"]) - 1
     times = [target_dur * (k / n_samples) for k in range(n_samples + 1)]
+    if is_strafe:
+        cfg = STRAFE_CLASS_CONFIG[fname]
+        curves = build_symmetric_strafe_curves(cycle, cfg)
+        sign = 1.0 if clip_name == "run_left" else -1.0
 
-    root_idx = resolve_bone(skel, ["root"])
     pelvis_idx = resolve_bone(skel, ["pelvis"])
     spine_idx = resolve_bone(skel, ["spine"])
     thigh_l = resolve_bone(skel, ["thigh.L", "thigh_L"])
@@ -926,8 +1051,22 @@ def build_locomotion_clip(gltf, bin_data, skel, clip_name, cycle, target_dur, sk
         ry_r = math.degrees(math.atan2(vr[0], vr[2]))
         if ry_r < -20.0:
             foot_fix_r = euler_xyz_mat3(0.0, -(ry_r + 12.0), 0.0)
-    lf_base_deg = float(np.percentile([hinge_x_deg(m) for m in cycle["rot"]["LeftFoot"]], 15.0))
-    rf_base_deg = float(np.percentile([hinge_x_deg(m) for m in cycle["rot"]["RightFoot"]], 15.0))
+
+    if not is_strafe:
+        forward = clip_name == "run_fwd"
+        thigh_scale, thigh_cap, shin_scale, shin_cap = (1.16, 58.0, 0.88, 58.0) if forward else (1.08, 54.0, 0.86, 46.0)
+        lf_base_deg = float(np.percentile([hinge_x_deg(m) for m in cycle["rot"]["LeftFoot"]], 15.0))
+        rf_base_deg = float(np.percentile([hinge_x_deg(m) for m in cycle["rot"]["RightFoot"]], 15.0))
+
+        def running_leg(side, sample, foot_base, foot_fix):
+            thigh = scale_rot_mat3(cycle["rot"][side + "UpLeg"][sample], thigh_scale)
+            shin = scale_rot_mat3(cycle["rot"][side + "Leg"][sample], shin_scale)
+            pitch = (hinge_x_deg(cycle["rot"][side + "Foot"][sample]) - foot_base) * 0.55
+            return (
+                damp_y_twist_mat3(thigh, 0.12, 5.0, thigh_cap),
+                hinge_x_mat3(shin, 0.0, shin_cap),
+                axis_angle_mat3((1.0, 0.0, 0.0), math.radians(max(-6.0, min(16.0, pitch)))) @ foot_fix,
+            )
 
     base_idle_t, base_idle_q = sample_clip_at_u(gltf, bin_data, skel, "idle", 0.0)
     idle_wr, _ = skel["fk"](base_idle_t, base_idle_q)
@@ -963,70 +1102,40 @@ def build_locomotion_clip(gltf, bin_data, skel, clip_name, cycle, target_dur, sk
         lt = [t.copy() for t in base_idle_t]
         lq = [q.copy() for q in base_idle_q]
 
-        r_hips = scale_rot_mat3(cycle["rot"]["Hips"][src_k], 0.72)
-        if clip_name == "run_fwd":
-            r_hips = euler_xyz_mat3(14.0, 0.0, 0.0) @ r_hips
-        elif clip_name == "run_back":
-            r_hips = euler_xyz_mat3(-14.0, 0.0, 0.0) @ r_hips
-        elif clip_name == "run_left":
-            r_hips = euler_xyz_mat3(0.0, 26.0, 9.0) @ r_hips
-        elif clip_name == "run_right":
-            r_hips = euler_xyz_mat3(0.0, -26.0, -9.0) @ r_hips
-        r_spine_bvh = scale_rot_mat3(cycle["rot"]["Spine"][src_k], 0.25)
-
-        is_strafe = clip_name in ("run_left", "run_right")
         if is_strafe:
-            thigh_scale = 0.72
-            thigh_cap = 35.0
-            shin_scale = 0.48
-            foot_scale = 0.34
-            foot_cap = 15.0
-        elif clip_name == "run_fwd":
-            thigh_scale = 1.16
-            thigh_cap = 58.0
-            shin_scale = 0.88
-            foot_scale = 0.85
-            foot_cap = 42.0
+            hips, strafe_yaw, left, right = strafe_pose(curves, cfg, k, sign, foot_fix_l, foot_fix_r)
+            spine_lean = 2.0
+            r_spine_bvh = damp_y_twist_mat3(scale_rot_mat3(cycle["rot"]["Spine"][src_k], 0.08), 0.0, 0.0, 2.5)
+            dy_hu = curves["rise"][k % n_samples] * leg_len * 0.90 - leg_len * 0.05
+            dx_hu = sign * cfg["hip_sway"] + math.sin(2.0 * math.pi * u) * cfg["sway_amp"]
         else:
-            thigh_scale = 1.08
-            thigh_cap = 54.0
-            shin_scale = 0.86
-            foot_scale = 0.85
-            foot_cap = 42.0
-        strafe_yaw = euler_xyz_mat3(0.0, 24.0 if clip_name == "run_left" else (-24.0 if clip_name == "run_right" else 0.0), 0.0)
-        shin_cap = 46.0 if clip_name == "run_back" else 58.0
-        r_shin_l = hinge_x_mat3(scale_rot_mat3(cycle["rot"]["LeftLeg"][src_k], shin_scale), 0.0, shin_cap)
-        r_shin_r = hinge_x_mat3(scale_rot_mat3(cycle["rot"]["RightLeg"][src_k], shin_scale), 0.0, shin_cap)
-        foot_min, foot_max = (-6.0, 10.0) if is_strafe else (-6.0, 16.0)
-        lf_deg = max(foot_min, min(foot_max, (hinge_x_deg(cycle["rot"]["LeftFoot"][src_k]) - lf_base_deg) * (0.35 if is_strafe else 0.55)))
-        rf_deg = max(foot_min, min(foot_max, (hinge_x_deg(cycle["rot"]["RightFoot"][src_k]) - rf_base_deg) * (0.35 if is_strafe else 0.55)))
-        r_foot_l = axis_angle_mat3((1.0, 0.0, 0.0), math.radians(lf_deg)) @ foot_fix_l
-        r_foot_r = axis_angle_mat3((1.0, 0.0, 0.0), math.radians(rf_deg)) @ foot_fix_r
+            hips = euler_xyz_mat3(14.0 if forward else -14.0, 0.0, 0.0) @ scale_rot_mat3(cycle["rot"]["Hips"][src_k], 0.72)
+            strafe_yaw = np.eye(3, dtype=np.float64)
+            spine_lean = 12.0 if forward else -12.0
+            r_spine_bvh = scale_rot_mat3(cycle["rot"]["Spine"][src_k], 0.25)
+            left = running_leg("Left", src_k, lf_base_deg, foot_fix_l)
+            right = running_leg("Right", src_k, rf_base_deg, foot_fix_r)
+            dy_hu = cycle["hip_dy_norm"][src_k] * leg_len * 0.85 - leg_len * 0.045
+            dx_hu = 0.0
+
         deltas = {
-            pelvis_idx: r_hips,
-            thigh_l: strafe_yaw @ damp_y_twist_mat3(scale_rot_mat3(cycle["rot"]["LeftUpLeg"][src_k], thigh_scale), 0.12, 5.0, thigh_cap),
-            shin_l: strafe_yaw @ r_shin_l,
-            foot_l: strafe_yaw @ r_foot_l,
-            thigh_r: strafe_yaw @ damp_y_twist_mat3(scale_rot_mat3(cycle["rot"]["RightUpLeg"][src_k], thigh_scale), 0.12, 5.0, thigh_cap),
-            shin_r: strafe_yaw @ r_shin_r,
-            foot_r: strafe_yaw @ r_foot_r,
+            pelvis_idx: hips,
+            thigh_l: left[0], shin_l: left[1], foot_l: left[2],
+            thigh_r: right[0], shin_r: right[1], foot_r: right[2],
         }
         if kneepad_l >= 0:
             deltas[kneepad_l] = quat_to_mat3(slerp(mat3_to_quat(deltas[thigh_l]), mat3_to_quat(deltas[shin_l]), 0.45))
         if kneepad_r >= 0:
             deltas[kneepad_r] = quat_to_mat3(slerp(mat3_to_quat(deltas[thigh_r]), mat3_to_quat(deltas[shin_r]), 0.45))
         if toe_l >= 0:
-            deltas[toe_l] = strafe_yaw @ r_foot_l
+            deltas[toe_l] = deltas[foot_l]
         if toe_r >= 0:
-            deltas[toe_r] = strafe_yaw @ r_foot_r
+            deltas[toe_r] = deltas[foot_r]
 
         targets = {}
         if spine_idx >= 0:
-            spine_lean = 12.0 if clip_name == "run_fwd" else (-12.0 if clip_name == "run_back" else 0.0)
             targets[spine_idx] = euler_xyz_mat3(spine_lean, 0.0, 0.0) @ r_spine_bvh @ idle_wr[spine_idx]
 
-        dy_hu = cycle["hip_dy_norm"][src_k] * leg_len * 0.85 - leg_len * 0.045
-        dx_hu = 2.8 if clip_name == "run_left" else (-2.8 if clip_name == "run_right" else 0.0)
         p_parent = skel["parents"][pelvis_idx]
         p_parent_wr = skel["rest_wr"][p_parent] if p_parent >= 0 else np.eye(3, dtype=np.float64)
         lt[pelvis_idx] = skel["rest_t"][pelvis_idx] + p_parent_wr.T @ np.array([dx_hu, dy_hu, 0.0])
@@ -1036,12 +1145,13 @@ def build_locomotion_clip(gltf, bin_data, skel, clip_name, cycle, target_dur, sk
         if skin_data is not None:
             ys = eval_skinned_ys(skin_data, wr, wp)
             low_y = float(np.min(ys))
-            ground_fix = 0.20 - low_y
+            target_sole_y = 0.08 if is_strafe else 0.20
+            ground_fix = target_sole_y - low_y
             if is_strafe:
-                dy_shift = max(-12.0, min(10.0, ground_fix))
+                dy_shift = max(-12.0, min(12.0, ground_fix))
             else:
                 dy_shift = max(-6.0, min(10.0, ground_fix * 0.92))
-            if abs(dy_shift) > 0.05:
+            if is_strafe or abs(dy_shift) > 0.05:
                 dy_total = dy_hu + dy_shift
                 lt[pelvis_idx] = skel["rest_t"][pelvis_idx] + p_parent_wr.T @ np.array([dx_hu, dy_total, 0.0])
                 out_q, wr, wp = solve_world_override(skel, lt, lq, deltas, targets)
@@ -1060,8 +1170,8 @@ def build_locomotion_clip(gltf, bin_data, skel, clip_name, cycle, target_dur, sk
                 dy_total = dy_hu
 
         if coat_front_l >= 0 or coat_front_r >= 0 or coat_hip_l >= 0 or apron_idx >= 0:
-            tl_vec = wp[shin_l] - wp[thigh_l]
-            tr_vec = wp[shin_r] - wp[thigh_r]
+            tl_vec = strafe_yaw.T @ (wp[shin_l] - wp[thigh_l])
+            tr_vec = strafe_yaw.T @ (wp[shin_r] - wp[thigh_r])
             tl_fwd = float(tl_vec[2])
             tr_fwd = float(tr_vec[2])
             tl_out = max(0.0, float(tl_vec[0]))
@@ -1094,7 +1204,8 @@ def build_locomotion_clip(gltf, bin_data, skel, clip_name, cycle, target_dur, sk
         if prop_grip_idx >= 0:
             gp_parent = skel["parents"][prop_grip_idx]
             gp_wr = wr[gp_parent] if gp_parent >= 0 else np.eye(3, dtype=np.float64)
-            lt[prop_grip_idx] = base_idle_t[prop_grip_idx] + gp_wr.T @ np.array([0.0, dy_total * 0.72, 0.0])
+            pg_dx = dx_hu * 0.85
+            lt[prop_grip_idx] = base_idle_t[prop_grip_idx] + gp_wr.T @ np.array([pg_dx, dy_total * 0.72, 0.0])
             tracks_t[prop_grip_idx].append(lt[prop_grip_idx].copy())
 
         if pelvis_idx >= 0:
@@ -1111,7 +1222,7 @@ def build_locomotion_clip(gltf, bin_data, skel, clip_name, cycle, target_dur, sk
     append_animation_clip(gltf, bin_data, clip_name, times, tracks_t, tracks_q)
 
 
-def extract_skin_eval_data(gltf, bin_data):
+def extract_skin_eval_data(gltf, bin_data, *, soles_only=False):
     skins = gltf.get("skins", [])
     if not skins:
         return None
@@ -1122,6 +1233,9 @@ def extract_skin_eval_data(gltf, bin_data):
         k for k, ni in enumerate(joints)
         if any(tok in nodes[ni].get("name", "").lower() for tok in ("emitter_", "weapon_", "prop.", "feed_"))
     }
+    boot_joints = [
+        k for k, ni in enumerate(joints) if nodes[ni].get("name", "").lower().startswith(("foot", "toe", "shin"))
+    ]
     ibm = read_accessor(gltf, bin_data, skin["inverseBindMatrices"]).reshape(-1, 4, 4)
     ibm = np.transpose(ibm, (0, 2, 1))
     pos_list = []
@@ -1140,7 +1254,10 @@ def extract_skin_eval_data(gltf, bin_data):
                 w0 = w0 / 255.0
             elif w_acc["componentType"] == 5123:
                 w0 = w0 / 65535.0
-            if ignore_js:
+            if soles_only:
+                keep = np.any(np.isin(j0, boot_joints) & (w0 > 0.0), axis=1)
+                pos, j0, w0 = pos[keep], j0[keep], w0[keep]
+            elif ignore_js:
                 keep = np.ones(len(pos), dtype=bool)
                 for k in range(4):
                     for ij in ignore_js:
@@ -1148,7 +1265,7 @@ def extract_skin_eval_data(gltf, bin_data):
                 pos, j0, w0 = pos[keep], j0[keep], w0[keep]
             if len(pos) == 0:
                 continue
-            step = max(1, len(pos) // 2500)
+            step = 1 if soles_only else max(1, len(pos) // 2500)
             pos_list.append(pos[::step])
             j_list.append(j0[::step])
             w_list.append(w0[::step])
@@ -2181,7 +2298,7 @@ def build_directional_death_clip(gltf, bin_data, skel, clip_name, duration, skin
 
 def process_all(raw_dir, bvh_dir, out_dir):
     os.makedirs(out_dir, exist_ok=True)
-    bvh_cache = {}
+    cycles_by_style = {}
     for fname, (style, target_dur) in CLASS_STYLE_MAP.items():
         raw_path = os.path.join(raw_dir, fname)
         out_path = os.path.join(out_dir, fname)
@@ -2202,32 +2319,27 @@ def process_all(raw_dir, bvh_dir, out_dir):
         if fname == "medic.glb":
             fix_medic_coat_seam(gltf, bin_data)
         skin_data = extract_skin_eval_data(gltf, bin_data)
+        boot_data = extract_skin_eval_data(gltf, bin_data, soles_only=True)
 
-        if style not in bvh_cache:
+        if style not in cycles_by_style:
             cycles = {}
-            for mode, suffix in [
-                ("run_fwd", "FR"),
-                ("run_back", "BR"),
-                ("run_left", "SR"),
-                ("run_right", "SR"),
-            ]:
+            for mode, suffix in (("run_fwd", "FR"), ("run_back", "BR")):
                 bvh_path = os.path.join(bvh_dir, f"{style}_{suffix}.bvh")
-                if (style, suffix) not in bvh_cache:
-                    bvh = parse_bvh(bvh_path)
-                    wr, wp = compute_bvh_lower_fk(bvh)
-                    bvh_cache[(style, suffix)] = (bvh, wr, wp)
-                bvh, wr, wp = bvh_cache[(style, suffix)]
+                bvh = parse_bvh(bvh_path)
+                wr, wp = compute_bvh_lower_fk(bvh)
                 fa, fb = extract_cycle_window(bvh, wr, wp, mode)
                 cycles[mode] = build_retargeted_cycle(bvh, wr, wp, fa, fb, n_samples=24)
                 print(
                     f"  {style:12s} {mode:9s}: frames [{fa:4d}..{fb:4d}] ({(fb-fa)*bvh['dt']:.2f}s -> {target_dur:.2f}s)",
                     flush=True,
                 )
-            bvh_cache[style] = cycles
+            cycles_by_style[style] = cycles
 
-        cycles = bvh_cache[style]
-        for mode in ("run_fwd", "run_back", "run_left", "run_right"):
-            build_locomotion_clip(gltf, bin_data, skel, mode, cycles[mode], target_dur, skin_data)
+        cycles = cycles_by_style[style]
+        for mode in ("run_fwd", "run_back"):
+            build_locomotion_clip(gltf, bin_data, skel, mode, cycles[mode], target_dur, skin_data, fname=fname)
+        for mode in ("run_left", "run_right"):
+            build_locomotion_clip(gltf, bin_data, skel, mode, cycles["run_fwd"], target_dur, boot_data, fname=fname)
 
         for death_name, dur in [
             ("death_front", 0.68),
