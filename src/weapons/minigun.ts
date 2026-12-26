@@ -4,22 +4,51 @@ import type { MinigunState } from '../types';
 
 export type FireVolleyCallback = (spreadRatio: number, rampProgress: number) => void;
 
+export interface MinigunSnapshot {
+  state: MinigunState;
+  spinProgress: number;
+  rampProgress: number;
+  barrelAngle: number;
+  muzzleFlashAlpha: number;
+  fireTimer: number;
+  revInitiatedFromLowSpin: boolean;
+}
+
 const BARREL_MAX_SPIN_RAD_PER_SEC = 23;
 const BARREL_FIRE_BOOST_RAD_PER_SEC = 6;
 const MUZZLE_FLASH_DECAY_RATE = 18;
 const MAX_VOLLEYS_PER_FRAME = 2;
 const JUMP_REV_GRACE_SPIN = 0.09;
 const FRESH_REV_SPIN_THRESHOLD = 0.15;
+const MAX_UNIT_SAMPLE = 1 - Number.EPSILON / 2;
+const VALID_MINIGUN_STATES: ReadonlySet<MinigunState> = new Set<MinigunState>([
+  'idle',
+  'spinning_up',
+  'spun_up',
+  'firing',
+  'spinning_down',
+]);
+
+function sanitizeUnitSample(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  if (value >= 1) {
+    return MAX_UNIT_SAMPLE;
+  }
+  return value;
+}
 
 export function sampleSpreadDirection(
   forward: THREE.Vector3,
   right: THREE.Vector3,
   up: THREE.Vector3,
   spreadRatio: number,
-  out?: THREE.Vector3
+  out?: THREE.Vector3,
+  nextRandom: () => number = Math.random
 ): THREE.Vector3 {
-  const r = Math.sqrt(Math.random()) * spreadRatio;
-  const theta = Math.random() * Math.PI * 2;
+  const r = Math.sqrt(sanitizeUnitSample(nextRandom())) * spreadRatio;
+  const theta = sanitizeUnitSample(nextRandom()) * Math.PI * 2;
   const offsetX = Math.cos(theta) * r;
   const offsetY = Math.sin(theta) * r;
 
@@ -49,6 +78,68 @@ export class MinigunController {
     this.muzzleFlashAlpha = 0;
     this.fireTimer = 0;
     this.revInitiatedFromLowSpin = false;
+  }
+
+  public captureSnapshot(): MinigunSnapshot {
+    return {
+      state: this.state,
+      spinProgress: this.spinProgress,
+      rampProgress: this.rampProgress,
+      barrelAngle: this.barrelAngle,
+      muzzleFlashAlpha: this.muzzleFlashAlpha,
+      fireTimer: this.fireTimer,
+      revInitiatedFromLowSpin: this.revInitiatedFromLowSpin,
+    };
+  }
+
+  public restoreSnapshot(snapshot: MinigunSnapshot): void {
+    if (typeof snapshot !== 'object' || snapshot === null || Array.isArray(snapshot)) {
+      throw new RangeError('Invalid minigun snapshot: expected an object');
+    }
+
+    const {
+      state,
+      spinProgress,
+      rampProgress,
+      barrelAngle,
+      muzzleFlashAlpha,
+      fireTimer,
+      revInitiatedFromLowSpin,
+    } = snapshot;
+
+    if (typeof state !== 'string' || !VALID_MINIGUN_STATES.has(state)) {
+      throw new RangeError(`Invalid minigun snapshot state: ${String(state)}`);
+    }
+    if (!Number.isFinite(spinProgress) || spinProgress < 0 || spinProgress > 1) {
+      throw new RangeError(`Invalid minigun snapshot spinProgress: ${String(spinProgress)}`);
+    }
+    if (!Number.isFinite(rampProgress) || rampProgress < 0 || rampProgress > 1) {
+      throw new RangeError(`Invalid minigun snapshot rampProgress: ${String(rampProgress)}`);
+    }
+    if (!Number.isFinite(barrelAngle)) {
+      throw new RangeError(`Invalid minigun snapshot barrelAngle: ${String(barrelAngle)}`);
+    }
+    if (!Number.isFinite(muzzleFlashAlpha) || muzzleFlashAlpha < 0 || muzzleFlashAlpha > 1) {
+      throw new RangeError(
+        `Invalid minigun snapshot muzzleFlashAlpha: ${String(muzzleFlashAlpha)}`
+      );
+    }
+    if (!Number.isFinite(fireTimer) || fireTimer < 0) {
+      throw new RangeError(`Invalid minigun snapshot fireTimer: ${String(fireTimer)}`);
+    }
+    if (typeof revInitiatedFromLowSpin !== 'boolean') {
+      throw new RangeError(
+        `Invalid minigun snapshot revInitiatedFromLowSpin: ${String(revInitiatedFromLowSpin)}`
+      );
+    }
+
+    this.state = state;
+    this.spinProgress = spinProgress;
+    this.rampProgress = rampProgress;
+    this.barrelAngle = barrelAngle;
+    this.muzzleFlashAlpha = muzzleFlashAlpha;
+    this.fireTimer = fireTimer;
+    this.revInitiatedFromLowSpin = revInitiatedFromLowSpin;
   }
 
   public isRevved(): boolean {
