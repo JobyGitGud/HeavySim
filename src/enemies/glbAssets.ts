@@ -18,13 +18,22 @@ interface LoadedClassAsset {
   weaponScene: THREE.Object3D;
 }
 
-interface AssetBundleConfig {
-  actorUrl: string;
-  weaponUrl: string;
-  socketName: string;
-  muzzleLocalPos: [number, number, number];
-  muzzleColor: number;
-  weaponSlot: EnemyWeaponSlot;
+export interface AssetBundleConfig {
+  readonly actorUrl: string;
+  readonly weaponUrl: string;
+  readonly socketName: string;
+  readonly muzzleLocalPos: [number, number, number];
+  readonly muzzleColor: number;
+  readonly weaponSlot: EnemyWeaponSlot;
+}
+
+export interface FourWayLocoWeights {
+  idle: number;
+  runFwd: number;
+  runBack: number;
+  runLeft: number;
+  runRight: number;
+  jump: number;
 }
 
 interface BoneSnapshot {
@@ -54,56 +63,57 @@ const LOWER_BODY_PREFIXES = [
   'satchel',
 ];
 
-const CLASS_ASSET_CONFIGS: Record<EnemyClassId, AssetBundleConfig> = {
-  scout: {
-    actorUrl: '/models/scout.glb',
-    weaponUrl: '/models/scattergun.glb',
-    socketName: 'weapon_R',
-    muzzleLocalPos: [2.03, 23.82, -2.82],
-    muzzleColor: 0xffd066,
-    weaponSlot: 'primary',
-  },
-  soldier: {
-    actorUrl: '/models/rocket_trooper.glb',
-    weaponUrl: '/models/rocket_launcher.glb',
-    socketName: 'weapon_R',
-    muzzleLocalPos: [-1.54, -26.17, 10.92],
-    muzzleColor: 0xffa83c,
-    weaponSlot: 'primary',
-  },
-  pyro: {
-    actorUrl: '/models/pyro.glb',
-    weaponUrl: '/models/flamethrower.glb',
-    socketName: 'weapon_R',
-    muzzleLocalPos: [0.82, 28.81, 9.84],
-    muzzleColor: 0xff7d28,
-    weaponSlot: 'primary',
-  },
-  demoman: {
-    actorUrl: '/models/demoman.glb',
-    weaponUrl: '/models/grenade_launcher.glb',
-    socketName: 'weapon_R',
-    muzzleLocalPos: [-0.27, -21.25, 8.94],
-    muzzleColor: 0xffb44c,
-    weaponSlot: 'primary',
-  },
-  heavy: {
-    actorUrl: '/models/heavy.glb',
-    weaponUrl: '/models/minigun.glb',
-    socketName: 'weapon_R',
-    muzzleLocalPos: [17.0, -16.5, -0.32],
-    muzzleColor: 0xffc24d,
-    weaponSlot: 'primary',
-  },
-  medic: {
-    actorUrl: '/models/medic.glb',
-    weaponUrl: '/models/medigun.glb',
-    socketName: 'weapon_R',
-    muzzleLocalPos: [2.91, 15.5, -11.09],
-    muzzleColor: 0x46dcff,
-    weaponSlot: 'secondary',
-  },
-};
+export const CLASS_ASSET_CONFIGS: Readonly<Record<EnemyClassId, Readonly<AssetBundleConfig>>> =
+  Object.freeze({
+    scout: Object.freeze({
+      actorUrl: '/models/scout.glb',
+      weaponUrl: '/models/scattergun.glb',
+      socketName: 'weapon_R',
+      muzzleLocalPos: [2.03, 23.82, -2.82] as [number, number, number],
+      muzzleColor: 0xffd066,
+      weaponSlot: 'primary',
+    }),
+    soldier: Object.freeze({
+      actorUrl: '/models/rocket_trooper.glb',
+      weaponUrl: '/models/rocket_launcher.glb',
+      socketName: 'weapon_R',
+      muzzleLocalPos: [-1.54, -26.17, 10.92] as [number, number, number],
+      muzzleColor: 0xffa83c,
+      weaponSlot: 'primary',
+    }),
+    pyro: Object.freeze({
+      actorUrl: '/models/pyro.glb',
+      weaponUrl: '/models/flamethrower.glb',
+      socketName: 'weapon_R',
+      muzzleLocalPos: [0.82, 28.81, 9.84] as [number, number, number],
+      muzzleColor: 0xff7d28,
+      weaponSlot: 'primary',
+    }),
+    demoman: Object.freeze({
+      actorUrl: '/models/demoman.glb',
+      weaponUrl: '/models/grenade_launcher.glb',
+      socketName: 'weapon_R',
+      muzzleLocalPos: [-0.27, -21.25, 8.94] as [number, number, number],
+      muzzleColor: 0xffb44c,
+      weaponSlot: 'primary',
+    }),
+    heavy: Object.freeze({
+      actorUrl: '/models/heavy.glb',
+      weaponUrl: '/models/minigun.glb',
+      socketName: 'weapon_R',
+      muzzleLocalPos: [17.0, -16.5, -0.32] as [number, number, number],
+      muzzleColor: 0xffc24d,
+      weaponSlot: 'primary',
+    }),
+    medic: Object.freeze({
+      actorUrl: '/models/medic.glb',
+      weaponUrl: '/models/medigun.glb',
+      socketName: 'weapon_R',
+      muzzleLocalPos: [2.91, 15.5, -11.09] as [number, number, number],
+      muzzleColor: 0x46dcff,
+      weaponSlot: 'secondary',
+    }),
+  });
 
 const loadedAssets = new Map<EnemyClassId, LoadedClassAsset>();
 const loadingPromises = new Map<EnemyClassId, Promise<boolean>>();
@@ -152,7 +162,7 @@ function getLoader(): GLTFLoader {
   return sharedLoader;
 }
 
-function isLowerBodyBone(boneName: string): boolean {
+export function isLowerBodyBone(boneName: string): boolean {
   const lower = boneName.toLowerCase();
   for (let i = 0; i < LOWER_BODY_PREFIXES.length; i++) {
     if (lower === LOWER_BODY_PREFIXES[i] || lower.startsWith(LOWER_BODY_PREFIXES[i])) {
@@ -162,14 +172,14 @@ function isLowerBodyBone(boneName: string): boolean {
   return false;
 }
 
-function extractTrackBoneName(trackName: string): string {
+export function extractTrackBoneName(trackName: string): string {
   const propIdx = trackName.lastIndexOf('.');
   const nodePath = propIdx > 0 ? trackName.slice(0, propIdx) : trackName;
   const slashIdx = nodePath.lastIndexOf('/');
   return slashIdx >= 0 ? nodePath.slice(slashIdx + 1) : nodePath;
 }
 
-function buildAdditiveUpperRecoilClip(
+export function buildAdditiveUpperRecoilClip(
   recoilClip: THREE.AnimationClip | undefined,
   idleClip: THREE.AnimationClip | undefined
 ): THREE.AnimationClip | null {
@@ -211,6 +221,80 @@ function buildAdditiveUpperRecoilClip(
 
   THREE.AnimationUtils.makeClipAdditive(upperClip, 0, refClip, 30);
   return upperClip;
+}
+
+function clampUnit(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(1, value));
+}
+
+export function computeFourWayLocoWeights(
+  localMoveX: number,
+  localMoveZ: number,
+  moveBlend: number,
+  jumpBlend: number
+): FourWayLocoWeights {
+  const safeMoveX = Number.isFinite(localMoveX) ? localMoveX : 0;
+  const safeMoveZ = Number.isFinite(localMoveZ) ? localMoveZ : 0;
+  const clampedMove = clampUnit(moveBlend);
+  const jump = clampUnit(jumpBlend);
+  const groundScale = 1 - jump;
+
+  let runFwd = 0;
+  let runBack = 0;
+  let runLeft = 0;
+  let runRight = 0;
+  const rawMag = Math.hypot(safeMoveX, safeMoveZ);
+  if (rawMag > 1e-4 && clampedMove > 0.001 && groundScale > 0) {
+    const absMax = Math.max(Math.abs(safeMoveX), Math.abs(safeMoveZ));
+    const sx = safeMoveX / absMax;
+    const sz = safeMoveZ / absMax;
+    const cf = Math.max(0, sz);
+    const cb = Math.max(0, -sz);
+    const cl = Math.max(0, sx);
+    const cr = Math.max(0, -sx);
+    const sum = cf + cb + cl + cr;
+    if (sum > 1e-5) {
+      const factor = (clampedMove * groundScale) / sum;
+      runFwd = cf * factor;
+      runBack = cb * factor;
+      runLeft = cl * factor;
+      runRight = cr * factor;
+    }
+  }
+  const locoSum = runFwd + runBack + runLeft + runRight;
+  const idle = Math.max(0, groundScale - locoSum);
+  return { idle, runFwd, runBack, runLeft, runRight, jump };
+}
+
+export function resolveDeathClipName(
+  localHitX: number,
+  localHitZ: number,
+  isLaunch: boolean,
+  availableClips: ReadonlySet<string>
+): EnemyDeathVariant {
+  let desired: EnemyDeathVariant;
+  if (isLaunch) {
+    desired = 'death_launch';
+  } else if (Math.abs(localHitZ) >= Math.abs(localHitX)) {
+    desired = localHitZ <= 0 ? 'death_front' : 'death_back';
+  } else {
+    desired = localHitX < 0 ? 'death_left' : 'death_right';
+  }
+  return availableClips.has(desired) ? desired : 'death';
+}
+
+export function stepDampedSpring(
+  value: number,
+  vel: number,
+  stiffness: number,
+  damping: number,
+  dt: number
+): [number, number] {
+  const accel = -stiffness * value - damping * vel;
+  const nextVel = vel + accel * dt;
+  const nextVal = value + nextVel * dt;
+  return [nextVal, nextVel];
 }
 
 function padSkinnedBounds(root: THREE.Object3D): void {
@@ -473,6 +557,8 @@ function createSkelController(
     actions.set(name, action);
   }
 
+  const availableClipNames = new Set(actions.keys());
+
   const idleAction = actions.get('idle') ?? null;
   const jumpAction = actions.get('jump_tuck') ?? null;
   const runFwdAction = actions.get('run_fwd') ?? null;
@@ -695,13 +781,6 @@ function createSkelController(
 
   reset();
 
-  const stepSpring = (value: number, vel: number, stiffness: number, damping: number, dt: number): [number, number] => {
-    const accel = -stiffness * value - damping * vel;
-    const nextVel = vel + accel * dt;
-    const nextVal = value + nextVel * dt;
-    return [nextVal, nextVel];
-  };
-
   const triggerHitFlinch = (localDirX: number, localDirZ: number, strength: number): void => {
     const s = Math.max(0.15, Math.min(1.4, strength));
     flinchPitchVel = Math.max(-7.5, Math.min(7.5, flinchPitchVel - localDirZ * 5.2 * s));
@@ -714,24 +793,8 @@ function createSkelController(
     landDipVel = Math.min(landDipVel, -42 * s);
   };
 
-  const resolveDeathClipName = (
-    localHitX: number,
-    localHitZ: number,
-    isLaunch: boolean
-  ): EnemyDeathVariant => {
-    let desired: EnemyDeathVariant;
-    if (isLaunch) {
-      desired = 'death_launch';
-    } else if (Math.abs(localHitZ) >= Math.abs(localHitX)) {
-      desired = localHitZ <= 0 ? 'death_front' : 'death_back';
-    } else {
-      desired = localHitX < 0 ? 'death_left' : 'death_right';
-    }
-    return actions.has(desired) ? desired : 'death';
-  };
-
   const triggerDeath = (localHitX: number, localHitZ: number, isLaunch: boolean): void => {
-    selectedDeathVariant = resolveDeathClipName(localHitX, localHitZ, isLaunch);
+    selectedDeathVariant = resolveDeathClipName(localHitX, localHitZ, isLaunch, availableClipNames);
   };
 
   const setBlendedActionWeight = (
@@ -820,36 +883,19 @@ function createSkelController(
         locoPhase = (locoPhase + safeDt * strideRate) % 1;
       }
 
-      let wFwd = 0;
-      let wBack = 0;
-      let wLeft = 0;
-      let wRight = 0;
-      if (rawMag > 1e-4 && smoothedMoveBlend > 0.001) {
-        const absMax = Math.max(Math.abs(smoothedMoveX), Math.abs(smoothedMoveZ));
-        const sx = smoothedMoveX / absMax;
-        const sz = smoothedMoveZ / absMax;
-        const cf = Math.max(0, sz);
-        const cb = Math.max(0, -sz);
-        const cl = Math.max(0, sx);
-        const cr = Math.max(0, -sx);
-        const sum = cf + cb + cl + cr;
-        if (sum > 1e-5) {
-          const factor = (smoothedMoveBlend * groundScale) / sum;
-          wFwd = cf * factor;
-          wBack = cb * factor;
-          wLeft = cl * factor;
-          wRight = cr * factor;
-        }
-      }
-      const wLoco = wFwd + wBack + wLeft + wRight;
-      const wIdle = Math.max(0, groundScale - wLoco);
+      const locoWeights = computeFourWayLocoWeights(
+        smoothedMoveX,
+        smoothedMoveZ,
+        smoothedMoveBlend,
+        smoothedJumpBlend
+      );
 
-      setBlendedActionWeight(idleAction, wIdle);
-      setBlendedActionWeight(runFwdAction, wFwd, locoPhase);
-      setBlendedActionWeight(runBackAction, wBack, locoPhase);
-      setBlendedActionWeight(runLeftAction, wLeft, locoPhase);
-      setBlendedActionWeight(runRightAction, wRight, locoPhase);
-      setBlendedActionWeight(jumpAction, smoothedJumpBlend);
+      setBlendedActionWeight(idleAction, locoWeights.idle);
+      setBlendedActionWeight(runFwdAction, locoWeights.runFwd, locoPhase);
+      setBlendedActionWeight(runBackAction, locoWeights.runBack, locoPhase);
+      setBlendedActionWeight(runLeftAction, locoWeights.runLeft, locoPhase);
+      setBlendedActionWeight(runRightAction, locoWeights.runRight, locoPhase);
+      setBlendedActionWeight(jumpAction, locoWeights.jump);
 
       const legacyRun = actions.get('run');
       if (legacyRun && legacyRun.enabled) {
@@ -904,10 +950,10 @@ function createSkelController(
     const targetFwdLean = rawMoveZ >= 0 ? rawMoveZ * 0.16 : rawMoveZ * 0.13;
     smoothedFwdLean += (targetFwdLean - smoothedFwdLean) * bankAlpha;
 
-    [flinchPitch, flinchPitchVel] = stepSpring(flinchPitch, flinchPitchVel, 210, 17, safeDt);
-    [flinchRoll, flinchRollVel] = stepSpring(flinchRoll, flinchRollVel, 210, 17, safeDt);
-    [flinchYaw, flinchYawVel] = stepSpring(flinchYaw, flinchYawVel, 190, 16, safeDt);
-    [landDip, landDipVel] = stepSpring(landDip, landDipVel, 260, 20, safeDt);
+    [flinchPitch, flinchPitchVel] = stepDampedSpring(flinchPitch, flinchPitchVel, 210, 17, safeDt);
+    [flinchRoll, flinchRollVel] = stepDampedSpring(flinchRoll, flinchRollVel, 210, 17, safeDt);
+    [flinchYaw, flinchYawVel] = stepDampedSpring(flinchYaw, flinchYawVel, 190, 16, safeDt);
+    [landDip, landDipVel] = stepDampedSpring(landDip, landDipVel, 260, 20, safeDt);
 
     flinchPitch = Math.max(-0.26, Math.min(0.26, flinchPitch));
     flinchRoll = Math.max(-0.22, Math.min(0.22, flinchRoll));
