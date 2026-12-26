@@ -101,10 +101,22 @@ export interface MeResponse {
   recentRuns: RecentRunItem[];
 }
 
+export interface RunInputSample {
+  tick: number;
+  yaw: number;
+  pitch: number;
+  buttons: number;
+}
+
+export type RunKinematicsSummary = Record<string, number | boolean | string>;
+
 export interface RunSessionInfo {
   runToken: string;
   nonce: string;
   startedAt: number;
+  runSeed?: number;
+  simVersion?: string;
+  mapVersion?: string;
 }
 
 export interface RunSubmissionInput {
@@ -117,6 +129,8 @@ export interface RunSubmissionInput {
   bestStreak: number;
   durationSec: number;
   checkpoints: WaveCheckpoint[];
+  inputSamples?: RunInputSample[];
+  kinematicsSummary?: RunKinematicsSummary;
 }
 
 export interface RunSubmissionResult {
@@ -221,7 +235,7 @@ function setCachedMe(next: MeResponse | null): void {
   }
 }
 
-async function computeClientRunDigest(
+export async function computeClientRunDigest(
   nonce: string,
   stats: RunSubmissionInput
 ): Promise<string> {
@@ -319,28 +333,65 @@ export async function startRunSession(): Promise<RunSessionInfo | null> {
   }
 }
 
+function isValidRunSeed(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isSafeInteger(value) &&
+    value >= 0 &&
+    value <= 0xffffffff
+  );
+}
+
+function normalizeOptionalVersion(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function isPlainRecord(value: unknown): value is RunKinematicsSummary {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 export async function submitCompletedRun(
   session: RunSessionInfo,
   stats: RunSubmissionInput
 ): Promise<RunSubmissionResult> {
   const digest = await computeClientRunDigest(session.nonce, stats);
   const savedName = loadSavedCallsign();
+  const payload: Record<string, unknown> = {
+    runToken: session.runToken,
+    playerName: savedName || undefined,
+    wave: Math.round(stats.wave),
+    kills: Math.round(stats.kills),
+    score: Math.round(stats.score),
+    totalDamage: Math.round(stats.totalDamage),
+    shotsFired: Math.round(stats.shotsFired),
+    shotsHit: Math.round(stats.shotsHit),
+    bestStreak: Math.round(stats.bestStreak),
+    durationSec: Math.round(stats.durationSec * 10) / 10,
+    checkpoints: stats.checkpoints,
+    digest,
+  };
+  if (isValidRunSeed(session.runSeed)) {
+    payload.runSeed = session.runSeed === 0 ? 0 : session.runSeed;
+  }
+  const simVersion = normalizeOptionalVersion(session.simVersion);
+  if (simVersion) {
+    payload.simVersion = simVersion;
+  }
+  const mapVersion = normalizeOptionalVersion(session.mapVersion);
+  if (mapVersion) {
+    payload.mapVersion = mapVersion;
+  }
+  if (Array.isArray(stats.inputSamples) && stats.inputSamples.length > 0) {
+    payload.inputSamples = stats.inputSamples;
+  }
+  if (isPlainRecord(stats.kinematicsSummary)) {
+    payload.kinematicsSummary = stats.kinematicsSummary;
+  }
   const result = await apiJson<RunSubmissionResult>('/api/runs/submit', {
     method: 'POST',
-    body: JSON.stringify({
-      runToken: session.runToken,
-      playerName: savedName || undefined,
-      wave: Math.round(stats.wave),
-      kills: Math.round(stats.kills),
-      score: Math.round(stats.score),
-      totalDamage: Math.round(stats.totalDamage),
-      shotsFired: Math.round(stats.shotsFired),
-      shotsHit: Math.round(stats.shotsHit),
-      bestStreak: Math.round(stats.bestStreak),
-      durationSec: Math.round(stats.durationSec * 10) / 10,
-      checkpoints: stats.checkpoints,
-      digest,
-    }),
+    body: JSON.stringify(payload),
   });
   if (result.playerName) {
     saveLocalCallsign(result.playerName);
