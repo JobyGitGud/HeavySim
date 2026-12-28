@@ -1,0 +1,194 @@
+namespace hs_site_ui
+
+test "sha256_hex matches FIPS 180-4 test vectors" {
+    assert sha256_hex("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    assert sha256_hex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    assert sha256_hex("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq") == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+}
+
+test "formatters render numbers, duration, accuracy, and cm360" {
+    assert format_int_commas(0i64) == "0"
+    assert format_int_commas(999i64) == "999"
+    assert format_int_commas(1234567i64) == "1,234,567"
+    assert format_duration(0.0) == "0:00"
+    assert format_duration(125.9) == "2:05"
+    assert format_accuracy(52.36) == "52.4%"
+    assert format_percent(0.35) == "35%"
+    assert strip_guest_tag("Heavy#1234") == "Heavy"
+    assert strip_guest_tag("Heavy#ab12") == "Heavy#ab12"
+    let s = default_settings()
+    assert format_cm360(s) == "29.7 cm/360°"
+}
+
+test "settings JSON roundtrip preserves and clamps values" {
+    let s = default_settings()
+    s.sensitivity = 2.5
+    s.mouse_dpi = 1600u32
+    s.crosshair_style = .CircleDot
+    s.crosshair_color = "#ffe44d"
+    s.graphics_quality = .High
+    s.refresh_rate = "144"
+    s.hitsound_enabled = false
+    let encoded = encode_settings_json(s)
+    let parsed = parse_settings_json(encoded, default_settings())
+    assert std.f64.abs(parsed.sensitivity - 2.5) < 0.001
+    assert parsed.mouse_dpi == 1600u32
+    assert parsed.crosshair_style is .CircleDot
+    assert parsed.crosshair_color == "#ffe44d"
+    assert parsed.graphics_quality is .High
+    assert parsed.refresh_rate == "144"
+    assert !parsed.hitsound_enabled
+
+    let clamped = parse_settings_json("{\"sensitivity\":999,\"mouseDpi\":10,\"crosshairColor\":\"bad\",\"refreshRate\":\"999\"}", default_settings())
+    assert std.f64.abs(clamped.sensitivity - 30.0) < 0.001
+    assert clamped.mouse_dpi == 100u32
+    assert clamped.crosshair_color == "#5dff7b"
+    assert clamped.refresh_rate == "auto"
+}
+
+test "SSR draw emits landing sections, all 6 classes, opaque arena hook, and HUD" {
+    let s = init_state("")
+    let v = web.View.new<AppMsg>()
+    draw(s, mut v)
+    let html = v.render_html(.Resumable)
+    assert html.contains("id=\"landing-page\"")
+    assert html.contains("id=\"leaderboard\"")
+    assert html.contains("id=\"features\"")
+    assert html.contains("id=\"roster\"")
+    assert html.contains("id=\"controls\"")
+    assert html.contains("id=\"faq\"")
+    assert html.contains("<details ")
+    assert html.contains("class=\"lp-faq-item\"")
+    assert html.contains("Scout")
+    assert html.contains("Soldier")
+    assert html.contains("Pyro")
+    assert html.contains("Demoman")
+    assert html.contains("Heavy")
+    assert html.contains("Medic")
+    assert html.contains("id=\"game-viewport\"")
+    assert html.contains("data-b-ignore=\"\"")
+    assert html.contains("data-bw-hook=\"heavysim-arena\"")
+    assert html.contains("data-bw-hook-src=\"/arena-hook.js\"")
+    assert html.contains("id=\"game-canvas\"")
+    assert html.contains("id=\"pause-overlay\"")
+    assert html.contains("id=\"gameover-overlay\"")
+    assert html.contains("id=\"loading-overlay\"")
+}
+
+test "modals open and close via events and Escape key" {
+    let s = init_state("")
+    let cmds = web.Cmds.new<AppMsg>()
+    assert on(mut s, .OpenCredits, web.Event.empty(), mut cmds)
+    assert s.modal is .Credits
+    let v1 = web.View.new<AppMsg>()
+    draw(s, mut v1)
+    assert v1.render_html(.Static).contains("id=\"credits-modal\"")
+
+    let esc = "Escape\tEscape\t0\t0\t0"
+    assert on_notify(mut s, web.HOST_WINDOW_KEY.to_u32(), 0u32, esc, mut cmds)
+    assert s.modal is .None
+
+    assert on(mut s, .OpenAccount, web.Event.empty(), mut cmds)
+    assert s.modal is .Account
+    let v2 = web.View.new<AppMsg>()
+    draw(s, mut v2)
+    assert v2.render_html(.Static).contains("id=\"account-modal\"")
+
+    assert on(mut s, .CloseModal, web.Event.empty(), mut cmds)
+    assert s.modal is .None
+}
+
+test "leaderboard fetch updates entries and opens run detail modal" {
+    let s = init_state("")
+    let cmds = web.Cmds.new<AppMsg>()
+    on_init(mut s, mut cmds)
+    assert s.lb_loading
+
+    let lb_req: u32 = 0u32
+    for i in 0u64..cmds.host.len() {
+        let hc = cmds.host[i]
+        if hc.kind == web.CMD_FETCH_EX {
+            let txt = std.text.from_utf8_lossy(hc.payload.view_of())
+            if txt.contains("/api/leaderboard") {
+                lb_req = hc.req_id
+            }
+        }
+    }
+    assert lb_req > 0u32
+
+    let lb_body = "200\n{\"entries\":[{\"id\":\"run_1\",\"rank\":1,\"playerName\":\"IronHeavy\",\"wave\":9,\"kills\":140,\"accuracyPct\":48.5,\"totalDamage\":25000,\"score\":19000,\"durationSec\":210.0,\"createdAt\":\"2026-12-28T10:00:00Z\",\"isAccount\":true,\"isSelf\":false}],\"totals\":{\"highestWave\":9,\"totalRuns\":12,\"totalKills\":800,\"totalPlayers\":5}}"
+    assert on_notify(mut s, web.HOST_FETCH_OK.to_u32(), lb_req, lb_body, mut cmds)
+    assert !s.lb_loading
+    assert s.lb_entries.len() == 1u64
+    assert s.lb_entries[0u64].player_name == "IronHeavy"
+    assert s.lb_totals.highest_wave == 9u64
+
+    cmds.clear()
+    assert on(mut s, .OpenLeaderboardRun(0u32), web.Event.empty(), mut cmds)
+    assert s.modal is .RunDetail
+    assert s.detail_loading
+}
+
+test "audio BWAU encoder emits unlock, preload URLs, loops, and spatial one-shots" {
+    let rt = default_audio_runtime()
+    let s = default_settings()
+    let init_buf = build_unlock_preload_buf(mut rt, s, .Playing)
+    let init_bytes = init_buf.to_vec()
+    assert init_bytes.len() > 64u64
+    assert init_bytes[0u64] == 0x42u8
+    assert init_bytes[1u64] == 0x57u8
+    assert init_bytes[2u64] == 0x41u8
+    assert init_bytes[3u64] == 0x55u8
+    assert rt.unlocked
+    assert rt.preloaded
+
+    let hud = default_hud()
+    hud.is_spun_up = true
+    hud.is_firing = true
+    hud.elapsed_sec = 5.0
+    let evs: Vec<ArenaAudioEvent> = [
+        ArenaAudioEvent { kind: "hitsound", volume: 0.85, pitch: 1.1, x: 0.0, y: 0.0, z: 0.0 },
+        ArenaAudioEvent { kind: "enemy_death", volume: 0.8, pitch: 1.0, x: 100.0, y: 0.0, z: 0.0 },
+        ArenaAudioEvent { kind: "minigun_fire", volume: 1.0, pitch: 1.0, x: 0.0, y: 0.0, z: 0.0 },
+    ]
+    let frame_buf = build_frame_audio_buf(mut rt, s, hud, evs.view_of(), default_audio_cam())
+    assert !frame_buf.is_empty()
+    assert rt.spin_active
+    assert rt.fire_active
+    assert rt.death_toggle == 1u32
+    let bytes = frame_buf.to_vec()
+    assert bytes[0u64] == 0x42u8
+    assert bytes[3u64] == 0x55u8
+}
+
+test "arena port events drive HUD updates and gameover SHA-256 submission" {
+    let s = init_state("")
+    let cmds = web.Cmds.new<AppMsg>()
+    s.hook_ready = true
+    s.run_token = "tok_test_123"
+    s.run_seq = 1u32
+
+    let hud_payload = "game-viewport\nhud\n{\"hud\":{\"mode\":\"playing\",\"hp\":420,\"maxHp\":300,\"overhealMax\":450,\"wave\":4,\"enemiesRemaining\":6,\"score\":8800,\"kills\":52,\"streak\":11,\"bestStreak\":15,\"accuracy\":54.2,\"dps\":310,\"elapsedSec\":75.0,\"fps\":144,\"fpsLevel\":0,\"targetHz\":144,\"detectedHz\":144,\"spinProgress\":1.0,\"heat\":0.85,\"isFiring\":true,\"isSpunUp\":true,\"waveBannerTitle\":\"WAVE 4\",\"waveBannerSub\":\"\",\"waveBannerAlpha\":0.0,\"hitMarkerAlpha\":0.5,\"killMarkerAlpha\":0.0,\"damageFlash\":0.0,\"healFlash\":0.2,\"medkitReady\":[true,false],\"killfeed\":[{\"killer\":\"Heavy\",\"victim\":\"Scout\",\"weapon\":\"Minigun\"}],\"damageIndicators\":[],\"damageNumbers\":[]},\"audio\":[],\"cam\":[0,0,0,1,0,0]}"
+    assert on_notify(mut s, web.HOST_PORT.to_u32(), 0u32, hud_payload, mut cmds)
+    assert s.mode is .Playing
+    assert s.hud.hp == 420i64
+    assert s.hud.wave == 4u64
+    assert s.hud.killfeed.len() == 1u64
+
+    cmds.clear()
+    let go_payload = "game-viewport\ngameover\n{\"wave\":4,\"kills\":52,\"score\":8800,\"totalDamage\":12400,\"shotsFired\":1000,\"shotsHit\":542,\"bestStreak\":15,\"durationSec\":75.0,\"checkpoints\":[],\"canonicalPayload\":\"abc\"}"
+    assert on_notify(mut s, web.HOST_PORT.to_u32(), 0u32, go_payload, mut cmds)
+    assert s.mode is .GameOver
+    let saw_submit = false
+    let expected_digest = sha256_hex("abc")
+    for i in 0u64..cmds.host.len() {
+        let hc = cmds.host[i]
+        if hc.kind == web.CMD_FETCH_EX {
+            let txt = std.text.from_utf8_lossy(hc.payload.view_of())
+            if txt.contains("/api/runs/submit") && txt.contains(expected_digest) {
+                saw_submit = true
+            }
+        }
+    }
+    assert saw_submit
+}

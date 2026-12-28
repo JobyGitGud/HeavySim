@@ -1,0 +1,12 @@
+Package {
+    name: "hs_site_wasm"
+    src: "."
+    entry: "hs_site_wasm.root"
+    deps: [
+        Dep { name: "web", caps: [] }
+        Dep { name: "hs_site_ui", caps: [] }
+    ]
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["bw_*"] }
+}

@@ -25,10 +25,11 @@ pub struct StageResult {
     pub web_skipped: bool
 }
 
-@derive(std.Eq, Copy)
+@derive(std.Eq)
 pub struct BuildSummary {
     pub packed_assets: u64
     pub client_wasm_bytes: Option<u64>
+    pub site_wasm_bytes: Option<u64>
     pub api_wasm_bytes: u64
     pub web_files_copied: u64
     pub public_files_copied: u64
@@ -219,6 +220,50 @@ pub fn build_client_wasm_cmd(blood_bin: str, root: str, env: [str]) -> std.sys.C
     )
 }
 
+pub fn build_site_wasm_cmd(blood_bin: str, root: str, env: [str]) -> std.sys.Command {
+    let out_wasm = std.path.join(root, "dist/wasm/heavysim_site.wasm")
+    let pkg_dir = std.path.join(root, "blood/site_wasm")
+    make_command(
+        blood_bin,
+        [
+            "build",
+            "hs_site_wasm.root",
+            "--target",
+            "wasm32-unknown-unknown",
+            "--emit",
+            "cdylib",
+            "--opt",
+            "z",
+            "-o",
+            move out_wasm,
+        ],
+        pkg_dir,
+        env,
+    )
+}
+
+pub fn build_site_gen_cmd(blood_bin: str, root: str, env: [str]) -> std.sys.Command {
+    let out_bin = std.path.join(root, ".blood-build/hs_site_gen")
+    let pkg_dir = std.path.join(root, "blood/site_gen")
+    make_command(
+        blood_bin,
+        ["build", "hs_site_gen.main", "--release", "-o", move out_bin],
+        pkg_dir,
+        env,
+    )
+}
+
+pub fn run_site_gen_cmd(root: str, env: [str]) -> std.sys.Command {
+    let gen_bin = std.path.join(root, ".blood-build/hs_site_gen")
+    let dist_dir = std.path.join(root, "dist")
+    make_command(
+        gen_bin,
+        ["--root", root.clone(), "--out", move dist_dir],
+        root,
+        env,
+    )
+}
+
 pub fn build_api_wasm_cmd(blood_bin: str, root: str, env: [str]) -> std.sys.Command {
     let out_wasm = std.path.join(root, "functions/heavysim_api.wasm")
     let pkg_dir = std.path.join(root, "blood/api")
@@ -292,7 +337,7 @@ pub fn parse_manifest_asset_count(manifest_path: str, text: str) -> u64 fails { 
 }
 
 pub fn is_excluded_dist_file(name: str) -> bool {
-    name.ends_with(".glb") || name == "heavysim_sim.wasm"
+    name.ends_with(".glb") || name == "heavysim_sim.wasm" || name == "style.css"
 }
 
 priv fn ensure_parent_dir(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -382,9 +427,6 @@ pub fn stage_static_assets(root: str, skip_client: bool) -> StageResult needs { 
     }
 
     let public_files: Vec<str> = [
-        "_headers",
-        "robots.txt",
-        "sitemap.xml",
         "models/arena_lightmap.webp",
         "models/arena_ao.webp",
     ]
@@ -407,12 +449,16 @@ pub fn format_summary(summary: BuildSummary) -> str {
         .Some(n) => "${n} bytes",
         .None => "skipped (--skip-client)",
     }
+    let site_line = match summary.site_wasm_bytes {
+        .Some(n) => "${n} bytes",
+        .None => "skipped (--skip-client)",
+    }
     let web_line = if summary.web_skipped {
         "skipped (--skip-client)"
     } else {
         "${summary.web_files_copied} files"
     }
-    "hs_build complete:\n  packed_assets: ${summary.packed_assets}\n  heavysim_client.wasm: ${client_line}\n  heavysim_api.wasm: ${summary.api_wasm_bytes} bytes\n  web_assets: ${web_line}\n  public_assets: ${summary.public_files_copied} files\n"
+    "hs_build complete:\n  packed_assets: ${summary.packed_assets}\n  heavysim_client.wasm: ${client_line}\n  heavysim_site.wasm: ${site_line}\n  heavysim_api.wasm: ${summary.api_wasm_bytes} bytes\n  web_assets: ${web_line}\n  public_assets: ${summary.public_files_copied} files\n"
 }
 
 pub fn run_build(opts: BuildOptions) -> BuildSummary needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, BuildError } {
@@ -472,6 +518,19 @@ pub fn run_build(opts: BuildOptions) -> BuildSummary needs { std.sys.Env, std.sy
         .Some(std.sys.Fs.stat(client_out)?.len)
     }
 
+    let site_wasm_bytes: Option<u64> = if opts.skip_client {
+        .None
+    } else {
+        require_path(std.path.join(abs_root, "blood/site_wasm"))?
+        std.sys.Fs.make_dir_all(std.path.join(abs_root, "dist/wasm"))?
+        let _ = run_step_command(
+            "build heavysim_site.wasm",
+            build_site_wasm_cmd(blood_bin, abs_root, child_env.view_of()),
+        )?
+        let site_out = std.path.join(abs_root, "dist/wasm/heavysim_site.wasm")
+        .Some(std.sys.Fs.stat(site_out)?.len)
+    }
+
     require_path(std.path.join(abs_root, "blood/api"))?
     std.sys.Fs.make_dir_all(std.path.join(abs_root, "functions"))?
     let _ = run_step_command(
@@ -482,11 +541,25 @@ pub fn run_build(opts: BuildOptions) -> BuildSummary needs { std.sys.Env, std.sy
     let api_wasm_bytes = std.sys.Fs.stat(api_out)?.len
 
     let _ = stage_cf_shim(abs_root)?
+
+    if !opts.skip_client {
+        require_path(std.path.join(abs_root, "blood/site_gen"))?
+        let _ = run_step_command(
+            "build hs_site_gen",
+            build_site_gen_cmd(blood_bin, abs_root, child_env.view_of()),
+        )?
+        let _ = run_step_command(
+            "run hs_site_gen",
+            run_site_gen_cmd(abs_root, child_env.view_of()),
+        )?
+    }
+
     let staged = stage_static_assets(abs_root, opts.skip_client)?
 
     BuildSummary {
         packed_assets,
         client_wasm_bytes,
+        site_wasm_bytes,
         api_wasm_bytes,
         web_files_copied: staged.web_files_copied,
         public_files_copied: staged.public_files_copied,

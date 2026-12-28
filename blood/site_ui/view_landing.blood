@@ -1,0 +1,591 @@
+namespace hs_site_ui
+
+priv fn draw_lb_badges(is_account: bool, is_self: bool, mut v: web.View<AppMsg>) {
+    if is_account {
+        v.span { v => v.class("lb-badge-account"); v.text("ACCT") }
+    }
+    if is_self {
+        v.span { v => v.class("lb-badge-self"); v.text("YOU") }
+    }
+}
+
+priv fn draw_podium_metric(label: str, val: str, mut v: web.View<AppMsg>) {
+    v.div { v =>
+        v.class("lb-podium-metric")
+        v.span { v => v.text(label) }
+        v.strong { v => v.text(val) }
+    }
+}
+
+priv fn draw_podium_card(entry: LeaderboardEntry, idx: u32, mut v: web.View<AppMsg>) {
+    let place = match idx {
+        0u32 => "is-first",
+        1u32 => "is-second",
+        _ => "is-third",
+    }
+    let cls = if entry.is_self {
+        "lb-podium-card $place is-self"
+    } else {
+        "lb-podium-card $place"
+    }
+    v.button { v =>
+        v.type_attr("button")
+        v.class(cls)
+        v.on_click(.OpenLeaderboardRun(idx))
+        v.div { v =>
+            v.class("lb-podium-head")
+            v.span { v => v.class("lb-podium-rank"); v.text("#${entry.rank}") }
+            draw_lb_badges(entry.is_account, entry.is_self, mut v)
+        }
+        v.div { v => v.class("lb-podium-name"); v.text(entry.player_name) }
+        v.div { v =>
+            v.class("lb-podium-wave")
+            v.span { v => v.class("lb-podium-wave-label"); v.text("WAVE") }
+            v.strong { v => v.class("lb-podium-wave-num"); v.text("${entry.wave}") }
+        }
+        v.div { v =>
+            v.class("lb-podium-metrics")
+            draw_podium_metric("Kills", format_int_commas(entry.kills), mut v)
+            draw_podium_metric("Acc", format_accuracy(entry.accuracy_pct), mut v)
+            draw_podium_metric("Damage", format_int_commas(entry.total_damage), mut v)
+            draw_podium_metric("Score", format_int_commas(entry.score), mut v)
+        }
+        v.div { v =>
+            v.class("lb-podium-foot")
+            let dur = format_duration(entry.duration_sec)
+            let dt = format_date_short(entry.created_at)
+            v.text("$dur · $dt · View stats")
+        }
+    }
+}
+
+priv fn draw_summary_card(label: str, val: str, mut v: web.View<AppMsg>) {
+    v.div { v =>
+        v.class("lb-summary-card")
+        v.span { v => v.class("lb-summary-label"); v.text(label) }
+        v.strong { v => v.class("lb-summary-value"); v.text(val) }
+    }
+}
+
+priv fn draw_leaderboard_section(s: AppState, mut v: web.View<AppMsg>) {
+    let display_name = active_display_name(s)
+    let profile_btn_cls = if s.auth.authenticated {
+        "lb-profile-btn is-authed is-set"
+    } else if !display_name.is_empty() {
+        "lb-profile-btn is-set"
+    } else {
+        "lb-profile-btn"
+    }
+    let profile_btn_label = if !display_name.is_empty() { display_name } else { "Set Display Name" }
+
+    v.section { v =>
+        v.id("leaderboard")
+        v.class("lp-section lp-leaderboard-section")
+        v.aria_label("Global High Scores")
+        v.div { v =>
+            v.class("lp-section-head lp-section-head-row")
+            v.div { v =>
+                v.class("lp-section-head-copy")
+                v.span { v => v.class("lp-kicker"); v.text("GLOBAL STANDINGS · ANTI-CHEAT VERIFIED") }
+                v.h2 { v => v.text("Highest Wave Leaderboard") }
+                v.p { v =>
+                    v.text("Every completed run auto-submits to the global board with wave reached, eliminations, tracking accuracy, and total damage. Set a callsign or sign in optionally to claim your name and track career stats.")
+                }
+            }
+            v.div { v =>
+                v.class("lp-section-head-actions")
+                v.button { v =>
+                    v.type_attr("button")
+                    v.class("tf2-btn tf2-btn-primary lb-back-play-btn")
+                    v.data("launch-game", "play")
+                    v.on_click(.LaunchPlay)
+                    v.text("PLAY NOW")
+                }
+            }
+        }
+        v.div { v =>
+            v.id("leaderboard-root")
+            v.class("lb-root")
+            v.div { v =>
+                v.id("totals")
+                v.class("lb-summary-strip")
+                if s.lb_has_totals {
+                    let rec = if s.lb_totals.highest_wave > 0u64 {
+                        "Wave ${s.lb_totals.highest_wave}"
+                    } else {
+                        "—"
+                    }
+                    draw_summary_card("Record Wave", rec, mut v)
+                    draw_summary_card("Verified Runs", format_int_commas(s.lb_totals.total_runs), mut v)
+                    draw_summary_card("Bots Shredded", format_int_commas(s.lb_totals.total_kills), mut v)
+                    draw_summary_card("Challengers", format_int_commas(s.lb_totals.total_players), mut v)
+                }
+            }
+            v.div { v =>
+                v.class("lb-toolbar")
+                v.div { v =>
+                    v.class("lb-control-group")
+                    v.button { v =>
+                        v.type_attr("button")
+                        v.class(if s.lb_sort is .Wave { "lb-pill-btn is-active" } else { "lb-pill-btn" })
+                        v.data("sort", "wave")
+                        v.on_click(.SetLeaderboardSort(.Wave))
+                        v.text("Highest Wave")
+                    }
+                    v.button { v =>
+                        v.type_attr("button")
+                        v.class(if s.lb_sort is .Score { "lb-pill-btn is-active" } else { "lb-pill-btn" })
+                        v.data("sort", "score")
+                        v.on_click(.SetLeaderboardSort(.Score))
+                        v.text("Top Score")
+                    }
+                    v.button { v =>
+                        v.type_attr("button")
+                        v.class(if s.lb_sort is .Kills { "lb-pill-btn is-active" } else { "lb-pill-btn" })
+                        v.data("sort", "kills")
+                        v.on_click(.SetLeaderboardSort(.Kills))
+                        v.text("Most Kills")
+                    }
+                }
+                v.div { v =>
+                    v.class("lb-control-group")
+                    v.button { v =>
+                        v.type_attr("button")
+                        v.class(if s.lb_scope is .Best { "lb-pill-btn is-active" } else { "lb-pill-btn" })
+                        v.data("scope", "best")
+                        v.on_click(.SetLeaderboardScope(.Best))
+                        v.text("Best Per Player")
+                    }
+                    v.button { v =>
+                        v.type_attr("button")
+                        v.class(if s.lb_scope is .All { "lb-pill-btn is-active" } else { "lb-pill-btn" })
+                        v.data("scope", "all")
+                        v.on_click(.SetLeaderboardScope(.All))
+                        v.text("All Runs")
+                    }
+                }
+                v.div { v =>
+                    v.class("lb-identity-group")
+                    v.button { v =>
+                        v.type_attr("button")
+                        v.class(profile_btn_cls)
+                        v.data("open-account", "")
+                        v.on_click(.OpenAccount)
+                        v.text(profile_btn_label)
+                    }
+                    v.button { v =>
+                        v.type_attr("button")
+                        v.id("refresh")
+                        v.class("lb-pill-btn")
+                        v.disabled(s.lb_loading)
+                        v.on_click(.RefreshLeaderboard)
+                        v.text("Refresh")
+                    }
+                }
+            }
+            v.div { v =>
+                v.id("standings")
+                v.aria("live", "polite")
+                if s.lb_loading && s.lb_entries.is_empty() {
+                    v.div { v => v.class("lb-empty-state"); v.text("Loading verified arena standings…") }
+                } else if !s.lb_error.is_empty() && s.lb_entries.is_empty() {
+                    v.div { v => v.class("lb-empty-state"); v.text(s.lb_error) }
+                } else if s.lb_entries.is_empty() {
+                    v.div { v => v.class("lb-empty-state"); v.text("No verified runs on the board yet.") }
+                } else {
+                    let top_n = if s.lb_entries.len() < 3u64 { s.lb_entries.len() } else { 3u64 }
+                    v.div { v =>
+                        v.class("lb-podium-grid")
+                        for i in 0u64..top_n {
+                            draw_podium_card(s.lb_entries[i], i.to_u32(), mut v)
+                        }
+                    }
+                    v.div { v =>
+                        v.class("lb-table-wrap")
+                        v.div { v =>
+                            v.class("lb-row lb-row-head")
+                            v.span { v => v.class("lb-col-rank"); v.text("#") }
+                            v.span { v => v.class("lb-col-player"); v.text("Player") }
+                            v.span { v => v.class("lb-col-wave"); v.text("Wave") }
+                            v.span { v => v.class("lb-col-kills"); v.text("Kills") }
+                            v.span { v => v.class("lb-col-acc"); v.text("Acc") }
+                            v.span { v => v.class("lb-col-dmg"); v.text("Dmg") }
+                            v.span { v => v.class("lb-col-score"); v.text("Score") }
+                            v.span { v => v.class("lb-col-time"); v.text("Time") }
+                        }
+                        for i in 0u64..s.lb_entries.len() {
+                            let r = s.lb_entries[i]
+                            let row_cls = if r.is_self { "lb-row lb-row-data is-self" } else { "lb-row lb-row-data" }
+                            v.button { v =>
+                                v.key(r.id)
+                                v.type_attr("button")
+                                v.class(row_cls)
+                                v.on_click(.OpenLeaderboardRun(i.to_u32()))
+                                v.span { v => v.class("lb-col-rank"); v.text("#${r.rank}") }
+                                v.span { v =>
+                                    v.class("lb-col-player")
+                                    v.span { v => v.class("lb-player-name"); v.text(r.player_name) }
+                                    draw_lb_badges(r.is_account, r.is_self, mut v)
+                                }
+                                v.span { v => v.class("lb-col-wave is-gold"); v.text("W${r.wave}") }
+                                v.span { v => v.class("lb-col-kills"); v.text(format_int_commas(r.kills)) }
+                                v.span { v => v.class("lb-col-acc is-green"); v.text(format_accuracy(r.accuracy_pct)) }
+                                v.span { v => v.class("lb-col-dmg"); v.text(format_int_commas(r.total_damage)) }
+                                v.span { v => v.class("lb-col-score"); v.text(format_int_commas(r.score)) }
+                                v.span { v => v.class("lb-col-time"); v.text(format_duration(r.duration_sec)) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv struct ClassCardInfo {
+    pub name: str
+    pub tag: str
+    pub desc: str
+    pub loadout: str
+    pub is_medic: bool
+}
+
+priv fn draw_class_card(card: ClassCardInfo, mut v: web.View<AppMsg>) {
+    v.article { v =>
+        v.class(if card.is_medic { "lp-class-card lp-class-medic" } else { "lp-class-card" })
+        v.div { v =>
+            v.class("lp-class-top")
+            v.h3 { v => v.text(card.name) }
+            v.span { v => v.class("lp-class-tag"); v.text(card.tag) }
+        }
+        v.p { v => v.text(card.desc) }
+        v.span { v => v.class("lp-loadout"); v.text(card.loadout) }
+    }
+}
+
+priv fn draw_keybind(key_name: str, desc: str, mut v: web.View<AppMsg>) {
+    v.div { v =>
+        v.dt { v => v.text(key_name) }
+        v.dd { v => v.text(desc) }
+    }
+}
+
+pub fn draw_landing_page(s: AppState, mut v: web.View<AppMsg>) {
+    let display_name = active_display_name(s)
+    let nav_acct_cls = if s.auth.authenticated {
+        "lp-account-btn is-authed is-set"
+    } else if !display_name.is_empty() {
+        "lp-account-btn is-set"
+    } else {
+        "lp-account-btn"
+    }
+    let nav_acct_label = if s.auth.authenticated && !display_name.is_empty() {
+        display_name
+    } else {
+        "SIGN IN"
+    }
+
+    v.div { v =>
+        v.id("landing-page")
+        v.class(if s.arena_active { "landing-page is-hidden" } else { "landing-page" })
+
+        v.header { v =>
+            v.class("lp-nav")
+            v.a("#top") { v =>
+                v.class("lp-brand")
+                v.span { v => v.class("lp-brand-mark"); v.aria_hidden() }
+                v.span { v => v.text("HEAVYSIM") }
+            }
+            v.nav { v =>
+                v.class("lp-nav-links")
+                v.aria_label("Primary")
+                v.a("#leaderboard") { v => v.text("Leaderboard") }
+                v.a("#features") { v => v.text("Features") }
+                v.a("#roster") { v => v.text("Enemy Squad") }
+                v.a("#controls") { v => v.text("Controls") }
+                v.a("#faq") { v => v.text("FAQ") }
+            }
+            v.div { v =>
+                v.class("lp-nav-actions")
+                v.button { v =>
+                    v.type_attr("button")
+                    v.class(nav_acct_cls)
+                    v.data("open-account", "")
+                    v.on_click(.OpenAccount)
+                    v.text(nav_acct_label)
+                }
+                v.button { v =>
+                    v.type_attr("button")
+                    v.class("tf2-btn tf2-btn-primary lp-nav-cta")
+                    v.data("launch-game", "play")
+                    v.on_click(.LaunchPlay)
+                    v.text("PLAY NOW")
+                }
+            }
+        }
+
+        v.main_el { v =>
+            v.id("top")
+
+            v.section { v =>
+                v.class("lp-hero")
+                v.aria_label("HeavySim hero showcase")
+                v.div { v =>
+                    v.class("lp-hero-media")
+                    v.img(
+                        "/images/hero-art.webp",
+                        "Painterly illustration of a red heavy gunner firing a spinning six-barrel minigun across a desert industrial courtyard while a blue medic beams healing energy to advancing squadmates",
+                    ) { v =>
+                        v.width_attr("1200")
+                        v.height_attr("630")
+                        v.attr("fetchpriority", "high")
+                    }
+                    v.div { v => v.class("lp-hero-scrim") }
+                }
+                v.div { v =>
+                    v.class("lp-hero-content")
+                    v.span { v => v.class("lp-eyebrow"); v.text("FREE 3D BROWSER TRACKING ARENA · ZERO DOWNLOAD") }
+                    v.h1 { v =>
+                        v.class("lp-title")
+                        v.text("SPIN UP.")
+                        v.br()
+                        v.text("HOLD THE POINT.")
+                        v.br()
+                        v.text("SHRED THE WAVE.")
+                    }
+                    v.p { v =>
+                        v.class("lp-lead")
+                        v.strong { v => v.text("HeavySim") }
+                        v.text(" is a dedicated 3D minigun tracking simulator built for desktop browsers. Train real 1:1 Source-style aim with raw mouse input, jump-rev physics, ")
+                        v.strong { v => v.text("450 HP") }
+                        v.text(" heal-on-hit overheal, and relentless 6-class enemy squads backed by pocket Medics.")
+                    }
+                    v.div { v =>
+                        v.class("lp-hero-actions")
+                        v.button { v =>
+                            v.type_attr("button")
+                            v.class("tf2-btn tf2-btn-primary lp-btn-lg")
+                            v.data("launch-game", "play")
+                            v.on_click(.LaunchPlay)
+                            v.text("PLAY FREE IN BROWSER")
+                        }
+                        v.a("#leaderboard") { v =>
+                            v.class("tf2-btn tf2-btn-secondary lp-btn-lg lp-btn-link")
+                            v.text("HIGH SCORES")
+                        }
+                        v.button { v =>
+                            v.type_attr("button")
+                            v.class("tf2-btn tf2-btn-secondary lp-btn-lg")
+                            v.data("launch-game", "settings")
+                            v.on_click(.LaunchSettings)
+                            v.text("AIM & AUDIO")
+                        }
+                    }
+                    v.ul { v =>
+                        v.class("lp-pills")
+                        v.aria_label("Key technical specs")
+                        v.li { v => v.text("1:1 m_yaw Raw Input") }
+                        v.li { v => v.text("450 HP Medic-Cap Overheal") }
+                        v.li { v => v.text("Exact HU Class Sizes") }
+                        v.li { v => v.text("Blood / WebAssembly Sim") }
+                        v.li { v => v.text("Settings Saved Automatically") }
+                    }
+                }
+            }
+
+            draw_leaderboard_section(s, mut v)
+
+            v.section { v =>
+                v.id("features")
+                v.class("lp-section lp-showcase")
+                v.div { v =>
+                    v.class("lp-showcase-media")
+                    v.img(
+                        "/images/arena-art.webp",
+                        "Industrial desert control point battle with a heavy gunner bracing a rotary minigun against a rocket-jumping soldier, flamethrower trooper, scout, and blue combat medic",
+                    ) { v =>
+                        v.width_attr("1600")
+                        v.height_attr("900")
+                        v.attr("loading", "lazy")
+                    }
+                }
+                v.div { v =>
+                    v.class("lp-showcase-copy")
+                    v.span { v => v.class("lp-kicker"); v.text("BUILT FOR REAL TRACKING PRACTICE") }
+                    v.h2 { v => v.text("Source-Engine Feel Without Launching a 25 GB Client") }
+                    v.p { v =>
+                        v.text("HeavySim reproduces the exact Heavy hull, 0.87s rotary spin-up, 1.0s spin-up accuracy and damage ramp, and unsmoothed raw mouse counts so your muscle memory transfers directly.")
+                    }
+                    v.div { v =>
+                        v.class("lp-feature-list")
+                        v.article { v =>
+                            v.class("lp-feature-card")
+                            v.h3 { v => v.text("1:1 Source Sensitivity & Persistent Settings") }
+                            v.p { v =>
+                                v.text("Dial in Source / TF2 compatible sensitivity from ")
+                                v.strong { v => v.text("0.05 to 30.00") }
+                                v.text(", customize ")
+                                v.code { v => v.text("m_yaw") }
+                                v.text(", pick your mouse DPI for instant ")
+                                v.code { v => v.text("cm/360°") }
+                                v.text(" math, and toggle or lower the hit sound ping. Every setting saves automatically between visits.")
+                            }
+                        }
+                        v.article { v =>
+                            v.class("lp-feature-card")
+                            v.h3 { v => v.text("450 HP Lifesteal Overheal Sustain") }
+                            v.p { v =>
+                                v.text("Stay locked onto fast strafers and airborne jumpers to build overheal all the way up to Heavy's full ")
+                                v.strong { v => v.text("450 HP") }
+                                v.text(" Medic-pocket cap, with authentic 10 HP/s overheal decay.")
+                            }
+                        }
+                        v.article { v =>
+                            v.class("lp-feature-card")
+                            v.h3 { v => v.text("Blood / WebAssembly Physics & Hitscan") }
+                            v.p { v =>
+                                v.text("World raycasts, bullet hit detection, and batched enemy ramp collisions run inside a compiled Blood / WebAssembly kernel for crisp high-refresh play.")
+                            }
+                        }
+                    }
+                }
+            }
+
+            v.section { v =>
+                v.id("roster")
+                v.class("lp-section")
+                v.div { v =>
+                    v.class("lp-section-head")
+                    v.span { v => v.class("lp-kicker"); v.text("6-CLASS ENEMY FLEET · FULL STOCK LOADOUTS") }
+                    v.h2 { v => v.text("Exact Hammer-Unit Proportions & Smart Weapon Switching") }
+                    v.p { v =>
+                        v.text("Every class uses exact Hammer-Unit scale height and movement speed, fights with primary and secondary weapons, and switches to melee in close-quarters scrambles.")
+                    }
+                }
+                v.div { v =>
+                    v.class("lp-roster-grid")
+                    draw_class_card(ClassCardInfo { name: "Scout", tag: "125 HP · 75 HU · 400 HU/s", desc: "Double-jumping flanker weaving tight arcs around the control point.", loadout: "Scattergun · Pistol · Bat", is_medic: false }, mut v)
+                    draw_class_card(ClassCardInfo { name: "Soldier", tag: "200 HP · 79 HU · 240 HU/s", desc: "Parabolic rocket-jumper built for vertical air-tracking drills.", loadout: "Rocket Launcher · Shotgun · Shovel", is_medic: false }, mut v)
+                    draw_class_card(ClassCardInfo { name: "Pyro", tag: "175 HP · 77 HU · 300 HU/s", desc: "Zig-zag rusher pressuring close with flames and poking mid-range with Shotgun.", loadout: "Flamethrower · Shotgun · Fire Axe", is_medic: false }, mut v)
+                    draw_class_card(ClassCardInfo { name: "Demoman", tag: "175 HP · 80 HU · 280 HU/s", desc: "Arcing grenade bombardier laying armed blue stickies on ramps and cover.", loadout: "Grenade Launcher · Stickybomb · Bottle", is_medic: false }, mut v)
+                    draw_class_card(ClassCardInfo { name: "Heavy", tag: "300 HP · 83 HU · 230 HU/s", desc: "High-HP bruiser spinning up his Minigun on sight for sustained suppressive fire.", loadout: "Minigun · Shotgun · Fists", is_medic: false }, mut v)
+                    draw_class_card(ClassCardInfo { name: "Medic", tag: "150 HP · 81 HU · 320 HU/s", desc: "Priority support pocketing teammates up to 150% overheal with a live heal beam.", loadout: "Syringe Gun · Medi Gun · Bonesaw", is_medic: true }, mut v)
+                }
+            }
+
+            v.section { v =>
+                v.id("controls")
+                v.class("lp-section lp-controls-band")
+                v.div { v =>
+                    v.class("lp-controls-grid")
+                    v.div { v =>
+                        v.span { v => v.class("lp-kicker"); v.text("CONTROLS & MECHANICS") }
+                        v.h2 { v => v.text("Jump Right In") }
+                        v.p { v =>
+                            v.text("HeavySim runs in any modern desktop browser with Pointer Lock and WebGL2. Press ")
+                            v.strong { v => v.text("ESC") }
+                            v.text(" anytime mid-run to live-tune sensitivity, FOV, crosshair, graphics quality, or hit sound volume.")
+                        }
+                        v.button { v =>
+                            v.type_attr("button")
+                            v.class("tf2-btn tf2-btn-primary")
+                            v.data("launch-game", "play")
+                            v.on_click(.LaunchPlay)
+                            v.text("LAUNCH ARENA")
+                        }
+                    }
+                    v.dl { v =>
+                        v.class("lp-keybinds")
+                        draw_keybind("Left Click (LMB)", "Spin up & fire the Ironclad minigun (40 hitscan bullets/sec)", mut v)
+                        draw_keybind("Right Click (RMB)", "Pre-rev barrels & jump-rev around corners", mut v)
+                        draw_keybind("W A S D + Space", "Source-style air-strafe & jump movement", mut v)
+                        draw_keybind("Shift", "Slow walk (standing height, fine positioning)", mut v)
+                        draw_keybind("Ctrl", "Crouch (62 HU hull & 48 HU eye height)", mut v)
+                        draw_keybind("Esc", "Pause & live-edit aim, FOV, crosshair, and audio", mut v)
+                    }
+                }
+            }
+
+            v.section { v =>
+                v.id("faq")
+                v.class("lp-section lp-faq")
+                v.div { v =>
+                    v.class("lp-section-head")
+                    v.span { v => v.class("lp-kicker"); v.text("FREQUENTLY ASKED QUESTIONS") }
+                    v.h2 { v => v.text("About HeavySim") }
+                }
+                v.div { v =>
+                    v.class("lp-faq-grid")
+                    v.details { v =>
+                        v.class("lp-faq-item")
+                        v.bool_attr("open", true)
+                        v.summary { v => v.text("Is HeavySim free to play? Do I need an account?") }
+                        v.p { v =>
+                            v.text("Yes — HeavySim runs 100% free in your browser at playheavysim.com with no install and no login required. Finished runs auto-submit to the global leaderboard; setting a custom callsign or creating an account to save career stats is completely optional.")
+                        }
+                    }
+                    v.details { v =>
+                        v.class("lp-faq-item")
+                        v.bool_attr("open", true)
+                        v.summary { v => v.text("Does HeavySim match my Source / TF2 mouse sensitivity?") }
+                        v.p { v =>
+                            v.text("Yes. HeavySim uses Chromium's unadjusted raw mouse input and the exact Source formula (")
+                            v.code { v => v.text("counts × sensitivity × m_yaw") }
+                            v.text(") with 4:3 Hor+ ")
+                            v.code { v => v.text("fov_desired") }
+                            v.text(" so your ")
+                            v.code { v => v.text("cm/360°") }
+                            v.text(" matches 1:1.")
+                        }
+                    }
+                    v.details { v =>
+                        v.class("lp-faq-item")
+                        v.bool_attr("open", true)
+                        v.summary { v => v.text("Are my settings saved automatically?") }
+                        v.p { v =>
+                            v.text("Yes. Your sensitivity, ")
+                            v.code { v => v.text("m_yaw") }
+                            v.text(", DPI, FOV, crosshair, graphics quality, and audio/hit sound toggle persist automatically in browser local storage.")
+                        }
+                    }
+                    v.details { v =>
+                        v.class("lp-faq-item")
+                        v.bool_attr("open", true)
+                        v.summary { v => v.text("Can I turn off or lower the hit sound ping?") }
+                        v.p { v =>
+                            v.text("Yes. Open Settings (or press ESC in-game) and uncheck ")
+                            v.strong { v => v.text("Hit Sound (Ping)") }
+                            v.text(" or drag the volume slider anywhere from 0% to 100%.")
+                        }
+                    }
+                }
+            }
+        }
+
+        v.footer { v =>
+            v.class("lp-footer")
+            v.div { v =>
+                v.class("lp-footer-inner")
+                v.span { v =>
+                    v.strong { v => v.text("HEAVYSIM") }
+                    v.text(" · playheavysim.com · ")
+                    v.a("/privacy") { v =>
+                        v.style_attr("color:var(--tf2-gold);text-decoration:none")
+                        v.text("Privacy")
+                    }
+                    v.text(" · ")
+                    v.button { v =>
+                        v.type_attr("button")
+                        v.class("lp-footer-link")
+                        v.data("open-credits", "")
+                        v.on_click(.OpenCredits)
+                        v.text("Credits & Licenses")
+                    }
+                }
+                v.span { v =>
+                    v.text("Independent 3D browser tracking arena. Not affiliated with or endorsed by Valve Corporation.")
+                }
+            }
+        }
+    }
+}

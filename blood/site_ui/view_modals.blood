@@ -1,0 +1,514 @@
+namespace hs_site_ui
+
+priv struct CreditItemInfo {
+    pub title: str
+    pub author: str
+    pub badge: str
+    pub badge_href: str
+    pub files: str
+    pub link_label: str
+    pub link_href: str
+    pub changes: str
+}
+
+priv fn draw_credit_item(item: CreditItemInfo, mut v: web.View<AppMsg>) {
+    v.li { v =>
+        v.class("hs-credit-item")
+        v.div { v =>
+            v.class("hs-credit-top")
+            v.div { v =>
+                v.class("hs-credit-title-wrap")
+                v.strong { v => v.class("hs-credit-title"); v.text(item.title) }
+                v.span { v => v.class("hs-credit-author"); v.text(item.author) }
+            }
+            v.a(item.badge_href) { v =>
+                v.class("hs-credit-badge")
+                v.target_blank()
+                v.text(item.badge)
+            }
+        }
+        v.div { v =>
+            v.class("hs-credit-meta")
+            v.code { v => v.class("hs-credit-files"); v.text(item.files) }
+            v.a(item.link_href) { v =>
+                v.class("hs-credit-link")
+                v.target_blank()
+                v.text(item.link_label)
+            }
+        }
+        v.p { v => v.class("hs-credit-changes"); v.text(item.changes) }
+    }
+}
+
+priv fn draw_credits_modal(mut v: web.View<AppMsg>) {
+    v.div { v =>
+        v.id("credits-modal")
+        v.class("hs-modal-backdrop")
+        v.role("dialog")
+        v.aria("modal", "true")
+        v.aria("labelledby", "credits-title")
+        v.on_click(.CloseModal)
+        v.div { v =>
+            v.class("hs-modal-card hs-credits-card")
+            v.on_click(.Noop)
+            v.header { v =>
+                v.class("hs-modal-header")
+                v.div { v =>
+                    v.class("hs-modal-title-group")
+                    v.span { v => v.class("lp-kicker"); v.text("THIRD-PARTY ATTRIBUTIONS & NOTICE") }
+                    v.h2 { v => v.class("hs-modal-title"); v.id("credits-title"); v.text("CREDITS & LICENSES") }
+                }
+                v.button { v =>
+                    v.type_attr("button")
+                    v.class("hs-modal-close")
+                    v.aria_label("Close credits modal")
+                    v.on_click(.CloseModal)
+                    v.text("Close")
+                }
+            }
+            v.div { v =>
+                v.class("hs-credits-notice")
+                v.text("HeavySim is an independent 3D browser tracking arena built with original code, custom 3D models, and freely licensed sound effects. Not affiliated with or endorsed by Valve Corporation.")
+            }
+            v.section { v =>
+                v.class("hs-credits-section")
+                v.h3 { v => v.class("hs-subhead"); v.text("Audio — Attribution Required (CC-BY 3.0)") }
+                v.ul { v =>
+                    v.class("hs-credit-list")
+                    draw_credit_item(CreditItemInfo {
+                        title: "Chaingun, pistol, rifle, shotgun shots",
+                        author: "by Michel Baradari (apollo-music.de)",
+                        badge: "CC-BY 3.0",
+                        badge_href: "https://creativecommons.org/licenses/by/3.0/",
+                        files: "minigun_fire.mp3, shotgun_fire.mp3",
+                        link_label: "OpenGameArt (shots.mp3)",
+                        link_href: "https://opengameart.org/content/chaingun-pistol-rifle-shotgun-shots",
+                        changes: "Trimmed chaingun and shotgun segments, normalized, looped, and pitch/gain-processed.",
+                    }, mut v)
+                    draw_credit_item(CreditItemInfo {
+                        title: "4 projectile launches",
+                        author: "by Michel Baradari",
+                        badge: "CC-BY 3.0",
+                        badge_href: "https://creativecommons.org/licenses/by/3.0/",
+                        files: "rocket_fire.mp3, grenade_fire.mp3",
+                        link_label: "OpenGameArt (la.mp3)",
+                        link_href: "https://opengameart.org/content/4-projectile-launches",
+                        changes: "Trimmed projectile launch segments, normalized, and converted to MP3.",
+                    }, mut v)
+                    draw_credit_item(CreditItemInfo {
+                        title: "2 High Quality Explosions",
+                        author: "by Michel Baradari",
+                        badge: "CC-BY 3.0",
+                        badge_href: "https://creativecommons.org/licenses/by/3.0/",
+                        files: "explosion.mp3",
+                        link_label: "OpenGameArt (exp.mp3)",
+                        link_href: "https://opengameart.org/content/2-high-quality-explosions",
+                        changes: "Extracted first explosion, normalized, faded, and converted to MP3.",
+                    }, mut v)
+                    draw_credit_item(CreditItemInfo {
+                        title: "Life Pickup (Yo Frankie!)",
+                        author: "by Blender Foundation (Yo Frankie! project)",
+                        badge: "CC-BY 3.0",
+                        badge_href: "https://creativecommons.org/licenses/by/3.0/",
+                        files: "medkit.mp3",
+                        link_label: "OpenGameArt (life_pickup_0.mp3)",
+                        link_href: "https://opengameart.org/content/life-pickup-yo-frankie",
+                        changes: "Trimmed, normalized, and converted to MP3.",
+                    }, mut v)
+                }
+            }
+            v.section { v =>
+                v.class("hs-credits-section")
+                v.h3 { v => v.class("hs-subhead"); v.text("Audio — Public Domain (CC0 1.0)") }
+                v.ul { v =>
+                    v.class("hs-credit-list")
+                    draw_credit_item(CreditItemInfo {
+                        title: "Generator (loop) & (defect) motor loop",
+                        author: "by YCbCr; qubodup",
+                        badge: "CC0 1.0",
+                        badge_href: "https://creativecommons.org/publicdomain/zero/1.0/",
+                        files: "minigun_spin.mp3, minigun_spinup.mp3, minigun_spindown.mp3",
+                        link_label: "OpenGameArt (CC0)",
+                        link_href: "https://opengameart.org/content/generator-loop",
+                        changes: "Pitch-shifted, layered, and swept for rotary spin-up/spin-down cues.",
+                    }, mut v)
+                    draw_credit_item(CreditItemInfo {
+                        title: "Catching fire & Fire Staff Sound Effects",
+                        author: "by themightyglider; LEGIT Audio",
+                        badge: "CC0 1.0",
+                        badge_href: "https://creativecommons.org/publicdomain/zero/1.0/",
+                        files: "flame_burst.mp3",
+                        link_label: "OpenGameArt (CC0)",
+                        link_href: "https://opengameart.org/content/catching-fire",
+                        changes: "Layered and trimmed to 1.3s.",
+                    }, mut v)
+                    draw_credit_item(CreditItemInfo {
+                        title: "Grunts of male death and pain",
+                        author: "by thebardofblasphemy",
+                        badge: "CC0 1.0",
+                        badge_href: "https://creativecommons.org/publicdomain/zero/1.0/",
+                        files: "voice_pain_1.mp3, voice_pain_2.mp3",
+                        link_label: "OpenGameArt (CC0)",
+                        link_href: "https://opengameart.org/content/grunts-male-death-and-pain",
+                        changes: "Extracted short grunt segments and normalized.",
+                    }, mut v)
+                    draw_credit_item(CreditItemInfo {
+                        title: "Aargh! (male screams / Freesound #173944)",
+                        author: "by JohnsonBrandEditing (via congusbongus OGA pack)",
+                        badge: "CC0 1.0",
+                        badge_href: "https://creativecommons.org/publicdomain/zero/1.0/",
+                        files: "voice_death_1.mp3, voice_death_2.mp3",
+                        link_label: "OpenGameArt (CC0)",
+                        link_href: "https://opengameart.org/content/aargh-male-screams",
+                        changes: "Extracted screams and normalized.",
+                    }, mut v)
+                    draw_credit_item(CreditItemInfo {
+                        title: "Pleasing Bell Sound Effect & Bell dings/chimes",
+                        author: "by Spring Spring; PWL",
+                        badge: "CC0 1.0",
+                        badge_href: "https://creativecommons.org/publicdomain/zero/1.0/",
+                        files: "hitsound.mp3, killsound.mp3",
+                        link_label: "OpenGameArt (CC0)",
+                        link_href: "https://opengameart.org/content/pleasing-bell-sound-effect",
+                        changes: "Trimmed, normalized, and converted to MP3.",
+                    }, mut v)
+                }
+            }
+            v.section { v =>
+                v.class("hs-credits-section")
+                v.h3 { v => v.class("hs-subhead"); v.text("Locomotion Motion Capture (CC-BY 4.0)") }
+                v.ul { v =>
+                    v.class("hs-credit-list")
+                    draw_credit_item(CreditItemInfo {
+                        title: "The 100STYLE Dataset (Real-Time Style Modelling of Human Locomotion, PACMCGIT 2022)",
+                        author: "by Ian Mason, Sebastian Starke, Taku Komura (BVH retarget by Daniel Holden / orangeduck)",
+                        badge: "CC-BY 4.0",
+                        badge_href: "https://creativecommons.org/licenses/by/4.0/",
+                        files: "run_fwd, run_back, run_left, run_right (Heavyset, Proud, Drunk, BentForward, Rushed, Neutral)",
+                        link_label: "ianxmason.com/100style",
+                        link_href: "https://www.ianxmason.com/100style/",
+                        changes: "Extracted in-place 2-step cycles and retargeted lower-body locomotion onto HeavySim rigs.",
+                    }, mut v)
+                }
+            }
+            v.section { v =>
+                v.class("hs-credits-section")
+                v.h3 { v => v.class("hs-subhead"); v.text("Engine & Runtime") }
+                v.p { v => v.class("hs-modal-note"); v.text("Powered by Pure Blood / WebAssembly, blood-web, WebGL2 and Web Audio.") }
+            }
+            v.div { v =>
+                v.class("hs-modal-footer")
+                v.button { v =>
+                    v.type_attr("button")
+                    v.class("tf2-btn tf2-btn-secondary hs-btn-sm")
+                    v.on_click(.CloseModal)
+                    v.text("Done")
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_stat_box(title: str, val: str, mut v: web.View<AppMsg>) {
+    v.div { v =>
+        v.class("go-stat-box")
+        v.span { v => v.class("go-stat-label"); v.text(title) }
+        v.span { v => v.class("go-stat-val"); v.text(val) }
+    }
+}
+
+priv fn draw_account_modal(s: AppState, mut v: web.View<AppMsg>) {
+    let logged_in = s.auth.authenticated
+    let name = active_display_name(s)
+    let title = if logged_in && !name.is_empty() { name } else { "Your callsign" }
+    let show_google = s.auth.google_enabled && !s.auth.has_google
+    let is_reg = s.auth_tab is .Register
+
+    v.div { v =>
+        v.id("account-modal")
+        v.class("hs-modal-backdrop")
+        v.role("dialog")
+        v.aria("modal", "true")
+        v.aria("labelledby", "account-title")
+        v.on_click(.CloseModal)
+        v.div { v =>
+            v.class("hs-modal-card")
+            v.on_click(.Noop)
+            v.header { v =>
+                v.class("hs-modal-header")
+                v.div { v =>
+                    v.class("hs-modal-title-group")
+                    v.span { v => v.class("overlay-kicker"); v.text("PLAYER IDENTITY") }
+                    v.h2 { v => v.class("hs-modal-title"); v.id("account-title"); v.text(title) }
+                }
+                v.button { v =>
+                    v.type_attr("button")
+                    v.class("hs-modal-close")
+                    v.on_click(.CloseModal)
+                    v.text("Close")
+                }
+            }
+            if !logged_in {
+                v.p { v =>
+                    v.class("hs-modal-note")
+                    v.id("name-note")
+                    v.text("Guests get a #xxxx tag. Sign in to claim your name and track career stats.")
+                }
+            }
+            v.form { v =>
+                v.class("hs-inline-form")
+                v.on_submit(.SubmitProfileName)
+                v.input { v =>
+                    v.class("hs-text-input")
+                    v.aria_label("Display name")
+                    v.placeholder("Display name")
+                    v.required(true)
+                    v.attr("minlength", "2")
+                    v.attr("maxlength", "20")
+                    v.value_prop(s.profile_name_input)
+                    v.on_input(.InputProfileName)
+                }
+                v.button { v =>
+                    v.type_attr("submit")
+                    v.class("tf2-btn tf2-btn-secondary hs-btn-sm")
+                    v.disabled(s.profile_name_busy)
+                    v.text("Save Name")
+                }
+            }
+            v.div { v =>
+                v.class("hs-form-status")
+                v.role("status")
+                v.text(s.profile_name_hint)
+            }
+            if show_google {
+                v.a("/api/auth/google/start?returnTo=%2F%23leaderboard") { v =>
+                    v.class("hs-google-btn")
+                    v.id("google")
+                    v.text(if logged_in { "Link Google account" } else { "Continue with Google" })
+                }
+            }
+            if logged_in {
+                let c = s.auth.career
+                v.div { v =>
+                    v.id("profile")
+                    v.div { v =>
+                        v.id("career")
+                        v.class("hs-stat-grid")
+                        draw_stat_box("Runs", "${c.games_played}", mut v)
+                        draw_stat_box("Best wave", "${c.best_wave}", mut v)
+                        draw_stat_box("Best score", format_int_commas(c.best_score), mut v)
+                        draw_stat_box("Kills", format_int_commas(c.total_kills), mut v)
+                        draw_stat_box("Damage", format_int_commas(c.total_damage), mut v)
+                        draw_stat_box("Accuracy", format_accuracy(c.avg_accuracy_pct), mut v)
+                        draw_stat_box("Best streak", "${c.best_streak}", mut v)
+                    }
+                    v.h3 { v => v.class("hs-subhead"); v.text("Recent Verified Runs") }
+                    v.div { v =>
+                        v.id("recent")
+                        v.class("hs-cp-list")
+                        for i in 0u64..s.auth.recent_runs.len() {
+                            let run = s.auth.recent_runs[i]
+                            v.button { v =>
+                                v.type_attr("button")
+                                v.class("hs-cp-row hs-cp-btn")
+                                v.on_click(.OpenRecentRun(i.to_u32()))
+                                v.span { v => v.class("is-gold"); v.text("Wave ${run.wave}") }
+                                v.text("${run.kills} kills")
+                                v.span { v => v.class("is-green"); v.text(format_accuracy(run.accuracy_pct)) }
+                                v.text("${format_int_commas(run.score)} pts")
+                                v.text(format_date_short(run.created_at))
+                            }
+                        }
+                    }
+                    v.div { v =>
+                        v.class("hs-modal-footer")
+                        v.button { v =>
+                            v.type_attr("button")
+                            v.id("logout")
+                            v.class("tf2-btn tf2-btn-secondary hs-btn-sm")
+                            v.disabled(s.auth_busy)
+                            v.on_click(.ClickLogout)
+                            v.text("Sign Out")
+                        }
+                    }
+                }
+            } else {
+                v.div { v =>
+                    v.id("sign-in")
+                    v.class("hs-panel-block")
+                    v.div { v =>
+                        v.class("hs-auth-tabs")
+                        v.button { v =>
+                            v.type_attr("button")
+                            v.class(if is_reg { "lb-pill-btn is-active" } else { "lb-pill-btn" })
+                            v.on_click(.SelectAuthTab(.Register))
+                            v.text("Create account")
+                        }
+                        v.button { v =>
+                            v.type_attr("button")
+                            v.class(if !is_reg { "lb-pill-btn is-active" } else { "lb-pill-btn" })
+                            v.on_click(.SelectAuthTab(.Login))
+                            v.text("Sign in")
+                        }
+                    }
+                    v.form { v =>
+                        v.id("auth")
+                        v.class("hs-auth-form")
+                        v.on_submit(.SubmitAuthForm)
+                        v.label { v =>
+                            v.class("hs-field")
+                            v.span { v => v.class("hs-field-label"); v.text("Username") }
+                            v.input { v =>
+                                v.class("hs-text-input")
+                                v.name_attr("username")
+                                v.required(true)
+                                v.attr("autocomplete", "username")
+                                v.attr("minlength", "3")
+                                v.attr("maxlength", "20")
+                                v.value_prop(s.auth_username)
+                                v.on_input(.InputAuthUsername)
+                            }
+                        }
+                        if is_reg {
+                            v.label { v =>
+                                v.class("hs-field")
+                                v.id("register-name")
+                                v.span { v => v.class("hs-field-label"); v.text("Display name (optional)") }
+                                v.input { v =>
+                                    v.class("hs-text-input")
+                                    v.name_attr("displayName")
+                                    v.attr("maxlength", "20")
+                                    v.value_prop(s.auth_display_name)
+                                    v.on_input(.InputAuthDisplayName)
+                                }
+                            }
+                        }
+                        v.label { v =>
+                            v.class("hs-field")
+                            v.span { v => v.class("hs-field-label"); v.text("Password") }
+                            v.input { v =>
+                                v.class("hs-text-input")
+                                v.name_attr("password")
+                                v.type_attr("password")
+                                v.required(true)
+                                v.attr("minlength", "6")
+                                v.attr("autocomplete", if is_reg { "new-password" } else { "current-password" })
+                                v.value_prop(s.auth_password)
+                                v.on_input(.InputAuthPassword)
+                            }
+                        }
+                        v.div { v =>
+                            v.id("challenge")
+                            if !s.auth.turnstile_site_key.is_empty() {
+                                v.data("sitekey", s.auth.turnstile_site_key)
+                                v.ignore_children()
+                                v.hook_src("heavysim-turnstile", "/arena-hook.js")
+                            }
+                        }
+                        v.button { v =>
+                            v.type_attr("submit")
+                            v.class("tf2-btn tf2-btn-primary hs-btn-sm")
+                            v.disabled(s.auth_busy)
+                            v.text(if is_reg { "Create account" } else { "Sign in" })
+                        }
+                    }
+                }
+            }
+            v.div { v =>
+                v.class("hs-form-status")
+                v.id("auth-status")
+                v.role("status")
+                v.text(s.auth_status)
+            }
+        }
+    }
+}
+
+priv fn draw_run_detail_modal(s: AppState, mut v: web.View<AppMsg>) {
+    let title = match s.detail_run {
+        .Some(run) => run.player_name.clone(),
+        .None => "Run stats",
+    }
+    v.div { v =>
+        v.id("run-detail-modal")
+        v.class("hs-modal-backdrop")
+        v.role("dialog")
+        v.aria("modal", "true")
+        v.aria("labelledby", "detail-title")
+        v.on_click(.CloseModal)
+        v.div { v =>
+            v.class("hs-modal-card")
+            v.on_click(.Noop)
+            v.header { v =>
+                v.class("hs-modal-header")
+                v.div { v =>
+                    v.class("hs-modal-title-group")
+                    v.span { v => v.class("overlay-kicker"); v.text("VERIFIED ARENA RUN") }
+                    v.h2 { v => v.class("hs-modal-title"); v.id("detail-title"); v.text(title) }
+                }
+                v.button { v =>
+                    v.type_attr("button")
+                    v.class("hs-modal-close")
+                    v.on_click(.CloseModal)
+                    v.text("Close")
+                }
+            }
+            v.div { v =>
+                v.id("telemetry")
+                v.aria("live", "polite")
+                if s.detail_loading {
+                    v.text("Loading…")
+                } else if !s.detail_error.is_empty() {
+                    v.div { v => v.class("hs-modal-error"); v.text(s.detail_error) }
+                } else if s.detail_run is .Some(run) {
+                    v.div { v =>
+                        v.class("hs-run-meta")
+                        v.span { v => v.text(if run.is_account { "ACCOUNT" } else { "GUEST" }) }
+                        v.span { v => v.text(format_date_short(run.created_at)) }
+                    }
+                    v.div { v =>
+                        v.class("hs-stat-grid")
+                        draw_stat_box("Wave", "${run.wave}", mut v)
+                        draw_stat_box("Score", format_int_commas(run.score), mut v)
+                        draw_stat_box("Kills", "${run.kills}", mut v)
+                        draw_stat_box("Damage", format_int_commas(run.total_damage), mut v)
+                        draw_stat_box("Accuracy", format_accuracy(run.accuracy_pct), mut v)
+                        draw_stat_box("Best streak", "${run.best_streak}", mut v)
+                        draw_stat_box("DPS", format_int_commas(run.avg_dps), mut v)
+                        draw_stat_box("Time", format_duration(run.duration_sec), mut v)
+                    }
+                    v.div { v =>
+                        v.class("hs-modal-note")
+                        v.text("${format_int_commas(run.shots_hit)} hits / ${format_int_commas(run.shots_fired)} shots")
+                    }
+                    if !run.checkpoints.is_empty() {
+                        v.h3 { v => v.class("hs-subhead"); v.text("Wave Clear Timeline") }
+                        v.div { v =>
+                            v.class("hs-cp-list")
+                            for i in 0u64..run.checkpoints.len() {
+                                let cp = run.checkpoints[i]
+                                v.div { v =>
+                                    v.class("hs-cp-row")
+                                    v.span { v => v.class("is-gold"); v.text("Wave ${cp.wave}") }
+                                    v.text(format_duration(cp.elapsed_sec))
+                                    v.text("${cp.kills} kills")
+                                    v.text("${format_int_commas(cp.damage)} dmg")
+                                    v.span { v => v.class("is-green"); v.text("${cp.shots_hit}/${cp.shots_fired} hits") }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_modals(s: AppState, mut v: web.View<AppMsg>) {
+    match s.modal {
+        .None => (),
+        .Credits => draw_credits_modal(mut v),
+        .Account => draw_account_modal(s, mut v),
+        .RunDetail => draw_run_detail_modal(s, mut v),
+    }
+}

@@ -1,0 +1,750 @@
+/// SSR HTML rendering, `mount_ops`, `resume_ops`, and keyed `Reconciler<Msg>` with
+/// revision-stamp (`rev`) subtree memoization.
+namespace web
+
+/// Pre-indexed adjacency over one `View<Msg>` (CSR linked lists) so every diff/render pass is O(N).
+priv struct DiffIndex {
+    priv first_child: Vec<u64>
+    priv next_sib: Vec<u64>
+    priv first_attr: Vec<u64>
+    priv next_attr: Vec<u64>
+    priv first_bind: Vec<u64>
+    priv next_bind: Vec<u64>
+    priv none: u64
+}
+
+/// Renders a `View<Msg>` to an escaped HTML string.
+pub fn View.render_html<Msg>(v: View<Msg>, mode: HtmlMode) -> str {
+    let out = std.bytes.Bytes.new()
+    let idx = diff_build_index(v)
+    render_children_idx(v, idx, ROOT_ID, "", false, mode, mut out)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Emits a full `BWOP` v1 mount batch (for pure SPA mode).
+pub fn View.mount_ops<Msg>(v: View<Msg>, mut ops: OpBuf) {
+    ops.clear_root()
+    for i in 0..v.nodes.len() {
+        let n = v.nodes[i]
+        emit_create_node(n, n.id, mut ops)
+    }
+    for i in 0..v.attrs.len() {
+        let a = v.attrs[i]
+        if !a.is_prop { emit_attr(a, a.node, mut ops) }
+    }
+    for i in 0..v.bindings.len() {
+        let b = v.bindings[i]
+        ops.bind_event(b.node, b.kind, i.to_u32())
+    }
+    for i in 0..v.nodes.len() {
+        let n = v.nodes[i]
+        ops.append(n.parent, n.id)
+    }
+    // Emit live DOM props after appending children so `<select>.value` sees its `<option>`s.
+    for i in 0..v.attrs.len() {
+        let a = v.attrs[i]
+        if a.is_prop { emit_attr(a, a.node, mut ops) }
+    }
+}
+
+/// Emits a `BWOP` v1 resume batch adopting SSR-rendered `[data-b]` nodes without recreating them.
+/// Descendants of `ignore_children` elements are left unadopted for external JS widgets.
+pub fn View.resume_ops<Msg>(v: View<Msg>, mut ops: OpBuf) {
+    let max_id: u64 = 0u64
+    for i in 0..v.nodes.len() {
+        let id = v.nodes[i].id.to_u64()
+        if id > max_id { max_id = id }
+    }
+    let skip_kids: Vec<bool> = Vec.with_capacity<bool>(max_id + 1u64)
+    let skipped: Vec<bool> = Vec.with_capacity<bool>(max_id + 1u64)
+    for _ in 0..(max_id + 1u64) {
+        skip_kids.push(false)
+        skipped.push(false)
+    }
+    for i in 0..v.nodes.len() {
+        let n = v.nodes[i]
+        let id = n.id.to_u64()
+        let pid = n.parent.to_u64()
+        if pid <= max_id && skip_kids[pid] {
+            skipped[id] = true
+            skip_kids[id] = true
+        } else {
+            ops.adopt(n.id)
+            if n.ignore_children { skip_kids[id] = true }
+        }
+    }
+    for i in 0..v.bindings.len() {
+        let b = v.bindings[i]
+        let nid = b.node.to_u64()
+        if nid <= max_id && skipped[nid] { continue }
+        ops.bind_event(b.node, b.kind, i.to_u32())
+    }
+}
+
+/// Marks a binding with no live slot, or a slot with no live binding.
+priv const DIFF_NO_SLOT: u32 = 0xffff_ffffu32
+
+/// Stateful, `std.Storable` keyed reconciler preserving live DOM node IDs across updates.
+///
+/// Event slots are stable too: a handler keeps the slot the browser already holds however much
+/// `current.bindings` shifts, so resolve incoming slots with `binding_index`, never by indexing
+/// `current.bindings` directly.
+pub struct Reconciler<Msg> {
+    pub current: View<Msg>
+    pub dom_ids: Vec<u32>
+    priv next_dom_id: u32
+    /// Index in `current.bindings` -> slot.
+    priv bind_slots: Vec<u32>
+    /// Slot -> index in `current.bindings`, or `DIFF_NO_SLOT` when free.
+    priv slot_binds: Vec<u32>
+    priv free_slots: Vec<u32>
+}
+
+/// Mutable output of one reconcile pass, indexed like the next view's `nodes` and `bindings`.
+priv struct DiffState {
+    priv ids: Vec<u32>
+    priv next_id: u32
+    priv slots: Vec<u32>
+    priv next_slot: u32
+    priv free_slots: Vec<u32>
+    priv sync_controlled: bool
+}
+
+pub fn Reconciler.new<Msg>() -> Reconciler<Msg> {
+    Reconciler {
+        current: View.new<Msg>(),
+        dom_ids: [],
+        next_dom_id: 1u32,
+        bind_slots: [],
+        slot_binds: [],
+        free_slots: [],
+    }
+}
+
+pub fn Reconciler.mount<Msg>(mut r: Reconciler<Msg>, move next: View<Msg>, mut ops: OpBuf) {
+    next.mount_ops(mut ops)
+    r.track_fresh(move next)
+}
+
+pub fn Reconciler.resume<Msg>(mut r: Reconciler<Msg>, move next: View<Msg>, mut ops: OpBuf) {
+    next.resume_ops(mut ops)
+    r.track_fresh(move next)
+}
+
+/// Adopts the server-rendered `ssr` tree, then patches it to `next` in the same batch. Controlled
+/// props are sent only where the two views differ, so text typed before the island booted survives.
+pub fn Reconciler.resume_from<Msg>(mut r: Reconciler<Msg>, move ssr: View<Msg>, move next: View<Msg>, mut ops: OpBuf) {
+    r.resume(move ssr, mut ops)
+    r.patch(move next, false, mut ops)
+}
+
+pub fn Reconciler.update<Msg>(mut r: Reconciler<Msg>, move next: View<Msg>, mut ops: OpBuf) {
+    r.patch(move next, true, mut ops)
+}
+
+/// Resolves an event slot sent by the browser to its index in `current.bindings`.
+/// Returns `None` once the handler is gone.
+pub fn Reconciler.binding_index<Msg>(r: Reconciler<Msg>, slot_id: u32) -> Option<u64> {
+    let slot = slot_id.to_u64()
+    if slot >= r.slot_binds.len() { return .None }
+    let idx = r.slot_binds[slot]
+    if idx == DIFF_NO_SLOT { .None } else { .Some(idx.to_u64()) }
+}
+
+/// Records a view the browser has just mounted or adopted as is (slot == binding index).
+priv fn Reconciler.track_fresh<Msg>(mut r: Reconciler<Msg>, move next: View<Msg>) {
+    r.dom_ids.clear()
+    let max_id: u32 = 0u32
+    for i in 0..next.nodes.len() {
+        let id = next.nodes[i].id
+        r.dom_ids.push(id)
+        if id > max_id { max_id = id }
+    }
+    r.next_dom_id = max_id + 1u32
+    r.bind_slots.clear()
+    for i in 0..next.bindings.len() { r.bind_slots.push(i.to_u32()) }
+    r.index_slots(next.bindings.len())
+    r.current = move next
+}
+
+priv fn Reconciler.patch<Msg>(mut r: Reconciler<Msg>, move next: View<Msg>, sync_controlled: bool, mut ops: OpBuf) {
+    let free_slots = std.mem.replace(mut r.free_slots, [])
+    let st = diff_new_state(next, r.next_dom_id, r.slot_binds.len().to_u32(), move free_slots, sync_controlled)
+    let pidx = diff_build_index(r.current)
+    let nidx = diff_build_index(next)
+    reconcile_children(r.current, pidx, r.dom_ids, r.bind_slots, next, nidx, mut st, ROOT_ID, ROOT_ID, ROOT_ID, mut ops)
+    let DiffState { ids, next_id, slots, next_slot, .. } = st
+    r.next_dom_id = next_id
+    r.dom_ids = move ids
+    r.bind_slots = move slots
+    r.index_slots(next_slot.to_u64())
+    r.current = move next
+}
+
+/// Rebuilds the slot -> binding table and the free list from `bind_slots`. Slots dropped by an
+/// update become free only here, after its ops are encoded, so one batch never reuses a slot it freed.
+priv fn Reconciler.index_slots<Msg>(mut r: Reconciler<Msg>, count: u64) {
+    r.slot_binds.clear()
+    for _ in 0..count { r.slot_binds.push(DIFF_NO_SLOT) }
+    for i in 0..r.bind_slots.len() {
+        let slot = r.bind_slots[i]
+        if slot != DIFF_NO_SLOT { r.slot_binds[slot.to_u64()] = i.to_u32() }
+    }
+    r.free_slots.clear()
+    let s: u64 = count
+    while s > 0u64 {
+        s -= 1u64
+        if r.slot_binds[s] == DIFF_NO_SLOT { r.free_slots.push(s.to_u32()) }
+    }
+}
+
+priv fn diff_new_state<Msg>(
+    next: View<Msg>,
+    next_id: u32,
+    next_slot: u32,
+    move free_slots: Vec<u32>,
+    sync_controlled: bool,
+) -> DiffState {
+    let ids: Vec<u32> = Vec.with_capacity<u32>(next.nodes.len())
+    for _ in 0..next.nodes.len() { ids.push(0u32) }
+    let slots: Vec<u32> = Vec.with_capacity<u32>(next.bindings.len())
+    for _ in 0..next.bindings.len() { slots.push(DIFF_NO_SLOT) }
+    DiffState { ids: move ids, next_id, slots: move slots, next_slot, free_slots: move free_slots, sync_controlled }
+}
+
+priv fn diff_alloc_slot(mut st: DiffState) -> u32 {
+    let fresh = st.next_slot
+    let slot = st.free_slots.pop() catch { NotFound { .. } => fresh }
+    if slot == fresh { st.next_slot += 1u32 }
+    slot
+}
+
+/// Stateless convenience diff between two `View<Msg>` snapshots (assumes `prev` node IDs are live DOM IDs
+/// and `prev` slots are binding indices). Kept handlers keep their `prev` slot and new ones are numbered
+/// after them, so use `Reconciler` when events must be resolved afterwards.
+pub fn diff<Msg>(prev: View<Msg>, next: View<Msg>, mut ops: OpBuf) {
+    let prev_ids: Vec<u32> = Vec.with_capacity<u32>(prev.nodes.len())
+    let max_id: u32 = 0u32
+    for i in 0..prev.nodes.len() {
+        let id = prev.nodes[i].id
+        prev_ids.push(id)
+        if id > max_id { max_id = id }
+    }
+    let prev_slots: Vec<u32> = Vec.with_capacity<u32>(prev.bindings.len())
+    for i in 0..prev.bindings.len() { prev_slots.push(i.to_u32()) }
+    let pidx = diff_build_index(prev)
+    let nidx = diff_build_index(next)
+    let st = diff_new_state(next, max_id + 1u32, prev.bindings.len().to_u32(), [], true)
+    reconcile_children(prev, pidx, prev_ids, prev_slots, next, nidx, mut st, ROOT_ID, ROOT_ID, ROOT_ID, mut ops)
+}
+
+priv fn diff_build_index<Msg>(v: View<Msg>) -> DiffIndex {
+    let max_id: u64 = 0u64
+    for i in 0..v.nodes.len() {
+        let id = v.nodes[i].id.to_u64()
+        if id > max_id { max_id = id }
+    }
+    let count: u64 = max_id + 1u64
+    let none: u64 = std.u64.MAX
+
+    let first_child: Vec<u64> = Vec.with_capacity<u64>(count)
+    let last_child: Vec<u64> = Vec.with_capacity<u64>(count)
+    for _ in 0..count {
+        first_child.push(none)
+        last_child.push(none)
+    }
+    let next_sib: Vec<u64> = Vec.with_capacity<u64>(v.nodes.len())
+    for _ in 0..v.nodes.len() { next_sib.push(none) }
+    for i in 0..v.nodes.len() {
+        let parent: u64 = v.nodes[i].parent.to_u64()
+        if parent >= count { continue }
+        if first_child[parent] == none {
+            first_child[parent] = i
+        } else {
+            let lc: u64 = last_child[parent]
+            next_sib[lc] = i
+        }
+        last_child[parent] = i
+    }
+
+    let first_attr: Vec<u64> = Vec.with_capacity<u64>(count)
+    let last_attr: Vec<u64> = Vec.with_capacity<u64>(count)
+    for _ in 0..count {
+        first_attr.push(none)
+        last_attr.push(none)
+    }
+    let next_attr: Vec<u64> = Vec.with_capacity<u64>(v.attrs.len())
+    for _ in 0..v.attrs.len() { next_attr.push(none) }
+    for i in 0..v.attrs.len() {
+        let node: u64 = v.attrs[i].node.to_u64()
+        if node >= count { continue }
+        if first_attr[node] == none {
+            first_attr[node] = i
+        } else {
+            let la: u64 = last_attr[node]
+            next_attr[la] = i
+        }
+        last_attr[node] = i
+    }
+
+    let first_bind: Vec<u64> = Vec.with_capacity<u64>(count)
+    let last_bind: Vec<u64> = Vec.with_capacity<u64>(count)
+    for _ in 0..count {
+        first_bind.push(none)
+        last_bind.push(none)
+    }
+    let next_bind: Vec<u64> = Vec.with_capacity<u64>(v.bindings.len())
+    for _ in 0..v.bindings.len() { next_bind.push(none) }
+    for i in 0..v.bindings.len() {
+        let node: u64 = v.bindings[i].node.to_u64()
+        if node >= count { continue }
+        if first_bind[node] == none {
+            first_bind[node] = i
+        } else {
+            let lb: u64 = last_bind[node]
+            next_bind[lb] = i
+        }
+        last_bind[node] = i
+    }
+
+    DiffIndex {
+        first_child,
+        next_sib,
+        first_attr,
+        next_attr,
+        first_bind,
+        next_bind,
+        none,
+    }
+}
+
+priv fn emit_create_node(n: Node, did: u32, mut ops: OpBuf) {
+    match n.kind {
+        .Element => ops.create_el(did, n.value),
+        .Svg => ops.create_svg(did, n.value),
+        .Text => ops.create_text(did, n.value),
+        .RawHtml => {
+            ops.create_el(did, "span")
+            ops.set_html_trusted(did, n.value)
+        }
+    }
+}
+
+priv fn emit_attr(a: Attr, did: u32, mut ops: OpBuf) {
+    if a.is_prop {
+        if a.is_bool { ops.set_prop_bool(did, a.name, a.val == "1") }
+        else { ops.set_prop_str(did, a.name, a.val) }
+    } else if a.is_bool {
+        ops.set_bool_attr(did, a.name)
+    } else {
+        ops.set_attr(did, a.name, a.val)
+    }
+}
+
+priv fn same_node_shape(a: Node, b: Node) -> bool {
+    if a.kind != b.kind { return false }
+    match a.kind {
+        .Element | .Svg => a.value == b.value,
+        .Text | .RawHtml => true,
+    }
+}
+
+priv fn diff_children_of(idx: DiffIndex, parent: u32) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let ci: u64 = idx.first_child[parent.to_u64()]
+    while ci != idx.none {
+        out.push(ci)
+        ci = idx.next_sib[ci]
+    }
+    out
+}
+
+priv fn create_subtree<Msg>(next: View<Msg>, idx: DiffIndex, ni: u64, mut st: DiffState, mut ops: OpBuf) -> u32 {
+    let n = next.nodes[ni]
+    let did = st.next_id
+    st.next_id += 1u32
+    st.ids[ni] = did
+    emit_create_node(n, did, mut ops)
+    let ai: u64 = idx.first_attr[n.id.to_u64()]
+    while ai != idx.none {
+        if !next.attrs[ai].is_prop { emit_attr(next.attrs[ai], did, mut ops) }
+        ai = idx.next_attr[ai]
+    }
+    let bi: u64 = idx.first_bind[n.id.to_u64()]
+    while bi != idx.none {
+        let slot = diff_alloc_slot(mut st)
+        st.slots[bi] = slot
+        ops.bind_event(did, next.bindings[bi].kind, slot)
+        bi = idx.next_bind[bi]
+    }
+    if n.kind is .Element || n.kind is .Svg {
+        let ci: u64 = idx.first_child[n.id.to_u64()]
+        while ci != idx.none {
+            let cdid = create_subtree(next, idx, ci, mut st, mut ops)
+            ops.append(did, cdid)
+            ci = idx.next_sib[ci]
+        }
+    }
+    let pi: u64 = idx.first_attr[n.id.to_u64()]
+    while pi != idx.none {
+        if next.attrs[pi].is_prop { emit_attr(next.attrs[pi], did, mut ops) }
+        pi = idx.next_attr[pi]
+    }
+    did
+}
+
+/// Live DOM properties the user can change behind the view's back. They are re-sent on every update
+/// so the DOM snaps back when a reducer rejects an edit; `blood-dom.js` skips the write when in sync.
+priv fn diff_is_controlled(a: Attr) -> bool {
+    a.is_prop && (a.name == "value" || a.name == "checked" || a.name == "selected")
+}
+
+priv fn diff_node_attrs<Msg>(
+    prev: View<Msg>,
+    pidx: DiffIndex,
+    pid: u32,
+    next: View<Msg>,
+    nidx: DiffIndex,
+    nid: u32,
+    did: u32,
+    sync_controlled: bool,
+    mut ops: OpBuf,
+) {
+    let ai: u64 = pidx.first_attr[pid.to_u64()]
+    while ai != pidx.none {
+        let pa = prev.attrs[ai]
+        if !diff_attr_exists(next, nidx, nid, pa.name, pa.is_prop) {
+            if pa.is_prop && pa.is_bool {
+                ops.set_prop_bool(did, pa.name, false)
+            } else if !pa.is_prop {
+                ops.remove_attr(did, pa.name)
+            }
+        }
+        ai = pidx.next_attr[ai]
+    }
+    let aj: u64 = nidx.first_attr[nid.to_u64()]
+    while aj != nidx.none {
+        let na = next.attrs[aj]
+        if (sync_controlled && diff_is_controlled(na)) || !diff_attr_same(prev, pidx, pid, na) {
+            emit_attr(na, did, mut ops)
+        }
+        aj = nidx.next_attr[aj]
+    }
+}
+
+priv fn diff_attr_exists<Msg>(v: View<Msg>, idx: DiffIndex, nid: u32, name: str, is_prop: bool) -> bool {
+    let ai: u64 = idx.first_attr[nid.to_u64()]
+    while ai != idx.none {
+        let a = v.attrs[ai]
+        if a.is_prop == is_prop && a.name == name { return true }
+        ai = idx.next_attr[ai]
+    }
+    false
+}
+
+priv fn diff_attr_same<Msg>(v: View<Msg>, idx: DiffIndex, nid: u32, want: Attr) -> bool {
+    let ai: u64 = idx.first_attr[nid.to_u64()]
+    while ai != idx.none {
+        let a = v.attrs[ai]
+        if a.is_prop == want.is_prop && a.is_bool == want.is_bool && a.name == want.name {
+            return a.val == want.val
+        }
+        ai = idx.next_attr[ai]
+    }
+    false
+}
+
+priv fn diff_node_bindings<Msg>(
+    prev: View<Msg>,
+    pidx: DiffIndex,
+    prev_slots: Vec<u32>,
+    pid: u32,
+    next: View<Msg>,
+    nidx: DiffIndex,
+    nid: u32,
+    did: u32,
+    mut st: DiffState,
+    mut ops: OpBuf,
+) {
+    let bi: u64 = pidx.first_bind[pid.to_u64()]
+    while bi != pidx.none {
+        let kind = prev.bindings[bi].kind
+        if diff_live_binding(next, nidx, nid, kind) == nidx.none { ops.unbind_event(did, kind) }
+        bi = pidx.next_bind[bi]
+    }
+    let bj: u64 = nidx.first_bind[nid.to_u64()]
+    while bj != nidx.none {
+        let kind = next.bindings[bj].kind
+        if diff_live_binding(next, nidx, nid, kind) == bj {
+            let pb = diff_live_binding(prev, pidx, pid, kind)
+            if pb == pidx.none {
+                let slot = diff_alloc_slot(mut st)
+                st.slots[bj] = slot
+                ops.bind_event(did, kind, slot)
+            } else {
+                st.slots[bj] = prev_slots[pb]
+            }
+        }
+        bj = nidx.next_bind[bj]
+    }
+}
+
+/// Index of the binding that handles `kind` on node `nid`, or `idx.none`.
+/// The browser keeps one slot per kind, so the last binding wins.
+priv fn diff_live_binding<Msg>(v: View<Msg>, idx: DiffIndex, nid: u32, kind: u8) -> u64 {
+    let live: u64 = idx.none
+    let bi: u64 = idx.first_bind[nid.to_u64()]
+    while bi != idx.none {
+        if v.bindings[bi].kind == kind { live = bi }
+        bi = idx.next_bind[bi]
+    }
+    live
+}
+
+/// Copies live DOM IDs and handler slots across a revision-memoized subtree without diffing text/attrs.
+priv fn carry_memo_subtree<Msg>(
+    prev: View<Msg>,
+    pidx: DiffIndex,
+    prev_ids: Vec<u32>,
+    prev_slots: Vec<u32>,
+    next: View<Msg>,
+    nidx: DiffIndex,
+    mut st: DiffState,
+    pi: u64,
+    ni: u64,
+    mut ops: OpBuf,
+) -> bool {
+    let pn = prev.nodes[pi]
+    let nn = next.nodes[ni]
+    let did = prev_ids[pi]
+    st.ids[ni] = did
+    diff_node_bindings(prev, pidx, prev_slots, pn.id, next, nidx, nn.id, did, mut st, mut ops)
+    let pk = diff_children_of(pidx, pn.id)
+    let nk = diff_children_of(nidx, nn.id)
+    if pk.len() != nk.len() { return false }
+    for i in 0..pk.len() {
+        if !carry_memo_subtree(prev, pidx, prev_ids, prev_slots, next, nidx, mut st, pk[i], nk[i], mut ops) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn reconcile_children<Msg>(
+    prev: View<Msg>,
+    pidx: DiffIndex,
+    prev_ids: Vec<u32>,
+    prev_slots: Vec<u32>,
+    next: View<Msg>,
+    nidx: DiffIndex,
+    mut st: DiffState,
+    prev_parent: u32,
+    next_parent: u32,
+    parent_did: u32,
+    mut ops: OpBuf,
+) {
+    let pk = diff_children_of(pidx, prev_parent)
+    let nk = diff_children_of(nidx, next_parent)
+    let plen = pk.len()
+    let nlen = nk.len()
+
+    let p_used: Vec<bool> = Vec.with_capacity<bool>(plen)
+    for _ in 0..plen { p_used.push(false) }
+
+    // For keyed lists > 8 children, build a key -> prev child index map once (O(N) matching).
+    let key_map = Map.new<str, u64>()
+    let use_keys: bool = false
+    if plen > 8u64 {
+        let unique: bool = true
+        for i in 0..plen {
+            let k = prev.nodes[pk[i]].key
+            if !k.is_empty() {
+                if key_map.contains(k) {
+                    unique = false
+                    break
+                }
+                key_map.insert(k.clone(), i)
+                use_keys = true
+            }
+        }
+        if !unique { use_keys = false }
+    }
+
+    // For each `j` in `0..nlen`, matched index in `pk`, or `plen` if newly created.
+    let matched: Vec<u64> = Vec.with_capacity<u64>(nlen)
+    let unkeyed_cursor: u64 = 0u64
+
+    for j in 0..nlen {
+        let nn = next.nodes[nk[j]]
+        let found: u64 = plen
+        if !nn.key.is_empty() {
+            if use_keys {
+                match key_map.lookup(nn.key) {
+                    .Some(mi) => {
+                        if !p_used[mi] && same_node_shape(prev.nodes[pk[mi]], nn) {
+                            found = mi
+                        }
+                    }
+                    .None => { found = plen }
+                }
+            } else {
+                for i in 0..plen {
+                    if !p_used[i] {
+                        let pn = prev.nodes[pk[i]]
+                        if pn.key == nn.key && same_node_shape(pn, nn) {
+                            found = i
+                            break
+                        }
+                    }
+                }
+            }
+        } else {
+            while unkeyed_cursor < plen && (p_used[unkeyed_cursor] || !prev.nodes[pk[unkeyed_cursor]].key.is_empty()) {
+                unkeyed_cursor += 1u64
+            }
+            if unkeyed_cursor < plen {
+                let pn = prev.nodes[pk[unkeyed_cursor]]
+                if same_node_shape(pn, nn) {
+                    found = unkeyed_cursor
+                }
+                unkeyed_cursor += 1u64
+            }
+        }
+        if found < plen { p_used[found] = true }
+        matched.push(found)
+    }
+
+    // Remove unmatched previous children.
+    for i in 0..plen {
+        if !p_used[i] {
+            ops.remove(prev_ids[pk[i]])
+        }
+    }
+
+    // Patch matched children and create new ones.
+    for j in 0..nlen {
+        let ni = nk[j]
+        let m = matched[j]
+        if m < plen {
+            let pi = pk[m]
+            let pn = prev.nodes[pi]
+            let nn = next.nodes[ni]
+            let did = prev_ids[pi]
+            st.ids[ni] = did
+            if pn.rev != 0u64 && pn.rev == nn.rev {
+                let ok = carry_memo_subtree(prev, pidx, prev_ids, prev_slots, next, nidx, mut st, pi, ni, mut ops)
+                if ok { continue }
+            }
+            match nn.kind {
+                .Text => { if pn.value != nn.value { ops.set_text(did, nn.value) } }
+                .RawHtml => { if pn.value != nn.value { ops.set_html_trusted(did, nn.value) } }
+                .Element | .Svg => {
+                    diff_node_attrs(prev, pidx, pn.id, next, nidx, nn.id, did, st.sync_controlled, mut ops)
+                    diff_node_bindings(prev, pidx, prev_slots, pn.id, next, nidx, nn.id, did, mut st, mut ops)
+                    if !nn.ignore_children {
+                        reconcile_children(prev, pidx, prev_ids, prev_slots, next, nidx, mut st, pn.id, nn.id, did, mut ops)
+                    }
+                }
+            }
+        } else {
+            let _ = create_subtree(next, nidx, ni, mut st, mut ops)
+        }
+    }
+
+    // Place new and out-of-order children right-to-left (0 move ops when already ordered).
+    let anchor: u32 = 0u32
+    let min_prev: u64 = plen
+    let k: u64 = nlen
+    while k > 0u64 {
+        k -= 1u64
+        let did = st.ids[nk[k]]
+        let m = matched[k]
+        let need_place = if m == plen {
+            true
+        } else if m > min_prev {
+            true
+        } else {
+            min_prev = m
+            false
+        }
+        if need_place {
+            if anchor == 0u32 { ops.append(parent_did, did) }
+            else { ops.insert_before(parent_did, did, anchor) }
+        }
+        anchor = did
+    }
+}
+
+priv fn render_children_idx<Msg>(
+    v: View<Msg>,
+    idx: DiffIndex,
+    parent: u32,
+    parent_tag: str,
+    in_svg: bool,
+    mode: HtmlMode,
+    mut out: std.bytes.Bytes,
+) {
+    let ci: u64 = idx.first_child[parent.to_u64()]
+    while ci != idx.none {
+        let n = v.nodes[ci]
+        match n.kind {
+            .RawHtml => {
+                if mode is .Resumable && !in_svg {
+                    out.push_str("<span data-b=\"")
+                    out.push_u64(n.id.to_u64())
+                    out.push_str("\">")
+                    out.push_str(n.value)
+                    out.push_str("</span>")
+                } else {
+                    out.push_str(n.value)
+                }
+            }
+            .Text => {
+                if mode is .Resumable && !is_raw_text_tag(parent_tag) {
+                    out.push_str("<!--b:")
+                    out.push_u64(n.id.to_u64())
+                    out.push_str("-->")
+                    push_escaped(mut out, n.value)
+                } else {
+                    push_escaped(mut out, n.value)
+                }
+            }
+            .Element | .Svg => {
+                out.push_byte('<')
+                out.push_str(n.value)
+                if mode is .Resumable {
+                    out.push_str(" data-b=\"")
+                    out.push_u64(n.id.to_u64())
+                    out.push_byte('"')
+                }
+                let ai: u64 = idx.first_attr[n.id.to_u64()]
+                while ai != idx.none {
+                    let a = v.attrs[ai]
+                    if a.is_bool {
+                        if !a.is_prop || a.val == "1" {
+                            out.push_byte(' ')
+                            out.push_str(a.name)
+                        }
+                    } else {
+                        out.push_byte(' ')
+                        out.push_str(a.name)
+                        out.push_str("=\"")
+                        push_escaped(mut out, a.val)
+                        out.push_byte('"')
+                    }
+                    ai = idx.next_attr[ai]
+                }
+                out.push_byte('>')
+                if !is_void_tag(n.value) {
+                    let child_svg = in_svg || (n.kind is .Svg)
+                    let child_mode = if n.ignore_children { HtmlMode.Static } else { mode }
+                    render_children_idx(v, idx, n.id, n.value, child_svg, child_mode, mut out)
+                    out.push_str("</")
+                    out.push_str(n.value)
+                    out.push_byte('>')
+                }
+            }
+        }
+        ci = idx.next_sib[ci]
+    }
+}

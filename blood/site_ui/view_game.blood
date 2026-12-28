@@ -1,0 +1,1087 @@
+namespace hs_site_ui
+
+priv fn draw_crosshair_svg(style: CrosshairStyle, mut v: web.View<AppMsg>) {
+    v.svg("0 0 48 48") { v =>
+        v.attr("fill", "none")
+        v.aria_hidden()
+        match style {
+            .Dot => {
+                v.svg_circle { v =>
+                    v.attr("cx", "24"); v.attr("cy", "24"); v.attr("r", "2.7"); v.attr("fill", "currentColor")
+                }
+            }
+            .Cross => {
+                v.svg_g { v =>
+                    v.attr("stroke", "currentColor")
+                    v.attr("stroke-width", "2.2")
+                    v.attr("stroke-linecap", "square")
+                    v.svg_line { v => v.attr("x1", "24"); v.attr("y1", "11"); v.attr("x2", "24"); v.attr("y2", "19") }
+                    v.svg_line { v => v.attr("x1", "24"); v.attr("y1", "29"); v.attr("x2", "24"); v.attr("y2", "37") }
+                    v.svg_line { v => v.attr("x1", "11"); v.attr("y1", "24"); v.attr("x2", "19"); v.attr("y2", "24") }
+                    v.svg_line { v => v.attr("x1", "29"); v.attr("y1", "24"); v.attr("x2", "37"); v.attr("y2", "24") }
+                }
+            }
+            .CircleDot => {
+                v.svg_circle { v =>
+                    v.attr("cx", "24"); v.attr("cy", "24"); v.attr("r", "10.5")
+                    v.attr("stroke", "currentColor"); v.attr("stroke-width", "1.9"); v.attr("opacity", "0.9")
+                }
+                v.svg_circle { v =>
+                    v.attr("cx", "24"); v.attr("cy", "24"); v.attr("r", "2.1"); v.attr("fill", "currentColor")
+                }
+            }
+            .Tf2Classic => {
+                v.svg_path_with("M 15.5 16.5 A 11.5 11.5 0 0 0 15.5 31.5") { v =>
+                    v.attr("stroke", "currentColor"); v.attr("stroke-width", "1.8")
+                    v.attr("stroke-linecap", "round"); v.attr("opacity", "0.88")
+                }
+                v.svg_path_with("M 32.5 16.5 A 11.5 11.5 0 0 1 32.5 31.5") { v =>
+                    v.attr("stroke", "currentColor"); v.attr("stroke-width", "1.8")
+                    v.attr("stroke-linecap", "round"); v.attr("opacity", "0.88")
+                }
+                v.svg_g { v =>
+                    v.attr("stroke", "currentColor")
+                    v.attr("stroke-width", "1.8")
+                    v.attr("stroke-linecap", "round")
+                    v.svg_line { v => v.attr("x1", "24"); v.attr("y1", "9"); v.attr("x2", "24"); v.attr("y2", "15") }
+                    v.svg_line { v => v.attr("x1", "24"); v.attr("y1", "33"); v.attr("x2", "24"); v.attr("y2", "39") }
+                    v.svg_line { v => v.attr("x1", "9"); v.attr("y1", "24"); v.attr("x2", "13.5"); v.attr("y2", "24") }
+                    v.svg_line { v => v.attr("x1", "34.5"); v.attr("y1", "24"); v.attr("x2", "39"); v.attr("y2", "24") }
+                }
+                v.svg_circle { v =>
+                    v.attr("cx", "24"); v.attr("cy", "24"); v.attr("r", "1.9"); v.attr("fill", "currentColor")
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_killfeed_icon(mut v: web.View<AppMsg>) {
+    v.span { v =>
+        v.class("kf-icon")
+        v.svg("0 0 64 26") { v =>
+            v.attr("fill", "currentColor")
+            v.aria_hidden()
+            v.svg_path("M5 10h9v-4h13v4h4v2h27v2H31v2h27v2H31v2h24v2H31v1h-5v-2h-7c-1.5 3-4 4.5-7 4.5S6.5 24 5.5 21H3v-5h2v-6zm11-2v2h9V8h-9z")
+            v.svg_rect { v => v.attr("x", "44"); v.attr("y", "10"); v.attr("width", "3"); v.attr("height", "12"); v.attr("rx", "1") }
+            v.svg_rect { v => v.attr("x", "55"); v.attr("y", "10"); v.attr("width", "3"); v.attr("height", "12"); v.attr("rx", "1") }
+        }
+    }
+}
+
+priv fn draw_dmg_arc(ind: DamageIndicator, mut v: web.View<AppMsg>) {
+    let rad = format_fixed_4_trim(ind.angle_rad)
+    let op = format_fixed_2(ind.alpha)
+    v.div { v =>
+        v.class("hud-dmg-arc")
+        v.style_attr("transform:rotate(${rad}rad);opacity:$op")
+        v.svg("0 0 260 260") { v =>
+            v.attr("fill", "none")
+            v.aria_hidden()
+            v.svg_path_with("M 88 20 A 116 116 0 0 1 172 20") { v =>
+                v.attr("stroke", "#ef3b2d"); v.attr("stroke-width", "11"); v.attr("stroke-linecap", "round")
+            }
+            v.svg_path_with("M 98 24 A 110 110 0 0 1 162 24") { v =>
+                v.attr("stroke", "#ff9a8a"); v.attr("stroke-width", "3.5"); v.attr("stroke-linecap", "round"); v.attr("opacity", "0.85")
+            }
+        }
+    }
+}
+
+priv fn draw_hud_gameplay(s: AppState, mut v: web.View<AppMsg>) {
+    let h = s.hud
+    let gp_cls = if s.mode is .Menu { "hud-gameplay is-hidden" } else { "hud-gameplay" }
+    let fps_cls = if h.fps_level == 2u32 {
+        "hud-telemetry-val is-fps is-bad"
+    } else if h.fps_level == 1u32 {
+        "hud-telemetry-val is-fps is-warn"
+    } else {
+        "hud-telemetry-val is-fps"
+    }
+    let fps_txt = if h.fps > 0i64 { "${h.fps}" } else { "--" }
+    let raw_fallback = match s.input_raw { .Some(false) => true, _ => false }
+    let raw_pill_txt = if raw_fallback { "STANDARD INPUT" } else { "RAW INPUT" }
+    let raw_pill_cls = if raw_fallback { "hud-raw-pill is-fallback" } else { "hud-raw-pill" }
+
+    let overheal = h.hp > h.max_hp
+    let low_hp = h.hp * 3i64 < h.max_hp
+    let hp_panel_cls = if low_hp {
+        "hud-bottom-left is-low"
+    } else if overheal {
+        "hud-bottom-left is-overheal"
+    } else {
+        "hud-bottom-left"
+    }
+    let hp_scale = if h.max_hp > 0i64 {
+        clamp_f64(h.hp.to_f64() / h.max_hp.to_f64(), 0.0, 1.0)
+    } else {
+        0.0
+    }
+    let hp_scale_str = format_fixed_4_trim(hp_scale)
+    let hp_max_txt = if overheal { "/${h.overheal_max}" } else { "/${h.max_hp}" }
+
+    let medkits_buf = std.bytes.Bytes.new()
+    if !h.medkit_ready.is_empty() {
+        medkits_buf.push_str("KITS ")
+        for i in 0u64..h.medkit_ready.len() {
+            if i > 0u64 { medkits_buf.push_byte(' ') }
+            medkits_buf.push_str(if h.medkit_ready[i] { "✚" } else { "–" })
+        }
+    }
+    let medkits_txt = std.text.from_utf8_lossy(medkits_buf.view_of())
+
+    let spin_state_txt = if h.is_firing {
+        "FIRING"
+    } else if h.is_spun_up {
+        "SPUN UP"
+    } else if h.spin_progress > 0.001 {
+        "SPINNING"
+    } else {
+        "READY"
+    }
+    let spin_state_cls = if h.is_firing {
+        "spin-state-label is-spun is-firing"
+    } else if h.is_spun_up {
+        "spin-state-label is-spun"
+    } else {
+        "spin-state-label"
+    }
+    let ch_style_attr = "--ch-color:${s.settings.crosshair_color};--ch-size:${format_fixed_2(s.settings.crosshair_size)}"
+    let hit_op = if s.settings.show_hitmarker { format_fixed_2(h.hit_marker_alpha) } else { "0.00" }
+    let kill_op = if s.settings.show_hitmarker { format_fixed_2(h.kill_marker_alpha) } else { "0.00" }
+
+    v.div { v =>
+        v.id("hud")
+        v.class(gp_cls)
+
+        v.div { v =>
+            v.class("hud-flash")
+            v.style_attr("opacity:${format_fixed_2(h.damage_flash)}")
+        }
+
+        v.div { v =>
+            v.class("hud-dmg-layer")
+            for i in 0u64..h.damage_numbers.len() {
+                let dn = h.damage_numbers[i]
+                let px = std.f64.round(dn.x * s.viewport_w).to_i64()
+                let py = std.f64.round(dn.y * s.viewport_h).to_i64()
+                let op = format_fixed_2(dn.alpha)
+                v.span { v =>
+                    v.class(if dn.crit { "dmg-num is-big" } else { "dmg-num" })
+                    v.style_attr("opacity:$op;transform:translate3d(${px}px,${py}px,0) translate(-50%,-50%)")
+                    v.text("${dn.amount}")
+                }
+            }
+        }
+
+        v.div { v =>
+            v.class("hud-top-center")
+            v.div { v =>
+                v.class("hud-wave-bar")
+                v.div { v =>
+                    v.class("hud-stat-cell is-wave")
+                    v.span { v => v.class("hud-stat-label"); v.text("Wave") }
+                    v.span { v => v.class("hud-stat-value"); v.text("${h.wave}") }
+                }
+                v.div { v =>
+                    v.class("hud-stat-cell")
+                    v.span { v => v.class("hud-stat-label"); v.text("Enemies") }
+                    v.span { v => v.class("hud-stat-value"); v.text("${h.enemies_remaining}") }
+                }
+                v.div { v =>
+                    v.class("hud-stat-cell")
+                    v.span { v => v.class("hud-stat-label"); v.text("Score") }
+                    v.span { v => v.class("hud-stat-value"); v.text(format_int_commas(h.score)) }
+                }
+                v.div { v =>
+                    v.class("hud-stat-cell")
+                    v.span { v => v.class("hud-stat-label"); v.text("Streak") }
+                    v.span { v => v.class("hud-stat-value"); v.text("${h.streak}") }
+                }
+            }
+            v.div { v =>
+                v.class("hud-telemetry-bar")
+                v.div { v =>
+                    v.class("hud-telemetry-item")
+                    v.span { v => v.class("hud-telemetry-label"); v.text("FPS") }
+                    v.span { v => v.class(fps_cls); v.text(fps_txt) }
+                }
+                v.span { v => v.class("hud-telemetry-sep") }
+                v.div { v =>
+                    v.class("hud-telemetry-item")
+                    v.span { v => v.class("hud-telemetry-label"); v.text("Acc") }
+                    v.span { v => v.class("hud-telemetry-val is-acc"); v.text(format_accuracy(h.accuracy)) }
+                }
+                v.span { v => v.class("hud-telemetry-sep") }
+                v.div { v =>
+                    v.class("hud-telemetry-item")
+                    v.span { v => v.class("hud-telemetry-label"); v.text("DPS") }
+                    v.span { v => v.class("hud-telemetry-val is-dps"); v.text(format_int_commas(h.dps)) }
+                }
+                v.span { v => v.class("hud-telemetry-sep") }
+                v.span { v => v.class(raw_pill_cls); v.text(raw_pill_txt) }
+            }
+        }
+
+        v.div { v =>
+            v.class("hud-killfeed")
+            for i in 0u64..h.killfeed.len() {
+                let kf = h.killfeed[i]
+                let row_cls = if kf.killer != "Heavy" { "kf-row is-visible is-enemy-kill" } else { "kf-row is-visible" }
+                v.div { v =>
+                    v.class(row_cls)
+                    v.title_attr(kf.weapon)
+                    v.span { v => v.class("kf-killer"); v.text(kf.killer) }
+                    draw_killfeed_icon(mut v)
+                    v.span { v => v.class("kf-victim"); v.text(kf.victim) }
+                }
+            }
+        }
+
+        v.div { v =>
+            v.class("hud-center")
+            v.div { v =>
+                v.class("hud-dmg-arcs")
+                for i in 0u64..h.damage_indicators.len() {
+                    draw_dmg_arc(h.damage_indicators[i], mut v)
+                }
+            }
+            v.div { v =>
+                v.class("hud-crosshair")
+                v.style_attr(ch_style_attr)
+                draw_crosshair_svg(s.settings.crosshair_style, mut v)
+            }
+            v.div { v =>
+                v.class("hud-hitmarker")
+                v.style_attr("opacity:$hit_op")
+                v.svg("0 0 42 42") { v =>
+                    v.attr("fill", "none")
+                    v.aria_hidden()
+                    v.svg_g { v =>
+                        v.attr("stroke", "#ffffff"); v.attr("stroke-width", "2.4"); v.attr("stroke-linecap", "round")
+                        v.svg_line { v => v.attr("x1", "9"); v.attr("y1", "9"); v.attr("x2", "16"); v.attr("y2", "16") }
+                        v.svg_line { v => v.attr("x1", "33"); v.attr("y1", "9"); v.attr("x2", "26"); v.attr("y2", "16") }
+                        v.svg_line { v => v.attr("x1", "9"); v.attr("y1", "33"); v.attr("x2", "16"); v.attr("y2", "26") }
+                        v.svg_line { v => v.attr("x1", "33"); v.attr("y1", "33"); v.attr("x2", "26"); v.attr("y2", "26") }
+                    }
+                }
+            }
+            v.div { v =>
+                v.class("hud-hitmarker hud-hitmarker-kill")
+                v.style_attr("opacity:$kill_op")
+                v.svg("0 0 52 52") { v =>
+                    v.attr("fill", "none")
+                    v.aria_hidden()
+                    v.svg_g { v =>
+                        v.attr("stroke", "#f2c14e"); v.attr("stroke-width", "3.2"); v.attr("stroke-linecap", "round")
+                        v.svg_line { v => v.attr("x1", "9"); v.attr("y1", "9"); v.attr("x2", "19"); v.attr("y2", "19") }
+                        v.svg_line { v => v.attr("x1", "43"); v.attr("y1", "9"); v.attr("x2", "33"); v.attr("y2", "19") }
+                        v.svg_line { v => v.attr("x1", "9"); v.attr("y1", "43"); v.attr("x2", "19"); v.attr("y2", "33") }
+                        v.svg_line { v => v.attr("x1", "43"); v.attr("y1", "43"); v.attr("x2", "33"); v.attr("y2", "33") }
+                    }
+                }
+            }
+        }
+
+        v.div { v =>
+            v.class("hud-wave-banner")
+            v.style_attr("opacity:${format_fixed_2(h.wave_banner_alpha)}")
+            v.div { v => v.class("hud-wave-banner-title"); v.text(h.wave_banner_title) }
+            v.div { v => v.class("hud-wave-banner-sub"); v.text(h.wave_banner_sub) }
+        }
+
+        v.div { v =>
+            v.class(hp_panel_cls)
+            v.div { v =>
+                v.class("hp-cross-wrap")
+                v.div { v => v.class("hp-cross-aura") }
+                v.div { v =>
+                    v.class("hp-cross-shape")
+                    v.div { v =>
+                        v.class("hp-cross-fill")
+                        v.style_attr("transform:scaleY($hp_scale_str)")
+                    }
+                }
+                v.div { v =>
+                    v.class("hp-heal-plus")
+                    v.style_attr("opacity:${format_fixed_2(h.heal_flash)}")
+                    v.text("+")
+                }
+            }
+            v.div { v =>
+                v.class("hp-readout")
+                v.div { v =>
+                    v.class("hp-top-row")
+                    v.span { v => v.class("hp-number"); v.text("${h.hp}") }
+                    v.span { v => v.class("hp-max"); v.text(hp_max_txt) }
+                }
+                v.div { v =>
+                    v.class("hp-sub-row")
+                    v.span { v => v.text(medkits_txt) }
+                    v.span { v => v.text(if h.elapsed_sec > 0.0 { format_duration(h.elapsed_sec) } else { "" }) }
+                }
+            }
+        }
+
+        v.div { v =>
+            v.class("hud-bottom-right")
+            v.div { v =>
+                v.class(if h.is_firing { "ammo-card is-firing" } else { "ammo-card" })
+                v.div { v =>
+                    v.class("ammo-inf-block")
+                    v.span { v => v.class("ammo-inf-symbol"); v.text("∞") }
+                    v.span { v => v.class("ammo-weapon-name"); v.text("IRONCLAD") }
+                }
+                v.div { v =>
+                    v.class("spin-meters")
+                    v.div { v =>
+                        v.class("spin-header")
+                        v.span { v => v.text("MINIGUN") }
+                        v.span { v => v.class(spin_state_cls); v.text(spin_state_txt) }
+                    }
+                    v.div { v =>
+                        v.class("meter-row")
+                        v.div { v =>
+                            v.class("meter-label-row")
+                            v.span { v => v.text("Spin-Up") }
+                            v.span { v => v.text(format_percent(h.spin_progress)) }
+                        }
+                        v.div { v =>
+                            v.class("meter-track")
+                            v.div { v =>
+                                v.class("meter-fill meter-fill-spin")
+                                v.style_attr("transform:scaleX(${format_fixed_4_trim(h.spin_progress)})")
+                            }
+                        }
+                    }
+                    v.div { v =>
+                        v.class("meter-row")
+                        v.div { v =>
+                            v.class("meter-label-row")
+                            v.span { v => v.text("Acc / Dmg Ramp") }
+                            v.span { v => v.text(format_percent(h.heat)) }
+                        }
+                        v.div { v =>
+                            v.class("meter-track")
+                            v.div { v =>
+                                v.class("meter-fill meter-fill-heat")
+                                v.style_attr("transform:scaleX(${format_fixed_4_trim(h.heat)})")
+                            }
+                        }
+                    }
+                }
+            }
+            v.div { v =>
+                v.class("keybind-pill")
+                v.kbd { v => v.text("LMB") }
+                v.text(" Fire · ")
+                v.kbd { v => v.text("RMB") }
+                v.text(" Spin · ")
+                v.kbd { v => v.text("WASD") }
+                v.text(" Move · ")
+                v.kbd { v => v.text("Shift") }
+                v.text(" Walk · ")
+                v.kbd { v => v.text("Ctrl") }
+                v.text(" Crouch · ")
+                v.kbd { v => v.text("F11") }
+                v.text(" Fullscreen · ")
+                v.kbd { v => v.text("Esc") }
+                v.text(" Menu")
+            }
+        }
+    }
+}
+
+priv fn draw_preset_btn(label: str, active: bool, msg: AppMsg, mut v: web.View<AppMsg>) {
+    v.button { v =>
+        v.type_attr("button")
+        v.class(if active { "preset-btn is-active" } else { "preset-btn" })
+        v.aria("pressed", if active { "true" } else { "false" })
+        v.on_click(msg)
+        v.text(label)
+    }
+}
+
+priv fn draw_choice_btn(label: str, active: bool, msg: AppMsg, mut v: web.View<AppMsg>) {
+    v.button { v =>
+        v.type_attr("button")
+        v.class(if active { "ch-style-btn is-active" } else { "ch-style-btn" })
+        v.aria("pressed", if active { "true" } else { "false" })
+        v.on_click(msg)
+        v.text(label)
+    }
+}
+
+priv fn draw_swatch_btn(idx: u8, title: str, color: str, current: str, mut v: web.View<AppMsg>) {
+    let active = current == color
+    v.button { v =>
+        v.type_attr("button")
+        v.class(if active { "ch-swatch is-active" } else { "ch-swatch" })
+        v.title_attr(title)
+        v.aria_label(title)
+        v.aria("pressed", if active { "true" } else { "false" })
+        v.style_attr("background:$color")
+        v.on_click(.SetCrosshairColor(idx))
+    }
+}
+
+priv fn draw_pause_overlay(s: AppState, mut v: web.View<AppMsg>) {
+    let st = s.settings
+    let paused = s.mode is .Paused
+    let visible = (s.mode is .Menu) || paused
+    let overlay_cls = if visible { "hud-overlay is-visible" } else { "hud-overlay" }
+    let kicker = if paused { "ARENA PAUSED" } else { "SOURCE-COMPATIBLE 1:1 TRACKING ARENA" }
+    let raw_badge_txt = match s.input_raw {
+        .Some(true) => "RAW INPUT",
+        .Some(false) => "STANDARD INPUT",
+        .None => "Pointer lock on play",
+    }
+    let raw_badge_cls = match s.input_raw {
+        .Some(false) => "raw-badge is-fallback",
+        _ => "raw-badge",
+    }
+    let refresh_readout = if st.refresh_rate == "auto" { "Auto" } else { "${st.refresh_rate} Hz" }
+    let refresh_hint = if s.hud.detected_hz > 0u32 {
+        "Detected ${s.hud.detected_hz} Hz · Target ${s.hud.target_hz} Hz"
+    } else {
+        ""
+    }
+    let ch_style_attr = "--ch-color:${st.crosshair_color};--ch-size:${format_fixed_2(st.crosshair_size)}"
+
+    v.div { v =>
+        v.id("pause-overlay")
+        v.class(overlay_cls)
+        v.div { v =>
+            v.class("overlay-card")
+            v.div { v =>
+                v.class("overlay-header")
+                v.div { v =>
+                    v.class("overlay-title-group")
+                    v.span { v => v.class("overlay-kicker"); v.text(kicker) }
+                    v.h2 { v => v.class("overlay-title"); v.text("HEAVYSIM") }
+                    v.p { v =>
+                        v.class("overlay-subtitle")
+                        v.role("status")
+                        v.text(s.notice)
+                    }
+                }
+                v.div { v =>
+                    v.class("overlay-actions")
+                    v.button { v =>
+                        v.type_attr("button")
+                        v.class("tf2-btn tf2-btn-primary")
+                        v.hidden(!(s.mode is .Menu))
+                        v.disabled(s.pending_play)
+                        v.on_click(.LaunchPlay)
+                        v.text("PLAY")
+                    }
+                    v.button { v =>
+                        v.type_attr("button")
+                        v.class("tf2-btn tf2-btn-primary")
+                        v.hidden(!paused)
+                        v.disabled(s.pending_play)
+                        v.on_click(.PauseResume)
+                        v.text("RESUME")
+                    }
+                    v.button { v =>
+                        v.type_attr("button")
+                        v.class("tf2-btn tf2-btn-secondary")
+                        v.hidden(!paused)
+                        v.disabled(s.pending_play)
+                        v.on_click(.PauseRestart)
+                        v.text("RESTART")
+                    }
+                    v.button { v =>
+                        v.type_attr("button")
+                        v.class("tf2-btn tf2-btn-secondary")
+                        v.disabled(s.pending_play)
+                        v.on_click(.ReturnHome)
+                        v.text("HOME")
+                    }
+                }
+            }
+
+            v.div { v =>
+                v.class("settings-grid")
+                v.div { v =>
+                    v.class("settings-col")
+                    v.section { v =>
+                        v.class("settings-section")
+                        v.h2 { v =>
+                            v.class("section-heading")
+                            v.span { v => v.text("1:1 Source Aiming & Raw Input") }
+                        }
+
+                        v.div { v =>
+                            v.class("setting-row")
+                            v.div { v =>
+                                v.class("setting-label-line")
+                                v.label { v => v.attr("for", "tf2-sens-input"); v.text("Sensitivity") }
+                                v.div { v =>
+                                    v.class("preset-row")
+                                    draw_preset_btn("1.0", std.f64.abs(st.sensitivity - 1.0) < 0.001, .SetSensPreset(0u8), mut v)
+                                    draw_preset_btn("1.5", std.f64.abs(st.sensitivity - 1.5) < 0.001, .SetSensPreset(1u8), mut v)
+                                    draw_preset_btn("1.75", std.f64.abs(st.sensitivity - 1.75) < 0.001, .SetSensPreset(2u8), mut v)
+                                    draw_preset_btn("2.0", std.f64.abs(st.sensitivity - 2.0) < 0.001, .SetSensPreset(3u8), mut v)
+                                }
+                            }
+                            v.div { v =>
+                                v.class("sens-controls")
+                                v.input { v =>
+                                    v.id("tf2-sens-slider")
+                                    v.class("tf2-range")
+                                    v.aria_label("Sensitivity")
+                                    v.type_attr("range")
+                                    v.attr("min", "0.05")
+                                    v.attr("max", "30")
+                                    v.attr("step", "0.01")
+                                    v.value_prop(format_fixed_2(st.sensitivity))
+                                    v.on_input(.InputSensSlider)
+                                }
+                                v.input { v =>
+                                    v.id("tf2-sens-input")
+                                    v.class("tf2-num-input")
+                                    v.type_attr("number")
+                                    v.attr("min", "0.05")
+                                    v.attr("max", "30")
+                                    v.attr("step", "0.01")
+                                    v.value_prop(s.sens_input_text)
+                                    v.on_input(.InputSensNumber)
+                                    v.on_blur(.BlurSensNumber)
+                                }
+                            }
+                            v.div { v =>
+                                v.class("setting-label-line")
+                                v.style_attr("margin-top:4px")
+                                v.label { v => v.attr("for", "tf2-myaw-input"); v.text("m_yaw / DPI") }
+                                v.div { v =>
+                                    v.class("preset-row")
+                                    v.input { v =>
+                                        v.id("tf2-myaw-input")
+                                        v.class("tf2-num-input tf2-myaw-input")
+                                        v.type_attr("number")
+                                        v.attr("min", "0.005")
+                                        v.attr("max", "0.1")
+                                        v.attr("step", "0.0001")
+                                        v.value_prop(s.myaw_input_text)
+                                        v.on_input(.InputMyaw)
+                                        v.on_blur(.BlurMyaw)
+                                    }
+                                    v.button { v =>
+                                        v.type_attr("button")
+                                        v.class(if std.f64.abs(st.m_yaw - DEFAULT_M_YAW) < 0.00001 { "preset-btn is-active" } else { "preset-btn" })
+                                        v.title_attr("Reset m_yaw to Source default 0.022")
+                                        v.on_click(.ResetMyaw)
+                                        v.text("0.022")
+                                    }
+                                    draw_preset_btn("400", st.mouse_dpi == 400u32, .SetDpiPreset(400u32), mut v)
+                                    draw_preset_btn("800", st.mouse_dpi == 800u32, .SetDpiPreset(800u32), mut v)
+                                    draw_preset_btn("1600", st.mouse_dpi == 1600u32, .SetDpiPreset(1600u32), mut v)
+                                    draw_preset_btn("3200", st.mouse_dpi == 3200u32, .SetDpiPreset(3200u32), mut v)
+                                }
+                            }
+                            v.div { v =>
+                                v.class("aim-math-box")
+                                v.div { v =>
+                                    v.class("aim-math-metrics")
+                                    v.span { v =>
+                                        v.strong { v => v.text(format_cm360(st)) }
+                                        v.text(" @ ")
+                                        v.span { v => v.text("${st.mouse_dpi}") }
+                                        v.text(" DPI")
+                                    }
+                                }
+                                v.span { v => v.class(raw_badge_cls); v.text(raw_badge_txt) }
+                            }
+                        }
+
+                        v.div { v =>
+                            v.class("setting-row")
+                            v.div { v =>
+                                v.class("setting-label-line")
+                                v.label { v => v.attr("for", "tf2-fov-slider"); v.text("fov_desired (4:3 Hor+)") }
+                                v.span { v => v.class("setting-value-readout"); v.text("${st.fov_desired}°") }
+                            }
+                            v.input { v =>
+                                v.id("tf2-fov-slider")
+                                v.class("tf2-range")
+                                v.type_attr("range")
+                                v.attr("min", "70")
+                                v.attr("max", "90")
+                                v.attr("step", "1")
+                                v.value_prop("${st.fov_desired}")
+                                v.on_input(.InputFov)
+                            }
+                        }
+
+                        v.div { v =>
+                            v.class("setting-row")
+                            v.div { v =>
+                                v.class("setting-label-line")
+                                v.label { v => v.attr("for", "tf2-vmfov-slider"); v.text("viewmodel_fov") }
+                                v.span { v => v.class("setting-value-readout"); v.text("${st.viewmodel_fov}°") }
+                            }
+                            v.input { v =>
+                                v.id("tf2-vmfov-slider")
+                                v.class("tf2-range")
+                                v.type_attr("range")
+                                v.attr("min", "54")
+                                v.attr("max", "90")
+                                v.attr("step", "1")
+                                v.value_prop("${st.viewmodel_fov}")
+                                v.on_input(.InputVmFov)
+                            }
+                        }
+
+                        v.div { v =>
+                            v.class("toggle-grid")
+                            v.label { v =>
+                                v.class("tf2-toggle")
+                                v.input { v =>
+                                    v.type_attr("checkbox")
+                                    v.checked_prop(st.draw_viewmodel)
+                                    v.on_change(.ToggleDrawViewmodel)
+                                }
+                                v.span { v => v.text("Draw Viewmodel") }
+                            }
+                            v.label { v =>
+                                v.class("tf2-toggle")
+                                v.input { v =>
+                                    v.type_attr("checkbox")
+                                    v.checked_prop(st.combat_text_batching)
+                                    v.on_change(.ToggleCombatTextBatching)
+                                }
+                                v.span { v => v.text("Combat Text Batching") }
+                            }
+                            v.label { v =>
+                                v.class("tf2-toggle")
+                                v.input { v =>
+                                    v.type_attr("checkbox")
+                                    v.checked_prop(st.screen_shake)
+                                    v.on_change(.ToggleScreenShake)
+                                }
+                                v.span { v => v.text("Screen Shake") }
+                            }
+                        }
+
+                        v.div { v =>
+                            v.class("setting-row")
+                            v.div { v =>
+                                v.class("setting-label-line")
+                                v.label { v => v.attr("for", "tf2-display-name-input"); v.text("Leaderboard Display Name") }
+                                v.span { v => v.class("setting-value-readout"); v.text(s.menu_name_hint) }
+                            }
+                            v.form { v =>
+                                v.class("menu-name-form")
+                                v.on_submit(.SubmitMenuName)
+                                v.input { v =>
+                                    v.id("tf2-display-name-input")
+                                    v.type_attr("text")
+                                    v.class("hs-text-input menu-name-input")
+                                    v.attr("maxlength", "20")
+                                    v.attr("minlength", "2")
+                                    v.required(true)
+                                    v.placeholder("Display name (2–20 chars)")
+                                    v.value_prop(s.menu_name_input)
+                                    v.on_input(.InputMenuName)
+                                }
+                                v.button { v =>
+                                    v.type_attr("submit")
+                                    v.class("preset-btn menu-name-save")
+                                    v.disabled(s.menu_name_busy)
+                                    v.text("Save")
+                                }
+                            }
+                        }
+
+                        v.div { v =>
+                            v.class("setting-row")
+                            v.div { v =>
+                                v.class("setting-label-line")
+                                v.label { v => v.text("Graphics Quality") }
+                            }
+                            v.div { v =>
+                                v.class("gfx-quality-grid")
+                                draw_choice_btn("Fast", st.graphics_quality is .Fast, .SetGraphicsQuality(.Fast), mut v)
+                                draw_choice_btn("Balanced", st.graphics_quality is .Balanced, .SetGraphicsQuality(.Balanced), mut v)
+                                draw_choice_btn("High", st.graphics_quality is .High, .SetGraphicsQuality(.High), mut v)
+                            }
+                            v.div { v =>
+                                v.class("gfx-quality-hint")
+                                v.text(graphics_resolution_label(st.graphics_quality))
+                            }
+                        }
+
+                        v.div { v =>
+                            v.class("setting-row")
+                            v.role("group")
+                            v.aria("labelledby", "refresh-rate-label")
+                            v.div { v =>
+                                v.class("setting-label-line")
+                                v.label { v => v.id("refresh-rate-label"); v.text("Monitor Refresh Rate (FPS Cap)") }
+                                v.span { v => v.class("setting-value-readout"); v.text(refresh_readout) }
+                            }
+                            v.div { v =>
+                                v.class("refresh-rate-grid")
+                                draw_choice_btn("Auto", st.refresh_rate == "auto", .SetRefreshRate(0u32), mut v)
+                                draw_choice_btn("60 Hz", st.refresh_rate == "60", .SetRefreshRate(60u32), mut v)
+                                draw_choice_btn("75 Hz", st.refresh_rate == "75", .SetRefreshRate(75u32), mut v)
+                                draw_choice_btn("120 Hz", st.refresh_rate == "120", .SetRefreshRate(120u32), mut v)
+                                draw_choice_btn("144 Hz", st.refresh_rate == "144", .SetRefreshRate(144u32), mut v)
+                                draw_choice_btn("165 Hz", st.refresh_rate == "165", .SetRefreshRate(165u32), mut v)
+                                draw_choice_btn("240 Hz", st.refresh_rate == "240", .SetRefreshRate(240u32), mut v)
+                                draw_choice_btn("360 Hz", st.refresh_rate == "360", .SetRefreshRate(360u32), mut v)
+                            }
+                            v.div { v => v.class("gfx-quality-hint"); v.text(refresh_hint) }
+                        }
+                    }
+                }
+
+                v.div { v =>
+                    v.class("settings-col")
+                    v.section { v =>
+                        v.class("settings-section")
+                        v.h2 { v =>
+                            v.class("section-heading")
+                            v.span { v => v.text("Crosshair") }
+                        }
+                        v.div { v =>
+                            v.class("setting-row")
+                            v.div { v =>
+                                v.class("crosshair-style-grid")
+                                draw_choice_btn("Classic Bracket", st.crosshair_style is .Tf2Classic, .SetCrosshairStyle(.Tf2Classic), mut v)
+                                draw_choice_btn("Cross", st.crosshair_style is .Cross, .SetCrosshairStyle(.Cross), mut v)
+                                draw_choice_btn("Dot", st.crosshair_style is .Dot, .SetCrosshairStyle(.Dot), mut v)
+                                draw_choice_btn("Circle+Dot", st.crosshair_style is .CircleDot, .SetCrosshairStyle(.CircleDot), mut v)
+                            }
+                        }
+                        v.div { v =>
+                            v.class("setting-row")
+                            v.div { v =>
+                                v.class("ch-color-preview-row")
+                                v.div { v =>
+                                    v.class("ch-swatches")
+                                    draw_swatch_btn(0u8, "Arcade Green", "#5dff7b", st.crosshair_color, mut v)
+                                    draw_swatch_btn(1u8, "Overheal Cyan", "#5ce1e6", st.crosshair_color, mut v)
+                                    draw_swatch_btn(2u8, "Combat Gold", "#ffe44d", st.crosshair_color, mut v)
+                                    draw_swatch_btn(3u8, "Crisp White", "#ffffff", st.crosshair_color, mut v)
+                                    draw_swatch_btn(4u8, "Magenta", "#ff5cf4", st.crosshair_color, mut v)
+                                    draw_swatch_btn(5u8, "RED", "#ff4d4d", st.crosshair_color, mut v)
+                                }
+                                v.div { v =>
+                                    v.class("ch-preview-box")
+                                    v.title_attr("Crosshair preview")
+                                    v.div { v =>
+                                        v.class("ch-preview-reticle")
+                                        v.style_attr(ch_style_attr)
+                                        draw_crosshair_svg(st.crosshair_style, mut v)
+                                    }
+                                }
+                            }
+                        }
+                        v.div { v =>
+                            v.class("setting-row")
+                            v.div { v =>
+                                v.class("setting-label-line")
+                                v.label { v => v.attr("for", "tf2-ch-size"); v.text("Crosshair Size") }
+                                v.span { v => v.class("setting-value-readout"); v.text("${format_fixed_2(st.crosshair_size)}x") }
+                            }
+                            v.input { v =>
+                                v.id("tf2-ch-size")
+                                v.class("tf2-range")
+                                v.type_attr("range")
+                                v.attr("min", "0.6")
+                                v.attr("max", "2.0")
+                                v.attr("step", "0.05")
+                                v.value_prop(format_fixed_2(st.crosshair_size))
+                                v.on_input(.InputCrosshairSize)
+                            }
+                        }
+                        v.div { v =>
+                            v.class("setting-row toggle-row")
+                            v.label { v =>
+                                v.class("tf2-toggle")
+                                v.input { v =>
+                                    v.type_attr("checkbox")
+                                    v.checked_prop(st.show_hitmarker)
+                                    v.on_change(.ToggleShowHitmarker)
+                                }
+                                v.span { v => v.text("Show Hitmarker") }
+                            }
+                        }
+                    }
+
+                    v.section { v =>
+                        v.class("settings-section")
+                        v.h2 { v =>
+                            v.class("section-heading")
+                            v.span { v => v.text("Ear-Safe Audio") }
+                        }
+                        v.div { v =>
+                            v.class("setting-row")
+                            v.div { v =>
+                                v.class("setting-label-line")
+                                v.label { v => v.attr("for", "tf2-master-vol"); v.text("Master Volume") }
+                                v.span { v => v.class("setting-value-readout"); v.text(format_percent(st.master_volume)) }
+                            }
+                            v.input { v =>
+                                v.id("tf2-master-vol")
+                                v.class("tf2-range")
+                                v.type_attr("range")
+                                v.attr("min", "0")
+                                v.attr("max", "1")
+                                v.attr("step", "0.01")
+                                v.value_prop(format_fixed_2(st.master_volume))
+                                v.on_input(.InputMasterVol)
+                            }
+                        }
+                        v.div { v =>
+                            v.class("setting-row")
+                            v.div { v =>
+                                v.class("setting-label-line")
+                                v.label { v => v.attr("for", "tf2-minigun-vol"); v.text("Minigun Volume") }
+                                v.span { v => v.class("setting-value-readout"); v.text(format_percent(st.minigun_volume)) }
+                            }
+                            v.input { v =>
+                                v.id("tf2-minigun-vol")
+                                v.class("tf2-range")
+                                v.type_attr("range")
+                                v.attr("min", "0")
+                                v.attr("max", "1")
+                                v.attr("step", "0.01")
+                                v.value_prop(format_fixed_2(st.minigun_volume))
+                                v.on_input(.InputMinigunVol)
+                            }
+                        }
+                        v.div { v =>
+                            v.class("setting-row")
+                            v.div { v =>
+                                v.class("setting-label-line")
+                                v.label { v =>
+                                    v.class("tf2-toggle tf2-inline-toggle")
+                                    v.input { v =>
+                                        v.type_attr("checkbox")
+                                        v.checked_prop(st.hitsound_enabled)
+                                        v.on_change(.ToggleHitsound)
+                                    }
+                                    v.span { v => v.text("Hit Sound (Ping)") }
+                                }
+                                v.span { v => v.class("setting-value-readout"); v.text(format_percent(st.hitsound_volume)) }
+                            }
+                            v.input { v =>
+                                v.id("tf2-hitsound-vol")
+                                v.aria_label("Hit sound volume")
+                                v.class("tf2-range")
+                                v.type_attr("range")
+                                v.attr("min", "0")
+                                v.attr("max", "1")
+                                v.attr("step", "0.01")
+                                v.value_prop(format_fixed_2(st.hitsound_volume))
+                                v.on_input(.InputHitsoundVol)
+                            }
+                        }
+                        v.div { v =>
+                            v.class("setting-row")
+                            v.div { v =>
+                                v.class("setting-label-line")
+                                v.label { v =>
+                                    v.class("tf2-toggle tf2-inline-toggle")
+                                    v.input { v =>
+                                        v.type_attr("checkbox")
+                                        v.checked_prop(st.death_sound_enabled)
+                                        v.on_change(.ToggleDeathSound)
+                                    }
+                                    v.span { v => v.text("Death Sounds") }
+                                }
+                                v.span { v => v.class("setting-value-readout"); v.text(format_percent(st.death_sound_volume)) }
+                            }
+                            v.input { v =>
+                                v.id("tf2-deathsound-vol")
+                                v.aria_label("Death sound volume")
+                                v.class("tf2-range")
+                                v.type_attr("range")
+                                v.attr("min", "0")
+                                v.attr("max", "1")
+                                v.attr("step", "0.01")
+                                v.value_prop(format_fixed_2(st.death_sound_volume))
+                                v.on_input(.InputDeathSoundVol)
+                            }
+                        }
+                        v.label { v =>
+                            v.class("tf2-toggle")
+                            v.input { v =>
+                                v.type_attr("checkbox")
+                                v.checked_prop(st.audio_enabled)
+                                v.on_change(.ToggleAudioEnabled)
+                            }
+                            v.text(" Enable audio")
+                        }
+                        v.div { v => v.class("audio-note"); v.text("Blood Web Audio BWAU engine active") }
+                    }
+                }
+            }
+
+            v.div { v =>
+                v.class("overlay-legal-bar")
+                v.span { v => v.class("overlay-legal-copy"); v.text("Independent 3D arena · Not affiliated with or endorsed by Valve Corporation.") }
+                v.button { v =>
+                    v.type_attr("button")
+                    v.class("overlay-credits-btn")
+                    v.data("open-credits", "")
+                    v.on_click(.OpenCredits)
+                    v.text("Audio Credits & Licenses")
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_gameover_overlay(s: AppState, mut v: web.View<AppMsg>) {
+    let h = s.hud
+    let visible = s.mode is .GameOver
+    let banner_cls = match s.go_lb_tone {
+        .Neutral => "go-lb-banner",
+        .Ok => "go-lb-banner is-ok",
+        .Warn => "go-lb-banner is-warn",
+        .Error => "go-lb-banner is-error",
+    }
+    let dmg_txt = match s.go_total_damage {
+        .Some(d) => format_int_commas(d),
+        .None => "—",
+    }
+
+    v.div { v =>
+        v.id("gameover-overlay")
+        v.class(if visible { "hud-overlay is-visible" } else { "hud-overlay" })
+        v.div { v =>
+            v.class("overlay-card gameover-card")
+            v.span { v => v.class("overlay-kicker"); v.text("ARENA RUN COMPLETE") }
+            v.h2 { v => v.class("overlay-title"); v.text("MISSION OVER") }
+            v.p { v => v.class("overlay-subtitle"); v.text("Barrels cooled down. Review your tracking stats and jump right back in.") }
+
+            v.div { v =>
+                v.class("gameover-stats")
+                v.div { v =>
+                    v.class("go-stat-box")
+                    v.span { v => v.class("go-stat-label"); v.text("Wave Reached") }
+                    v.span { v => v.class("go-stat-val is-gold"); v.text("${h.wave}") }
+                }
+                v.div { v =>
+                    v.class("go-stat-box")
+                    v.span { v => v.class("go-stat-label"); v.text("Eliminations") }
+                    v.span { v => v.class("go-stat-val"); v.text("${h.kills}") }
+                }
+                v.div { v =>
+                    v.class("go-stat-box")
+                    v.span { v => v.class("go-stat-label"); v.text("Tracking Accuracy") }
+                    v.span { v => v.class("go-stat-val is-green"); v.text(format_accuracy(h.accuracy)) }
+                }
+                v.div { v =>
+                    v.class("go-stat-box")
+                    v.span { v => v.class("go-stat-label"); v.text("Total Damage") }
+                    v.span { v => v.class("go-stat-val"); v.text(dmg_txt) }
+                }
+                v.div { v =>
+                    v.class("go-stat-box")
+                    v.span { v => v.class("go-stat-label"); v.text("Best Streak") }
+                    v.span { v => v.class("go-stat-val is-gold"); v.text("${h.best_streak}") }
+                }
+                v.div { v =>
+                    v.class("go-stat-box")
+                    v.span { v => v.class("go-stat-label"); v.text("Final Score") }
+                    v.span { v => v.class("go-stat-val"); v.text(format_int_commas(h.score)) }
+                }
+            }
+
+            v.div { v =>
+                v.class(banner_cls)
+                v.span { v => v.class("go-lb-status"); v.text(s.go_lb_status) }
+                v.span { v =>
+                    v.class(if s.go_personal_best { "go-lb-badge" } else { "go-lb-badge is-hidden" })
+                    v.text("NEW PERSONAL BEST")
+                }
+            }
+
+            v.div { v =>
+                v.class("go-identity-box")
+                v.form { v =>
+                    v.class("go-name-form")
+                    v.on_submit(.SubmitGoName)
+                    v.input { v =>
+                        v.type_attr("text")
+                        v.class("hs-text-input go-name-input")
+                        v.attr("maxlength", "20")
+                        v.attr("minlength", "2")
+                        v.required(true)
+                        v.placeholder("Display name on leaderboard")
+                        v.aria_label("Leaderboard display name")
+                        v.value_prop(s.go_name_input)
+                        v.on_input(.InputGoName)
+                    }
+                    v.button { v =>
+                        v.type_attr("submit")
+                        v.class("tf2-btn tf2-btn-secondary hs-btn-sm")
+                        v.disabled(s.go_name_busy)
+                        v.text("SET NAME")
+                    }
+                    v.button { v =>
+                        v.type_attr("button")
+                        v.class("tf2-btn tf2-btn-secondary hs-btn-sm")
+                        v.on_click(.OpenAccount)
+                        v.text("SIGN IN")
+                    }
+                }
+                v.div { v => v.class("go-name-hint"); v.text(s.go_name_hint) }
+            }
+
+            v.div { v =>
+                v.class("gameover-actions")
+                v.button { v =>
+                    v.type_attr("button")
+                    v.class("tf2-btn tf2-btn-primary")
+                    v.disabled(s.pending_play)
+                    v.on_click(.LaunchPlay)
+                    v.text("PLAY AGAIN")
+                }
+                v.button { v =>
+                    v.type_attr("button")
+                    v.class("tf2-btn tf2-btn-secondary")
+                    v.disabled(s.pending_play)
+                    v.on_click(.ReturnLeaderboard)
+                    v.text("VIEW LEADERBOARD")
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_game_shell(s: AppState, mut v: web.View<AppMsg>) {
+    v.div { v =>
+        v.id("app")
+        v.class(if s.arena_active { "game-shell" } else { "game-shell app-hidden" })
+        v.div { v =>
+            v.id("game-viewport")
+            v.ignore_children()
+            v.hook_src("heavysim-arena", "/arena-hook.js")
+            v.canvas { v =>
+                v.id("game-canvas")
+            }
+        }
+        v.div { v =>
+            v.id("hud-root")
+            draw_hud_gameplay(s, mut v)
+            v.div { v =>
+                v.id("loading-overlay")
+                v.class(if s.arena_loading { "hud-overlay is-visible" } else { "hud-overlay" })
+                v.div { v =>
+                    v.class("overlay-card gameover-card")
+                    v.span { v => v.class("overlay-kicker"); v.text("BLOOD / WEBASSEMBLY ARENA") }
+                    v.h2 { v => v.class("overlay-title"); v.text("LOADING ARENA") }
+                    v.p { v => v.class("overlay-subtitle"); v.text("Preparing WebGL2 PBR shaders, shadows, and 20 packed 3D assets…") }
+                }
+            }
+            draw_pause_overlay(s, mut v)
+            draw_gameover_overlay(s, mut v)
+        }
+    }
+}
