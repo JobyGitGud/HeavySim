@@ -29,11 +29,12 @@ test "not_found_document is Tier 0 with zero script tags and excluded from sitem
     assert html.contains("RETURN TO HEAVYSIM")
 }
 
-test "cloudflare_headers includes CSP, wasm MIME, and immutable assets" {
+test "cloudflare_headers includes CSP, wasm cache, and immutable assets without duplicate MIME" {
     let hdr = cloudflare_headers()
     assert hdr.contains("Content-Security-Policy:")
     assert hdr.contains("'wasm-unsafe-eval'")
-    assert hdr.contains("Content-Type: application/wasm")
+    assert hdr.contains("/wasm/*.wasm\n  Cache-Control: public, max-age=3600")
+    assert !hdr.contains("Content-Type: application/wasm")
     assert hdr.contains("max-age=31536000, immutable")
     assert hdr.contains("X-Frame-Options: DENY")
 }
