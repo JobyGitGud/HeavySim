@@ -1,0 +1,459 @@
+namespace hs_api
+
+priv fn make_req_json(method: str, url: str, body: str, headers_kv: Vec<HeaderPair>, now_ms: i64) -> str {
+    let w = std.json.Writer.new()
+    w.object { mut w =>
+        w.field_str("method", method)
+        w.field_str("url", url)
+        w.field_object("headers") { mut w =>
+            for h in headers_kv {
+                w.field_str(h.name, h.value)
+            }
+        }
+        w.field_str("body", body)
+        w.field_i64("nowMs", now_ms)
+        w.field_object("env") { mut w =>
+            w.field_str("ipHashSalt", "test_salt")
+        }
+    }
+    w.finish()
+}
+
+priv fn make_req_json_with_google(method: str, url: str, headers_kv: Vec<HeaderPair>, now_ms: i64) -> str {
+    let w = std.json.Writer.new()
+    w.object { mut w =>
+        w.field_str("method", method)
+        w.field_str("url", url)
+        w.field_object("headers") { mut w =>
+            for h in headers_kv {
+                w.field_str(h.name, h.value)
+            }
+        }
+        w.field_str("body", "")
+        w.field_i64("nowMs", now_ms)
+        w.field_object("env") { mut w =>
+            w.field_str("googleClientId", "gid_123")
+            w.field_str("googleClientSecret", "gsec_456")
+            w.field_str("turnstileSiteKey", "ts_site_key")
+            w.field_str("turnstileSecretKey", "ts_secret_key")
+        }
+    }
+    w.finish()
+}
+
+priv fn parse_json_ok(s: str) -> std.json.Value {
+    try { std.json.Value.parse(s)? } catch { std.json.Bad { .. } => { assert false; std.json.Value.from_i64(0i64) } }
+}
+
+priv fn has_header(resp_val: std.json.Value, want_name: str, want_substr: str) -> bool {
+    let want_l = ascii_lower(want_name)
+    if resp_val.get_view("headers") is .Some(hdrs) {
+        if hdrs.is_array() {
+            for i in 0u64..hdrs.len() {
+                if hdrs.at_view(i) is .Some(pair) {
+                    if pair.len() >= 2u64 {
+                        let k = match pair.at_view(0u64) { .Some(v) => v.as_str() ?? "", .None => "" }
+                        let val = match pair.at_view(1u64) { .Some(v) => v.as_str() ?? "", .None => "" }
+                        if ascii_lower(k) == want_l && val.contains(want_substr) {
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+test "fnv1a guest tag matches legacy javascript" {
+    assert guest_tag_for_id("0123456789abcdef0123456789abcdef") == "8971"
+    assert guest_tag_for_id("deadbeefcafebabe0011223344556677") == "8648"
+    assert guest_tag_for_id("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == "8005"
+    assert guest_tag_for_id("ff00ff00ff00ff00") == "7717"
+    assert default_guest_name("ff00ff00ff00ff00") == "Heavy#7717"
+}
+
+test "username display name and guest name sanitization" {
+    assert normalize_username(.Some("  Heavy_Main-1.2 ")) == .Some("heavy_main-1.2")
+    assert normalize_username(.Some("ab")) == .None
+    assert normalize_username(.Some("bad name!")) == .None
+    assert normalize_username(.Some("a12345678901234567890")) == .None
+
+    assert sanitize_display_name(.Some("  <Heavy>   Weapons  ")) == .Some("Heavy Weapons")
+    assert sanitize_display_name(.Some("  <Heavy>\t\nWeapons  ")) == .Some("HeavyWeapons")
+    assert sanitize_display_name(.Some("x")) == .None
+    assert sanitize_display_name(.Some("123456789012345678901")) == .None
+
+    assert strip_guest_tag("Sasha#1234 #5678") == "Sasha"
+    assert sanitize_guest_base_name(.Some("  Sasha#9999  ")) == .Some("Sasha")
+    assert sanitize_guest_base_name(.Some("a#1234")) == .None
+    assert format_guest_display_name(.Some("  <Sasha>#1111 "), "ff00ff00ff00ff00") == "Sasha#7717"
+    assert format_guest_display_name(.None, "ff00ff00ff00ff00") == "Heavy#7717"
+
+    assert is_valid_guest_id("0123456789abcdef")
+    assert !is_valid_guest_id("0123456789ABCDEF")
+    assert !is_valid_guest_id("short")
+
+    assert sanitize_return_path(.Some("/play?x=1")) == "/play?x=1"
+    assert sanitize_return_path(.Some("//evil.com")) == "/#leaderboard"
+    assert sanitize_return_path(.Some("https://evil.com")) == "/#leaderboard"
+    assert sanitize_return_path(.Some("/ok\r\nSet-Cookie: bad")) == "/#leaderboard"
+}
+
+test "base64url and uuid v4 formatting" {
+    assert hex_to_base64url("68656c6c6f") == "aGVsbG8"
+    assert hex_to_base64url("fbfefeff") == "-_7-_w"
+    let u = format_uuid_v4_from_hex("0123456789abcdef0123456789abcdef")
+    assert u == "01234567-89ab-4def-8123-456789abcdef"
+}
+
+test "csrf origin referer content length and cookies" {
+    assert is_allowed_origin("https://playheavysim.com", "https://playheavysim.com")
+    assert is_allowed_origin("https://www.playheavysim.com", "https://playheavysim.com")
+    assert is_allowed_origin("https://abc.heavysim.pages.dev", "https://playheavysim.com")
+    assert is_allowed_origin("http://127.0.0.1:8788", "http://localhost:8788")
+    assert !is_allowed_origin("https://evil.example", "https://playheavysim.com")
+
+    let req_cross = parse_http_request(make_req_json(
+        "POST",
+        "https://playheavysim.com/api/runs/start",
+        "{}",
+        [HeaderPair { name: "sec-fetch-site", value: "cross-site" }],
+        1000i64
+    ))
+    assert req_cross is .Some(rc) && check_mutation_security(rc) is .Some(b) && b.status == 403u64
+
+    let req_big = parse_http_request(make_req_json(
+        "POST",
+        "https://playheavysim.com/api/runs/submit",
+        "{}",
+        [HeaderPair { name: "content-length", value: "40000" }],
+        1000i64
+    ))
+    assert req_big is .Some(rb) && check_mutation_security(rb) is .Some(b2) && b2.status == 413u64
+
+    let req_bad_origin = parse_http_request(make_req_json(
+        "POST",
+        "https://playheavysim.com/api/auth/logout",
+        "",
+        [HeaderPair { name: "origin", value: "https://attacker.com" }],
+        1000i64
+    ))
+    assert req_bad_origin is .Some(ro) && check_mutation_security(ro) is .Some(b3) && b3.status == 403u64
+
+    let prod_cookie = build_cookie_header(
+        CookieSpec { name: "hs_session", value: "tok123", max_age_sec: 3600u64, http_only: true },
+        "https",
+        "playheavysim.com"
+    )
+    assert prod_cookie == "hs_session=tok123; Path=/; Max-Age=3600; SameSite=Lax; Domain=.playheavysim.com; Secure; HttpOnly"
+
+    let local_cookie = build_cookie_header(
+        CookieSpec { name: "hs_guest", value: "abc", max_age_sec: 60u64, http_only: false },
+        "http",
+        "localhost"
+    )
+    assert local_cookie == "hs_guest=abc; Path=/; Max-Age=60; SameSite=Lax"
+}
+
+test "anticheat wave counts canonical hs_v1 digest and clean run verification" {
+    assert wave_enemy_count(1i64) == 6i64
+    assert wave_enemy_count(2i64) == 8i64
+    assert wave_enemy_count(3i64) == 10i64
+    assert wave_enemy_count(4i64) == 12i64
+    assert wave_enemy_count(5i64) == 15i64
+    assert wave_enemy_count(6i64) == 18i64
+    assert cumulative_wave_enemies(3i64) == 24i64
+
+    let payload = "{\"runToken\":\"tok_0123456789abcdef0123456789\",\"playerName\":\"Heavy\",\"wave\":3,\"kills\":20,\"score\":2400,\"totalDamage\":3200,\"shotsFired\":600,\"shotsHit\":320,\"bestStreak\":8,\"durationSec\":25.4,\"checkpoints\":[{\"wave\":1,\"elapsedSec\":8.2,\"kills\":6,\"damage\":950,\"shotsFired\":180,\"shotsHit\":95},{\"wave\":2,\"elapsedSec\":17.5,\"kills\":14,\"damage\":2200,\"shotsFired\":410,\"shotsHit\":220}],\"digest\":\"expected_sha256_hex\"}"
+    let .Some(sub) = parse_run_submission(payload) else {
+        assert false
+        return
+    }
+
+    let canonical = canonical_run_digest_input("nonce_abc", sub.normalized)
+    assert canonical == "hs_v1#nonce_abc#3#20#2400#3200#600#320#8#254#1:82:6:950:180:95|2:175:14:2200:410:220"
+
+    let verdict = evaluate_run_anticheat(sub, 27.0, .Some("expected_sha256_hex"))
+    assert verdict.trust_status == "verified"
+    assert verdict.flag_reasons.is_empty()
+    assert verdict.normalized.accuracy_pct == 53.3
+}
+
+test "anticheat catches cheat flags and digest mismatch" {
+    let bad_payload = "{\"runToken\":\"tok_0123456789abcdef0123456789\",\"wave\":5,\"kills\":1,\"score\":99999,\"totalDamage\":90000,\"shotsFired\":50,\"shotsHit\":80,\"bestStreak\":5,\"durationSec\":2.0,\"checkpoints\":[],\"digest\":\"wrong\"}"
+    let .Some(sub) = parse_run_submission(bad_payload) else {
+        assert false
+        return
+    }
+    let verdict = evaluate_run_anticheat(sub, 1.0, .Some("right"))
+    assert verdict.trust_status == "flagged"
+    assert verdict.flag_reasons.contains("hits_exceed_shots")
+    assert verdict.flag_reasons.contains("streak_exceeds_kills")
+    assert verdict.flag_reasons.contains("kills_below_wave_minimum")
+    assert verdict.flag_reasons.contains("score_exceeds_kill_maximum")
+    assert verdict.flag_reasons.contains("damage_per_hit_exceeded")
+    assert verdict.flag_reasons.contains("damage_rate_exceeded")
+    assert verdict.flag_reasons.contains("duration_too_short_for_wave")
+    assert verdict.flag_reasons.contains("server_clock_too_short_for_wave")
+    assert verdict.flag_reasons.contains("missing_wave_checkpoints")
+    assert verdict.flag_reasons.contains("telemetry_digest_mismatch")
+}
+
+test "health route and non-api passthrough" {
+    let (_, health_out) = start_request(make_req_json("GET", "https://playheavysim.com/api/health", "", [], 1000i64))
+    let hv = parse_json_ok(health_out)
+    assert json_field_str_or(hv, "kind", "") == "response"
+    assert json_field_i64_or(hv, "status", 0i64) == 200i64
+    assert json_field_str_or(hv, "body", "") == "{\"ok\":true,\"engine\":\"blood-wasm\"}"
+    assert has_header(hv, "x-frame-options", "DENY")
+    assert has_header(hv, "content-type", "application/json")
+
+    let (_, next_out) = start_request(make_req_json("GET", "https://playheavysim.com/index.html", "", [], 1000i64))
+    let nv = parse_json_ok(next_out)
+    assert json_field_str_or(nv, "kind", "") == "next"
+    assert has_header(nv, "strict-transport-security", "max-age=31536000")
+}
+
+test "leaderboard route sql and json contract" {
+    let req_json = make_req_json(
+        "GET",
+        "https://playheavysim.com/api/leaderboard?sort=score&scope=all&limit=99",
+        "",
+        [HeaderPair { name: "cookie", value: "hs_guest=0123456789abcdef0123456789abcdef" }],
+        5000i64
+    )
+    let (st1, out1) = start_request(req_json)
+    let v1 = parse_json_ok(out1)
+    assert json_field_str_or(v1, "kind", "") == "io"
+    assert json_field_str_or(v1, "op", "") == "db_query"
+    assert json_field_str_or(v1, "sql", "").contains("ORDER BY r.score DESC")
+    assert st1.lb_limit == 50i64
+
+    let rows_io = "{\"ok\":true,\"rows\":[{\"id\":\"r1\",\"account_id\":null,\"guest_id\":\"0123456789abcdef0123456789abcdef\",\"player_name\":\"Heavy#8971\",\"is_account\":0,\"wave\":4,\"kills\":30,\"score\":4500,\"total_damage\":4200,\"shots_fired\":700,\"shots_hit\":350,\"accuracy_pct\":50.0,\"best_streak\":10,\"duration_sec\":42.5,\"avg_dps\":98.8,\"created_at\":4900}]}"
+    let (st2, out2) = resume_step(move st1, rows_io)
+    let v2 = parse_json_ok(out2)
+    assert json_field_str_or(v2, "op", "") == "db_query"
+
+    let totals_io = "{\"ok\":true,\"rows\":[{\"total_runs\":7,\"total_players\":3,\"highest_wave\":9,\"total_kills\":210}]}"
+    let (_, out3) = resume_step(move st2, totals_io)
+    let v3 = parse_json_ok(out3)
+    assert json_field_str_or(v3, "kind", "") == "response"
+    assert json_field_i64_or(v3, "status", 0i64) == 200i64
+    let body = parse_json_ok(json_field_str_or(v3, "body", "{}"))
+    assert json_field_str_or(body, "sort", "") == "score"
+    assert json_field_str_or(body, "scope", "") == "all"
+    assert body.get_view("entries") is .Some(ents) && ents.len() == 1u64
+    assert body.get_view("totals") is .Some(tots) && json_field_i64_or(tots, "totalRuns", 0i64) == 7i64
+}
+
+test "run start and run submit full state machine flow" {
+    let start_req = make_req_json(
+        "POST",
+        "https://playheavysim.com/api/runs/start",
+        "{}",
+        [
+            HeaderPair { name: "origin", value: "https://playheavysim.com" },
+            HeaderPair { name: "cookie", value: "hs_guest=0123456789abcdef0123456789abcdef" },
+        ],
+        10000i64
+    )
+    let (s1, o1) = start_request(start_req)
+    assert json_field_str_or(parse_json_ok(o1), "op", "") == "sha256"
+    let (s2, o2) = resume_step(move s1, "{\"ok\":true,\"hex\":\"iphash_abc\"}")
+    assert json_field_str_or(parse_json_ok(o2), "op", "") == "db_query"
+    let (s3, o3) = resume_step(move s2, "{\"ok\":true,\"rows\":[{\"cnt\":0}]}")
+    assert json_field_str_or(parse_json_ok(o3), "op", "") == "random_hex"
+    let (s4, o4) = resume_step(move s3, "{\"ok\":true,\"hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}")
+    assert json_field_str_or(parse_json_ok(o4), "op", "") == "random_hex"
+    let (s5, o5) = resume_step(move s4, "{\"ok\":true,\"hex\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}")
+    assert json_field_str_or(parse_json_ok(o5), "op", "") == "sha256"
+    let (s6, o6) = resume_step(move s5, "{\"ok\":true,\"hex\":\"tokhash_123\"}")
+    assert json_field_str_or(parse_json_ok(o6), "op", "") == "db_exec"
+    let (_, o7) = resume_step(move s6, "{\"ok\":true,\"changes\":1}")
+    let v7 = parse_json_ok(o7)
+    assert json_field_i64_or(v7, "status", 0i64) == 200i64
+    let b7 = parse_json_ok(json_field_str_or(v7, "body", "{}"))
+    assert json_field_str_or(b7, "runToken", "") == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    assert json_field_str_or(b7, "nonce", "") == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    assert json_field_i64_or(b7, "startedAt", 0i64) == 10000i64
+
+    let submit_body = "{\"runToken\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"playerName\":\"Sasha\",\"wave\":1,\"kills\":6,\"score\":900,\"totalDamage\":900,\"shotsFired\":180,\"shotsHit\":90,\"bestStreak\":6,\"durationSec\":12.0,\"checkpoints\":[],\"digest\":\"digest_ok_hex\"}"
+    let submit_req = make_req_json(
+        "POST",
+        "https://playheavysim.com/api/runs/submit",
+        submit_body,
+        [
+            HeaderPair { name: "origin", value: "https://playheavysim.com" },
+            HeaderPair { name: "cookie", value: "hs_guest=0123456789abcdef0123456789abcdef" },
+        ],
+        25000i64
+    )
+    let (u1, r1) = start_request(submit_req)
+    assert json_field_str_or(parse_json_ok(r1), "op", "") == "sha256"
+    let (u2, _) = resume_step(move u1, "{\"ok\":true,\"hex\":\"iphash_abc\"}")
+    let (u3, _) = resume_step(move u2, "{\"ok\":true,\"rows\":[{\"cnt\":0}]}")
+    let (u4, _) = resume_step(move u3, "{\"ok\":true,\"hex\":\"tokhash_123\"}")
+    let (u5, _) = resume_step(move u4, "{\"ok\":true,\"rows\":[{\"token_hash\":\"tokhash_123\",\"nonce\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"account_id\":null,\"guest_id\":\"0123456789abcdef0123456789abcdef\",\"created_at\":10000,\"used_at\":null}]}")
+    let (u6, o_digest) = resume_step(move u5, "{\"ok\":true,\"changes\":1}")
+    assert json_field_str_or(parse_json_ok(o_digest), "op", "") == "sha256"
+    let (u7, _) = resume_step(move u6, "{\"ok\":true,\"hex\":\"digest_ok_hex\"}")
+    let (u8, _) = resume_step(move u7, "{\"ok\":true,\"rows\":[{\"best_wave\":0,\"best_score\":0}]}")
+    let (u9, _) = resume_step(move u8, "{\"ok\":true,\"hex\":\"11112222333344445555666677778888\"}")
+    let (u10, _) = resume_step(move u9, "{\"ok\":true,\"changes\":1}")
+    let (_, r_final) = resume_step(move u10, "{\"ok\":true,\"rows\":[{\"rank_pos\":1,\"total_players\":1}]}")
+    let vf = parse_json_ok(r_final)
+    assert json_field_i64_or(vf, "status", 0i64) == 200i64
+    let bf = parse_json_ok(json_field_str_or(vf, "body", "{}"))
+    assert json_field_str_or(bf, "trustStatus", "") == "verified"
+    assert json_field_str_or(bf, "playerName", "") == "Sasha#8971"
+    assert json_field_i64_or(bf, "rank", 0i64) == 1i64
+    assert json_field_bool(bf, "isPersonalBest") == .Some(true)
+}
+
+test "auth register login logout and profile rename flows" {
+    let reg_req = make_req_json(
+        "POST",
+        "https://playheavysim.com/api/auth/register",
+        "{\"username\":\"HeavyMain\",\"password\":\"sandvich123\",\"displayName\":\"HeavyMain\"}",
+        [
+            HeaderPair { name: "origin", value: "https://playheavysim.com" },
+            HeaderPair { name: "cookie", value: "hs_guest=0123456789abcdef0123456789abcdef" },
+        ],
+        50001i64
+    )
+    let (r1, _) = start_request(reg_req)
+    let (r2, _) = resume_step(move r1, "{\"ok\":true,\"hex\":\"ip_h\"}")
+    let (r3, _) = resume_step(move r2, "{\"ok\":true,\"hex\":\"sw_h\"}")
+    let (r4, _) = resume_step(move r3, "{\"ok\":true,\"rows\":[{\"cnt\":0}]}")
+    let (r5, _) = resume_step(move r4, "{\"ok\":true,\"rows\":[]}")
+    let (r6, _) = resume_step(move r5, "{\"ok\":true,\"hex\":\"0123456789abcdef0123456789abcdef\"}")
+    let (r7, _) = resume_step(move r6, "{\"ok\":true,\"hash\":\"pbkdf2_sha256$$100000$$aa$$bb\"}")
+    let (r8, _) = resume_step(move r7, "{\"ok\":true,\"changes\":1}")
+    let (r9, _) = resume_step(move r8, "{\"ok\":true,\"hex\":\"ev_h\"}")
+    let (r10, _) = resume_step(move r9, "{\"ok\":true,\"changes\":1}")
+    let (r11, _) = resume_step(move r10, "{\"ok\":true,\"changes\":2}")
+    let (r12, _) = resume_step(move r11, "{\"ok\":true,\"hex\":\"sess_raw_0123456789abcdef0123456789abcdef0123456789abcdef01234567\"}")
+    let (r13, _) = resume_step(move r12, "{\"ok\":true,\"hex\":\"sess_hash\"}")
+    let (r14, _) = resume_step(move r13, "{\"ok\":true,\"changes\":1}")
+    let (_, reg_out) = resume_step(move r14, "{\"ok\":true,\"rows\":[{\"games_played\":2,\"best_wave\":3,\"best_score\":3000,\"total_kills\":30,\"total_damage\":4000,\"total_shots_fired\":400,\"total_shots_hit\":200,\"best_streak\":10}]}")
+    let vr = parse_json_ok(reg_out)
+    assert json_field_i64_or(vr, "status", 0i64) == 201i64
+    assert has_header(vr, "set-cookie", "hs_session=")
+    let br = parse_json_ok(json_field_str_or(vr, "body", "{}"))
+    assert json_field_bool(br, "authenticated") == .Some(true)
+    assert json_field_i64_or(br, "claimedRuns", 0i64) == 2i64
+
+    let login_req = make_req_json(
+        "POST",
+        "https://playheavysim.com/api/auth/login",
+        "{\"username\":\"heavymain\",\"password\":\"wrongpass\"}",
+        [HeaderPair { name: "origin", value: "https://playheavysim.com" }],
+        60001i64
+    )
+    let (l1, _) = start_request(login_req)
+    let (l2, _) = resume_step(move l1, "{\"ok\":true,\"hex\":\"ip_h\"}")
+    let (l3, _) = resume_step(move l2, "{\"ok\":true,\"hex\":\"sw_ip\"}")
+    let (l4, _) = resume_step(move l3, "{\"ok\":true,\"rows\":[{\"cnt\":0}]}")
+    let (l5, _) = resume_step(move l4, "{\"ok\":true,\"hex\":\"sw_user\"}")
+    let (l6, _) = resume_step(move l5, "{\"ok\":true,\"rows\":[{\"cnt\":0}]}")
+    let (l7, _) = resume_step(move l6, "{\"ok\":true,\"hex\":\"ev_ip\"}")
+    let (l8, _) = resume_step(move l7, "{\"ok\":true,\"changes\":1}")
+    let (l9, o_verify) = resume_step(move l8, "{\"ok\":true,\"rows\":[]}")
+    assert json_field_str_or(parse_json_ok(o_verify), "op", "") == "pbkdf2_verify"
+    assert json_field_str_or(parse_json_ok(o_verify), "stored", "") == DUMMY_PASSWORD_HASH
+    let (l10, _) = resume_step(move l9, "{\"ok\":true,\"valid\":false}")
+    let (l11, _) = resume_step(move l10, "{\"ok\":true,\"hex\":\"ev_fail\"}")
+    let (_, login_fail) = resume_step(move l11, "{\"ok\":true,\"changes\":1}")
+    assert json_field_i64_or(parse_json_ok(login_fail), "status", 0i64) == 401i64
+
+    let logout_req = make_req_json(
+        "POST",
+        "https://playheavysim.com/api/auth/logout",
+        "",
+        [
+            HeaderPair { name: "origin", value: "https://playheavysim.com" },
+            HeaderPair { name: "cookie", value: "hs_session=abcdef0123456789abcdef0123456789" },
+        ],
+        70001i64
+    )
+    let (lo1, _) = start_request(logout_req)
+    let (lo2, _) = resume_step(move lo1, "{\"ok\":true,\"hex\":\"sess_h\"}")
+    let (_, lo_out) = resume_step(move lo2, "{\"ok\":true,\"changes\":1}")
+    let vlo = parse_json_ok(lo_out)
+    assert json_field_i64_or(vlo, "status", 0i64) == 200i64
+    assert has_header(vlo, "set-cookie", "Max-Age=0")
+
+    let rename_req = make_req_json(
+        "POST",
+        "https://playheavysim.com/api/profile/name",
+        "{\"displayName\":\"MedicKiller\"}",
+        [
+            HeaderPair { name: "origin", value: "https://playheavysim.com" },
+            HeaderPair { name: "cookie", value: "hs_guest=ff00ff00ff00ff00" },
+        ],
+        80001i64
+    )
+    let (p1, _) = start_request(rename_req)
+    let (p2, _) = resume_step(move p1, "{\"ok\":true,\"hex\":\"ip_h\"}")
+    let (p3, _) = resume_step(move p2, "{\"ok\":true,\"hex\":\"sw_h\"}")
+    let (p4, _) = resume_step(move p3, "{\"ok\":true,\"rows\":[{\"cnt\":0}]}")
+    let (p5, _) = resume_step(move p4, "{\"ok\":true,\"hex\":\"ev_h\"}")
+    let (p6, _) = resume_step(move p5, "{\"ok\":true,\"changes\":1}")
+    let (_, p_out) = resume_step(move p6, "{\"ok\":true,\"changes\":3}")
+    let vp = parse_json_ok(p_out)
+    assert json_field_i64_or(vp, "status", 0i64) == 200i64
+    let bp = parse_json_ok(json_field_str_or(vp, "body", "{}"))
+    assert json_field_str_or(bp, "displayName", "") == "MedicKiller#7717"
+    assert json_field_i64_or(bp, "updatedRuns", 0i64) == 3i64
+}
+
+test "google oauth start callback and malformed input handling" {
+    let (_, unconf) = start_request(make_req_json("GET", "https://playheavysim.com/api/auth/google/start?returnTo=/play", "", [], 90001i64))
+    let vu = parse_json_ok(unconf)
+    assert json_field_i64_or(vu, "status", 0i64) == 302i64
+    assert has_header(vu, "location", "auth_error=google_not_configured")
+
+    let gstart_req = make_req_json_with_google(
+        "GET",
+        "https://playheavysim.com/api/auth/google/start?returnTo=/#leaderboard",
+        [HeaderPair { name: "cookie", value: "hs_guest=ff00ff00ff00ff00" }],
+        90001i64
+    )
+    let (g1, _) = start_request(gstart_req)
+    let (g2, _) = resume_step(move g1, "{\"ok\":true,\"hex\":\"st_tok_0123456789abcdef0123456789abcdef01234567\"}")
+    let (g3, _) = resume_step(move g2, "{\"ok\":true,\"hex\":\"st_hash\"}")
+    let (g4, _) = resume_step(move g3, "{\"ok\":true,\"hex\":\"0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20\"}")
+    let (g5, _) = resume_step(move g4, "{\"ok\":true,\"hex\":\"abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789\"}")
+    let (g6, _) = resume_step(move g5, "{\"ok\":true,\"changes\":0}")
+    let (_, gs_out) = resume_step(move g6, "{\"ok\":true,\"changes\":1}")
+    let vgs = parse_json_ok(gs_out)
+    assert json_field_i64_or(vgs, "status", 0i64) == 302i64
+    assert has_header(vgs, "location", "https://accounts.google.com/o/oauth2/v2/auth?")
+    assert has_header(vgs, "location", "&state=st_tok_0123456789abcdef0123456789abcdef01234567&")
+    assert has_header(vgs, "set-cookie", "hs_oauth_state=")
+    assert encode_form_body([HeaderPair { name: "a", value: "1 2" }, HeaderPair { name: "b", value: "3" }]) == "a=1+2&b=3"
+    assert build_redirect_target("https://playheavysim.com", "/play?x=1#top", [HeaderPair { name: "auth", value: "google" }]) == "https://playheavysim.com/play?x=1&auth=google#top"
+
+    let (_, bad_cb) = start_request(make_req_json_with_google(
+        "GET",
+        "https://playheavysim.com/api/auth/google/callback?code=abc&state=mismatch",
+        [HeaderPair { name: "cookie", value: "hs_oauth_state=expected" }],
+        90001i64
+    ))
+    let vcb = parse_json_ok(bad_cb)
+    assert json_field_i64_or(vcb, "status", 0i64) == 302i64
+    assert has_header(vcb, "location", "auth_error=invalid_state")
+
+    let (_, bad_json) = start_request("not valid json")
+    assert json_field_i64_or(parse_json_ok(bad_json), "status", 0i64) == 400i64
+
+    let (_, wrong_method) = start_request(make_req_json("POST", "https://playheavysim.com/api/leaderboard", "{}", [HeaderPair { name: "origin", value: "https://playheavysim.com" }], 1000i64))
+    assert json_field_i64_or(parse_json_ok(wrong_method), "status", 0i64) == 405i64
+
+    let (_, not_found) = start_request(make_req_json("GET", "https://playheavysim.com/api/unknown", "", [], 1000i64))
+    assert json_field_i64_or(parse_json_ok(not_found), "status", 0i64) == 404i64
+
+    let (_, missing_detail_id) = start_request(make_req_json("GET", "https://playheavysim.com/api/runs/detail", "", [], 1000i64))
+    assert json_field_i64_or(parse_json_ok(missing_detail_id), "status", 0i64) == 400i64
+}

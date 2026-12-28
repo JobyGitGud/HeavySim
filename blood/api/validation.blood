@@ -1,0 +1,271 @@
+namespace hs_api
+
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+priv fn is_lower_hex(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8)
+}
+
+priv fn is_js_whitespace(cp: u32) -> bool {
+    cp == 0x09u32 ||
+        cp == 0x0Au32 ||
+        cp == 0x0Bu32 ||
+        cp == 0x0Cu32 ||
+        cp == 0x0Du32 ||
+        cp == 0x20u32 ||
+        cp == 0xA0u32 ||
+        cp == 0x1680u32 ||
+        (cp >= 0x2000u32 && cp <= 0x200Au32) ||
+        cp == 0x2028u32 ||
+        cp == 0x2029u32 ||
+        cp == 0x202Fu32 ||
+        cp == 0x205Fu32 ||
+        cp == 0x3000u32 ||
+        cp == 0xFEFFu32
+}
+
+priv fn push_utf8_char(mut out: std.bytes.Bytes, cp: u32) {
+    if cp <= 0x7Fu32 {
+        out.push_byte(cp.to_u8())
+    } else if cp <= 0x7FFu32 {
+        out.push_byte((0xC0u32 | (cp >> 6u32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else if cp <= 0xFFFFu32 {
+        out.push_byte((0xE0u32 | (cp >> 12u32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else {
+        out.push_byte((0xF0u32 | (cp >> 18u32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 12u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    }
+}
+
+pub fn utf16_len(s: str) -> u64 {
+    let total = 0u64
+    for cp in s.chars() {
+        if cp > 0xFFFFu32 {
+            total = total + 2u64
+        } else {
+            total = total + 1u64
+        }
+    }
+    total
+}
+
+pub fn slice_utf16_prefix(s: str, max_units: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let used = 0u64
+    for cp in s.chars() {
+        let units = if cp > 0xFFFFu32 { 2u64 } else { 1u64 }
+        if used + units > max_units {
+            break
+        }
+        push_utf8_char(mut out, cp)
+        used = used + units
+    }
+    let res = try { out.to_str()? }
+    match res {
+        .Ok(text) => text,
+        .Err(_) => "",
+    }
+}
+
+priv fn clean_and_collapse_name(input: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(input.len())
+    let pending_space = false
+    let started = false
+    for cp in input.chars() {
+        if cp <= 0x1Fu32 || cp == 0x7Fu32 || cp == 0x3Cu32 || cp == 0x3Eu32 {
+            continue
+        }
+        if is_js_whitespace(cp) {
+            if started {
+                pending_space = true
+            }
+            continue
+        }
+        if pending_space {
+            out.push_byte(32u8)
+            pending_space = false
+        }
+        push_utf8_char(mut out, cp)
+        started = true
+    }
+    let res = try { out.to_str()? }
+    match res {
+        .Ok(s) => s,
+        .Err(_) => "",
+    }
+}
+
+priv fn trim_end_spaces(s: str) -> str {
+    let end = s.len()
+    while end > 0u64 {
+        let b = s.byte(end - 1u64)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+            end = end - 1u64
+        } else {
+            break
+        }
+    }
+    s[0u64..end].clone()
+}
+
+pub fn sanitize_display_name(input: Option<str>) -> Option<str> {
+    let raw = match input {
+        .Some(s) => s,
+        .None => return .None,
+    }
+    let cleaned = clean_and_collapse_name(raw)
+    let len = utf16_len(cleaned)
+    if len < 2u64 || len > 20u64 {
+        return .None
+    }
+    .Some(cleaned)
+}
+
+pub fn normalize_username(input: Option<str>) -> Option<str> {
+    let raw = match input {
+        .Some(s) => s,
+        .None => return .None,
+    }
+    let trimmed = ascii_lower(raw.trim())
+    let n = trimmed.len()
+    if n < 3u64 || n > 20u64 {
+        return .None
+    }
+    for i in 0u64..n {
+        let b = trimmed.byte(i)
+        let ok = (b >= 97u8 && b <= 122u8) ||
+            (b >= 48u8 && b <= 57u8) ||
+            b == 95u8 ||
+            b == 46u8 ||
+            b == 45u8
+        if !ok {
+            return .None
+        }
+    }
+    .Some(trimmed)
+}
+
+@overflow(wrap)
+priv fn fnv1a_step_i32(hash: i32, code_unit: i32) -> i32 {
+    (hash ^ code_unit) * 16777619i32
+}
+
+pub fn guest_tag_for_id(guest_id: str) -> str {
+    let hash: i32 = 2166136261u32.to_i32()
+    for cp in guest_id.chars() {
+        if cp <= 0xFFFFu32 {
+            hash = fnv1a_step_i32(hash, cp.to_i32())
+        } else {
+            let adj = cp - 0x10000u32
+            let hi = (0xD800u32 + (adj >> 10u32)).to_i32()
+            let lo = (0xDC00u32 + (adj & 0x3FFu32)).to_i32()
+            hash = fnv1a_step_i32(hash, hi)
+            hash = fnv1a_step_i32(hash, lo)
+        }
+    }
+    let signed64: i64 = hash.to_i64()
+    let abs_val: u64 = if signed64 < 0i64 { (0i64 - signed64).to_u64() } else { signed64.to_u64() }
+    let tag = abs_val % 10000u64
+    let d0 = ((tag / 1000u64) % 10u64 + 48u64).to_u8()
+    let d1 = ((tag / 100u64) % 10u64 + 48u64).to_u8()
+    let d2 = ((tag / 10u64) % 10u64 + 48u64).to_u8()
+    let d3 = ((tag % 10u64) + 48u64).to_u8()
+    let out = std.bytes.Bytes.with_capacity(4u64)
+    out.push_byte(d0)
+    out.push_byte(d1)
+    out.push_byte(d2)
+    out.push_byte(d3)
+    try { out.to_str()? } catch { std.Malformed { .. } => "0000" }
+}
+
+pub fn strip_guest_tag(name: str) -> str {
+    let base = name.trim()
+    while base.len() >= 5u64 {
+        let start = base.len() - 5u64
+        if base.byte(start) == 35u8 &&
+            is_ascii_digit(base.byte(start + 1u64)) &&
+            is_ascii_digit(base.byte(start + 2u64)) &&
+            is_ascii_digit(base.byte(start + 3u64)) &&
+            is_ascii_digit(base.byte(start + 4u64))
+        {
+            base = trim_end_spaces(base[0u64..start].clone())
+        } else {
+            break
+        }
+    }
+    base
+}
+
+pub fn sanitize_guest_base_name(input: Option<str>) -> Option<str> {
+    let raw = match input {
+        .Some(s) => s,
+        .None => return .None,
+    }
+    let cleaned = strip_guest_tag(clean_and_collapse_name(raw))
+    let truncated = slice_utf16_prefix(cleaned, 15u64)
+    let base = strip_guest_tag(truncated)
+    if utf16_len(base) >= 2u64 {
+        return .Some(base)
+    }
+    .None
+}
+
+pub fn format_guest_display_name(input: Option<str>, guest_id: str) -> str {
+    let base = sanitize_guest_base_name(input) ?? "Heavy"
+    let tag = guest_tag_for_id(guest_id)
+    "$base#$tag"
+}
+
+pub fn default_guest_name(guest_id: str) -> str {
+    let tag = guest_tag_for_id(guest_id)
+    "Heavy#$tag"
+}
+
+pub fn is_valid_guest_id(guest_id: str) -> bool {
+    let n = guest_id.len()
+    if n < 16u64 || n > 64u64 {
+        return false
+    }
+    for i in 0u64..n {
+        if !is_lower_hex(guest_id.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn sanitize_return_path(input: Option<str>) -> str {
+    let raw = match input {
+        .Some(s) => s,
+        .None => return "/#leaderboard",
+    }
+    let trimmed = raw.trim()
+    if !trimmed.starts_with("/") || trimmed.starts_with("//") {
+        return "/#leaderboard"
+    }
+    for i in 0u64..trimmed.len() {
+        let b = trimmed.byte(i)
+        if b == 13u8 || b == 10u8 {
+            return "/#leaderboard"
+        }
+    }
+    slice_utf16_prefix(trimmed, 200u64)
+}
+
+pub fn is_allowed_turnstile_host(hostname: str) -> bool {
+    let host = ascii_lower(hostname)
+    if host == "playheavysim.com" || host == "www.playheavysim.com" {
+        return true
+    }
+    if host == "heavysim.pages.dev" || host.ends_with(".heavysim.pages.dev") {
+        return true
+    }
+    host == "127.0.0.1" || host == "localhost" || host == "example.com"
+}

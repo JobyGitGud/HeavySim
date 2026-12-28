@@ -1,0 +1,16 @@
+Package {
+    name: "hs_api"
+    ffi: Ffi {
+        symbols: [
+            "api_alloc",
+            "api_free_buf",
+            "api_handle_request",
+            "api_resume_io",
+            "api_response_ptr",
+            "api_response_len",
+            "api_session_free",
+            "blood_alloc",
+            "blood_free"
+        ]
+    }
+}

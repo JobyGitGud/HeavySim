@@ -1,0 +1,94 @@
+namespace hs_api
+
+extern service WasmAlloc {
+    fn alloc_raw(size: std.ffi.CSize, align: std.ffi.CSize) -> std.ffi.MutPtr<u8> = "blood_alloc"
+    fn free_raw(ptr: std.ffi.MutPtr<u8>, size: std.ffi.CSize) = "blood_free"
+}
+
+pub struct ApiSession {
+    pub state: ApiState
+    pub out_ptr: u32
+    pub out_len: u32
+}
+
+priv fn alloc_str_copy(src: str) -> (u32, u32) needs { WasmAlloc, std.Unsafe } {
+    let n = src.len()
+    if n == 0u64 {
+        return (0u32, 0u32)
+    }
+    let p = WasmAlloc.alloc_raw(std.ffi.CSize.from_u64(n), std.ffi.CSize.from_u64(16u64))
+    for i in 0u64..n {
+        p.write_at(i, src.byte(i))
+    }
+    (p.raw().to_u32(), n.to_u32())
+}
+
+priv fn free_if_nonzero(ptr: u32, len: u32) needs { WasmAlloc, std.Unsafe } {
+    if ptr != 0u32 && len != 0u32 {
+        let p = std.ffi.MutPtr.from_raw<u8>(ptr.to_u64())
+        WasmAlloc.free_raw(p, std.ffi.CSize.from_u64(len.to_u64()))
+    }
+}
+
+@export("api_alloc")
+pub fn api_alloc(len: u32) -> u32 {
+    if len == 0u32 {
+        return 0u32
+    }
+    provide { WasmAlloc } {
+        WasmAlloc.alloc_raw(std.ffi.CSize.from_u64(len.to_u64()), std.ffi.CSize.from_u64(16u64)).raw().to_u32()
+    }
+}
+
+@export("api_free_buf")
+pub fn api_free_buf(ptr: u32, len: u32) {
+    provide { WasmAlloc, std.Unsafe } {
+        free_if_nonzero(ptr, len)
+    }
+}
+
+@export("api_handle_request")
+pub fn api_handle_request(req_bytes: [u8]) -> u64 {
+    let parsed_req = try { std.text.from_utf8_slice(req_bytes)? }
+    let req_str = match parsed_req {
+        .Ok(s) => s,
+        .Err(_) => "{",
+    }
+    let (st, reply) = start_request(req_str)
+    let (op, ol) = provide { WasmAlloc, std.Unsafe } { alloc_str_copy(reply) }
+    std.hot.box_new(ApiSession { state: st, out_ptr: op, out_len: ol })
+}
+
+@export("api_resume_io")
+pub fn api_resume_io(handle: u64, io_bytes: [u8]) -> u64 {
+    let parsed_io = try { std.text.from_utf8_slice(io_bytes)? }
+    let io_str = match parsed_io {
+        .Ok(s) => s,
+        .Err(_) => "{",
+    }
+    let prev = std.hot.box_into_inner<ApiSession>(handle)
+    provide { WasmAlloc, std.Unsafe } {
+        free_if_nonzero(prev.out_ptr, prev.out_len)
+    }
+    let (next_st, reply) = resume_step(move prev.state, io_str)
+    let (op, ol) = provide { WasmAlloc, std.Unsafe } { alloc_str_copy(reply) }
+    std.hot.box_new(ApiSession { state: next_st, out_ptr: op, out_len: ol })
+}
+
+@export("api_response_ptr")
+pub fn api_response_ptr(handle: u64) -> u32 {
+    std.hot.with_box<ApiSession, u32>(handle) { s => s.out_ptr }
+}
+
+@export("api_response_len")
+pub fn api_response_len(handle: u64) -> u32 {
+    std.hot.with_box<ApiSession, u32>(handle) { s => s.out_len }
+}
+
+@export("api_session_free")
+pub fn api_session_free(handle: u64) {
+    let s = std.hot.box_into_inner<ApiSession>(handle)
+    provide { WasmAlloc, std.Unsafe } {
+        free_if_nonzero(s.out_ptr, s.out_len)
+    }
+}
