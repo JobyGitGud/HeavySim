@@ -1,0 +1,422 @@
+namespace hs_render
+
+@derive(Copy, Eq)
+pub struct Vec2 {
+    pub x: f32
+    pub y: f32
+}
+
+@derive(Copy, Eq)
+pub struct Vec3 {
+    pub x: f32
+    pub y: f32
+    pub z: f32
+}
+
+@derive(Copy, Eq)
+pub struct Vec4 {
+    pub x: f32
+    pub y: f32
+    pub z: f32
+    pub w: f32
+}
+
+@derive(Copy, Eq)
+pub struct Quat {
+    pub x: f32
+    pub y: f32
+    pub z: f32
+    pub w: f32
+}
+
+@derive(Copy, Eq)
+pub struct Mat4 {
+    pub m: [f32; 16]
+}
+
+@overflow(wrap)
+pub fn fnv1a_32(text: str) -> u32 {
+    let h: u32 = 2166136261u32
+    for i in 0u64..text.len() {
+        h = h ^ text.byte(i).to_u32()
+        h = h * 16777619u32
+    }
+    h
+}
+
+pub fn abs_f32(x: f32) -> f32 {
+    if x < 0.0f32 { 0.0f32 - x } else { x }
+}
+
+pub fn sqrt_f32(x: f32) -> f32 {
+    if x <= 0.0f32 {
+        return 0.0f32
+    }
+    let d = x.to_f64()
+    let g = if d < 1.0f64 { 1.0f64 } else { d }
+    for _ in 0u64..20u64 {
+        g = 0.5f64 * (g + d / g)
+    }
+    g.to_f32()
+}
+
+pub fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+pub fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+pub fn source_hor_plus_vfov_deg(fov_desired_deg: f32) -> f32 {
+    let half_rad = (fov_desired_deg * std.f32.PI) / 360.0f32
+    let tan_v = std.f32.tan(half_rad) * 0.75f32
+    (2.0f32 * std.f32.atan(tan_v) * 180.0f32) / std.f32.PI
+}
+
+pub fn Vec3.new(x: f32, y: f32, z: f32) -> Vec3 {
+    Vec3 { x, y, z }
+}
+
+pub fn Vec3.zero() -> Vec3 {
+    Vec3 { x: 0.0f32, y: 0.0f32, z: 0.0f32 }
+}
+
+pub fn Vec3.one() -> Vec3 {
+    Vec3 { x: 1.0f32, y: 1.0f32, z: 1.0f32 }
+}
+
+pub fn Vec3.add(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
+}
+
+pub fn Vec3.sub(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+}
+
+pub fn Vec3.scale(v: Vec3, s: f32) -> Vec3 {
+    Vec3 { x: v.x * s, y: v.y * s, z: v.z * s }
+}
+
+pub fn Vec3.dot(a: Vec3, b: Vec3) -> f32 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+pub fn Vec3.cross(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 {
+        x: a.y * b.z - a.z * b.y,
+        y: a.z * b.x - a.x * b.z,
+        z: a.x * b.y - a.y * b.x,
+    }
+}
+
+pub fn Vec3.len_sq(v: Vec3) -> f32 {
+    v.x * v.x + v.y * v.y + v.z * v.z
+}
+
+pub fn Vec3.len(v: Vec3) -> f32 {
+    sqrt_f32(v.len_sq())
+}
+
+pub fn Vec3.normalize(v: Vec3) -> Vec3 {
+    let l = v.len()
+    if l > 1e-6f32 {
+        Vec3 { x: v.x / l, y: v.y / l, z: v.z / l }
+    } else {
+        Vec3 { x: 0.0f32, y: 1.0f32, z: 0.0f32 }
+    }
+}
+
+pub fn Vec3.lerp(a: Vec3, b: Vec3, t: f32) -> Vec3 {
+    Vec3 {
+        x: a.x + (b.x - a.x) * t,
+        y: a.y + (b.y - a.y) * t,
+        z: a.z + (b.z - a.z) * t,
+    }
+}
+
+pub fn Vec3.is_finite(v: Vec3) -> bool {
+    std.f32.is_finite(v.x) && std.f32.is_finite(v.y) && std.f32.is_finite(v.z)
+}
+
+pub fn Quat.identity() -> Quat {
+    Quat { x: 0.0f32, y: 0.0f32, z: 0.0f32, w: 1.0f32 }
+}
+
+pub fn Quat.new(x: f32, y: f32, z: f32, w: f32) -> Quat {
+    Quat { x, y, z, w }
+}
+
+pub fn Quat.normalize(q: Quat) -> Quat {
+    let l = sqrt_f32(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
+    if l > 1e-6f32 {
+        Quat { x: q.x / l, y: q.y / l, z: q.z / l, w: q.w / l }
+    } else {
+        Quat.identity()
+    }
+}
+
+pub fn Quat.conjugate(q: Quat) -> Quat {
+    Quat { x: 0.0f32 - q.x, y: 0.0f32 - q.y, z: 0.0f32 - q.z, w: q.w }
+}
+
+pub fn Quat.mul(a: Quat, b: Quat) -> Quat {
+    Quat {
+        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+    }
+}
+
+pub fn Quat.from_axis_angle(axis: Vec3, angle_rad: f32) -> Quat {
+    let u = axis.normalize()
+    let half = angle_rad * 0.5f32
+    let s = std.f32.sin(half)
+    let c = std.f32.cos(half)
+    Quat { x: u.x * s, y: u.y * s, z: u.z * s, w: c }
+}
+
+pub fn Quat.from_euler_yxz(pitch: f32, yaw: f32, roll: f32) -> Quat {
+    let qy = Quat.from_axis_angle(Vec3.new(0.0f32, 1.0f32, 0.0f32), yaw)
+    let qx = Quat.from_axis_angle(Vec3.new(1.0f32, 0.0f32, 0.0f32), pitch)
+    let qz = Quat.from_axis_angle(Vec3.new(0.0f32, 0.0f32, 1.0f32), roll)
+    qy.mul(qx).mul(qz).normalize()
+}
+
+pub fn Quat.from_euler_xyz(rx: f32, ry: f32, rz: f32) -> Quat {
+    let qx = Quat.from_axis_angle(Vec3.new(1.0f32, 0.0f32, 0.0f32), rx)
+    let qy = Quat.from_axis_angle(Vec3.new(0.0f32, 1.0f32, 0.0f32), ry)
+    let qz = Quat.from_axis_angle(Vec3.new(0.0f32, 0.0f32, 1.0f32), rz)
+    qx.mul(qy).mul(qz).normalize()
+}
+
+pub fn Quat.nlerp(a: Quat, b: Quat, t: f32) -> Quat {
+    let dot = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
+    let bx = if dot < 0.0f32 { 0.0f32 - b.x } else { b.x }
+    let by = if dot < 0.0f32 { 0.0f32 - b.y } else { b.y }
+    let bz = if dot < 0.0f32 { 0.0f32 - b.z } else { b.z }
+    let bw = if dot < 0.0f32 { 0.0f32 - b.w } else { b.w }
+    Quat {
+        x: a.x + (bx - a.x) * t,
+        y: a.y + (by - a.y) * t,
+        z: a.z + (bz - a.z) * t,
+        w: a.w + (bw - a.w) * t,
+    }.normalize()
+}
+
+pub fn Quat.slerp(a: Quat, b: Quat, t: f32) -> Quat {
+    let dot = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
+    let bx = if dot < 0.0f32 { 0.0f32 - b.x } else { b.x }
+    let by = if dot < 0.0f32 { 0.0f32 - b.y } else { b.y }
+    let bz = if dot < 0.0f32 { 0.0f32 - b.z } else { b.z }
+    let bw = if dot < 0.0f32 { 0.0f32 - b.w } else { b.w }
+    let d = clamp_f32(if dot < 0.0f32 { 0.0f32 - dot } else { dot }, 0.0f32, 1.0f32)
+    if d > 0.9995f32 {
+        return Quat {
+            x: a.x + (bx - a.x) * t,
+            y: a.y + (by - a.y) * t,
+            z: a.z + (bz - a.z) * t,
+            w: a.w + (bw - a.w) * t,
+        }.normalize()
+    }
+    let theta0 = std.f32.acos(d)
+    let theta = theta0 * t
+    let sin_theta = std.f32.sin(theta)
+    let sin_theta0 = std.f32.sin(theta0)
+    let s0 = std.f32.cos(theta) - d * sin_theta / sin_theta0
+    let s1 = sin_theta / sin_theta0
+    Quat {
+        x: a.x * s0 + bx * s1,
+        y: a.y * s0 + by * s1,
+        z: a.z * s0 + bz * s1,
+        w: a.w * s0 + bw * s1,
+    }.normalize()
+}
+
+pub fn Quat.rotate_vec3(q: Quat, v: Vec3) -> Vec3 {
+    let u = Vec3.new(q.x, q.y, q.z)
+    let t = u.cross(v).scale(2.0f32)
+    v.add(t.scale(q.w)).add(u.cross(t))
+}
+
+pub fn Quat.apply_additive(base: Quat, ref_q: Quat, sample_q: Quat, weight: f32) -> Quat {
+    let delta = ref_q.normalize().conjugate().mul(sample_q.normalize()).normalize()
+    let weighted = Quat.slerp(Quat.identity(), delta, clamp_f32(weight, 0.0f32, 1.0f32))
+    base.mul(weighted).normalize()
+}
+
+pub fn Quat.is_finite(q: Quat) -> bool {
+    std.f32.is_finite(q.x)
+        && std.f32.is_finite(q.y)
+        && std.f32.is_finite(q.z)
+        && std.f32.is_finite(q.w)
+}
+
+pub fn Mat4.identity() -> Mat4 {
+    Mat4 {
+        m: [
+            1.0f32, 0.0f32, 0.0f32, 0.0f32,
+            0.0f32, 1.0f32, 0.0f32, 0.0f32,
+            0.0f32, 0.0f32, 1.0f32, 0.0f32,
+            0.0f32, 0.0f32, 0.0f32, 1.0f32,
+        ],
+    }
+}
+
+pub fn Mat4.zero() -> Mat4 {
+    Mat4 {
+        m: [
+            0.0f32, 0.0f32, 0.0f32, 0.0f32,
+            0.0f32, 0.0f32, 0.0f32, 0.0f32,
+            0.0f32, 0.0f32, 0.0f32, 0.0f32,
+            0.0f32, 0.0f32, 0.0f32, 0.0f32,
+        ],
+    }
+}
+
+pub fn Mat4.from_trs(pos: Vec3, rot: Quat, scale: Vec3) -> Mat4 {
+    let q = rot.normalize()
+    let x2 = q.x + q.x
+    let y2 = q.y + q.y
+    let z2 = q.z + q.z
+    let xx = q.x * x2
+    let xy = q.x * y2
+    let xz = q.x * z2
+    let yy = q.y * y2
+    let yz = q.y * z2
+    let zz = q.z * z2
+    let wx = q.w * x2
+    let wy = q.w * y2
+    let wz = q.w * z2
+    Mat4 {
+        m: [
+            (1.0f32 - (yy + zz)) * scale.x,
+            (xy + wz) * scale.x,
+            (xz - wy) * scale.x,
+            0.0f32,
+            (xy - wz) * scale.y,
+            (1.0f32 - (xx + zz)) * scale.y,
+            (yz + wx) * scale.y,
+            0.0f32,
+            (xz + wy) * scale.z,
+            (yz - wx) * scale.z,
+            (1.0f32 - (xx + yy)) * scale.z,
+            0.0f32,
+            pos.x,
+            pos.y,
+            pos.z,
+            1.0f32,
+        ],
+    }
+}
+
+pub fn Mat4.mul(a: Mat4, b: Mat4) -> Mat4 {
+    let out: [f32; 16] = [
+        0.0f32, 0.0f32, 0.0f32, 0.0f32,
+        0.0f32, 0.0f32, 0.0f32, 0.0f32,
+        0.0f32, 0.0f32, 0.0f32, 0.0f32,
+        0.0f32, 0.0f32, 0.0f32, 0.0f32,
+    ]
+    for col in 0u64..4u64 {
+        let c = col * 4u64
+        let b0 = b.m[c]
+        let b1 = b.m[c + 1u64]
+        let b2 = b.m[c + 2u64]
+        let b3 = b.m[c + 3u64]
+        for row in 0u64..4u64 {
+            out[c + row] = a.m[row] * b0
+                + a.m[4u64 + row] * b1
+                + a.m[8u64 + row] * b2
+                + a.m[12u64 + row] * b3
+        }
+    }
+    Mat4 { m: out }
+}
+
+pub fn Mat4.transform_point(mat: Mat4, p: Vec3) -> Vec3 {
+    Vec3 {
+        x: mat.m[0u64] * p.x + mat.m[4u64] * p.y + mat.m[8u64] * p.z + mat.m[12u64],
+        y: mat.m[1u64] * p.x + mat.m[5u64] * p.y + mat.m[9u64] * p.z + mat.m[13u64],
+        z: mat.m[2u64] * p.x + mat.m[6u64] * p.y + mat.m[10u64] * p.z + mat.m[14u64],
+    }
+}
+
+pub fn Mat4.det(mat: Mat4) -> f32 {
+    let a00 = mat.m[0u64]
+    let a01 = mat.m[1u64]
+    let a02 = mat.m[2u64]
+    let a03 = mat.m[3u64]
+    let a10 = mat.m[4u64]
+    let a11 = mat.m[5u64]
+    let a12 = mat.m[6u64]
+    let a13 = mat.m[7u64]
+    let a20 = mat.m[8u64]
+    let a21 = mat.m[9u64]
+    let a22 = mat.m[10u64]
+    let a23 = mat.m[11u64]
+    let a30 = mat.m[12u64]
+    let a31 = mat.m[13u64]
+    let a32 = mat.m[14u64]
+    let a33 = mat.m[15u64]
+
+    let b00 = a00 * a11 - a01 * a10
+    let b01 = a00 * a12 - a02 * a10
+    let b02 = a00 * a13 - a03 * a10
+    let b03 = a01 * a12 - a02 * a11
+    let b04 = a01 * a13 - a03 * a11
+    let b05 = a02 * a13 - a03 * a12
+    let b06 = a20 * a31 - a21 * a30
+    let b07 = a20 * a32 - a22 * a30
+    let b08 = a20 * a33 - a23 * a30
+    let b09 = a21 * a32 - a22 * a31
+    let b10 = a21 * a33 - a23 * a31
+    let b11 = a22 * a33 - a23 * a32
+
+    b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06
+}
+
+pub fn Mat4.is_finite(mat: Mat4) -> bool {
+    for i in 0u64..16u64 {
+        if !std.f32.is_finite(mat.m[i]) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn Mat4.perspective_rh(vfov_rad: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
+    let safe_aspect = if aspect > 1e-4f32 { aspect } else { 1.0f32 }
+    let f = 1.0f32 / std.f32.tan(vfov_rad * 0.5f32)
+    let nf = 1.0f32 / (near - far)
+    Mat4 {
+        m: [
+            f / safe_aspect, 0.0f32, 0.0f32, 0.0f32,
+            0.0f32, f, 0.0f32, 0.0f32,
+            0.0f32, 0.0f32, (far + near) * nf, -1.0f32,
+            0.0f32, 0.0f32, 2.0f32 * far * near * nf, 0.0f32,
+        ],
+    }
+}
+
+pub fn Mat4.view_from_eye_quat(eye: Vec3, cam_rot: Quat) -> Mat4 {
+    let inv_q = cam_rot.normalize().conjugate()
+    let right = inv_q.rotate_vec3(Vec3.new(1.0f32, 0.0f32, 0.0f32))
+    let up = inv_q.rotate_vec3(Vec3.new(0.0f32, 1.0f32, 0.0f32))
+    let back = inv_q.rotate_vec3(Vec3.new(0.0f32, 0.0f32, 1.0f32))
+    let rot_m = Mat4.from_trs(Vec3.zero(), inv_q, Vec3.one())
+    let tx = 0.0f32 - (rot_m.m[0u64] * eye.x + rot_m.m[4u64] * eye.y + rot_m.m[8u64] * eye.z)
+    let ty = 0.0f32 - (rot_m.m[1u64] * eye.x + rot_m.m[5u64] * eye.y + rot_m.m[9u64] * eye.z)
+    let tz = 0.0f32 - (rot_m.m[2u64] * eye.x + rot_m.m[6u64] * eye.y + rot_m.m[10u64] * eye.z)
+    let _ = right
+    let _ = up
+    let _ = back
+    Mat4 {
+        m: [
+            rot_m.m[0u64], rot_m.m[1u64], rot_m.m[2u64], 0.0f32,
+            rot_m.m[4u64], rot_m.m[5u64], rot_m.m[6u64], 0.0f32,
+            rot_m.m[8u64], rot_m.m[9u64], rot_m.m[10u64], 0.0f32,
+            tx, ty, tz, 1.0f32,
+        ],
+    }
+}

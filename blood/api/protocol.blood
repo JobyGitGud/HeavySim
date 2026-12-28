@@ -1,0 +1,468 @@
+namespace hs_api
+
+pub struct HeaderPair {
+    pub name: str
+    pub value: str
+}
+
+pub struct EnvConfig {
+    pub ip_hash_salt: str
+    pub google_client_id: str
+    pub google_client_secret: str
+    pub google_token_url: str
+    pub google_userinfo_url: str
+    pub turnstile_site_key: str
+    pub turnstile_secret_key: str
+    pub turnstile_verify_url: str
+}
+
+pub struct HttpRequest {
+    pub method: str
+    pub url: str
+    pub scheme: str
+    pub host: str
+    pub origin: str
+    pub path: str
+    pub query: str
+    pub headers: Map<str, str>
+    pub body: str
+    pub now_ms: i64
+    pub env: EnvConfig
+}
+
+pub enum SqlParam {
+    Null,
+    Text(str),
+    Int(i64),
+    Float(f64),
+}
+
+pub enum IoRequest {
+    DbQuery { sql: str, params: Vec<SqlParam> },
+    DbExec { sql: str, params: Vec<SqlParam> },
+    Sha256 { input: str },
+    Pbkdf2Hash { password: str },
+    Pbkdf2Verify { password: str, stored: str },
+    RandomHex { byte_count: u64 },
+    HttpFetch { url: str, method: str, headers: Vec<HeaderPair>, body: str },
+}
+
+pub struct HttpResponse {
+    pub status: u64
+    pub headers: Vec<HeaderPair>
+    pub body: str
+    pub has_body: bool
+}
+
+pub fn empty_env() -> EnvConfig {
+    EnvConfig {
+        ip_hash_salt: "",
+        google_client_id: "",
+        google_client_secret: "",
+        google_token_url: "",
+        google_userinfo_url: "",
+        turnstile_site_key: "",
+        turnstile_secret_key: "",
+        turnstile_verify_url: "",
+    }
+}
+
+pub fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b >= 65u8 && b <= 90u8 {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => s.clone() }
+}
+
+pub fn ascii_upper(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b >= 97u8 && b <= 122u8 {
+            out.push_byte(b - 32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => s.clone() }
+}
+
+pub fn json_field_str(obj: std.json.Value, key: str) -> Option<str> {
+    if obj.get_view(key) is .Some(v) {
+        return v.as_str()
+    }
+    .None
+}
+
+pub fn json_field_str_or(obj: std.json.Value, key: str, fallback: str) -> str {
+    if json_field_str(obj, key) is .Some(s) {
+        return s
+    }
+    fallback.clone()
+}
+
+pub fn json_field_bool(obj: std.json.Value, key: str) -> Option<bool> {
+    if obj.get_view(key) is .Some(v) {
+        return v.as_bool()
+    }
+    .None
+}
+
+pub fn json_val_as_f64(v: std.json.Value) -> Option<f64> {
+    if v.as_f64() is .Some(f) {
+        return .Some(f)
+    }
+    if v.as_i64() is .Some(i) {
+        return .Some(i.to_f64())
+    }
+    if v.as_u64() is .Some(u) {
+        return .Some(u.to_f64())
+    }
+    .None
+}
+
+pub fn json_val_as_i64(v: std.json.Value) -> Option<i64> {
+    if v.as_i64() is .Some(i) {
+        return .Some(i)
+    }
+    if v.as_u64() is .Some(u) {
+        return .Some(u.to_i64())
+    }
+    if v.as_f64() is .Some(f) {
+        if std.f64.is_finite(f) {
+            return .Some(f.to_i64())
+        }
+    }
+    .None
+}
+
+pub fn json_field_i64_or(obj: std.json.Value, key: str, fallback: i64) -> i64 {
+    if obj.get_view(key) is .Some(v) {
+        if json_val_as_i64(v) is .Some(n) {
+            return n
+        }
+        if v.as_str() is .Some(s) {
+            let trimmed = s.trim()
+            let parsed = try { std.num.parse_i64(trimmed)? } catch {
+                std.Malformed { .. } | std.Overflow { .. } => fallback
+            }
+            return parsed
+        }
+    }
+    fallback
+}
+
+pub fn json_field_f64_or(obj: std.json.Value, key: str, fallback: f64) -> f64 {
+    if obj.get_view(key) is .Some(v) {
+        if json_val_as_f64(v) is .Some(n) {
+            return n
+        }
+        if v.as_str() is .Some(s) {
+            let trimmed = s.trim()
+            let parsed = try { std.num.parse_f64(trimmed)? } catch {
+                std.Malformed { .. } => fallback
+            }
+            return parsed
+        }
+    }
+    fallback
+}
+
+pub fn parse_http_request(raw_json: str) -> Option<HttpRequest> {
+    let root = try { std.json.Value.parse(raw_json)? } catch { std.json.Bad { .. } => return .None }
+    if !root.is_object() {
+        return .None
+    }
+    let method = ascii_upper(json_field_str_or(root, "method", "GET"))
+    let url_str = json_field_str_or(root, "url", "http://localhost/")
+    let parsed_url = try { std.url.parse(url_str)? } catch { std.Malformed { .. } => return .None }
+    let origin = parsed_url.origin()
+    let scheme = parsed_url.scheme.clone()
+    let host = ascii_lower(parsed_url.host)
+    let path = parsed_url.path.clone()
+    let query = match parsed_url.query {
+        .Some(q) => q.clone(),
+        .None => "",
+    }
+    let headers: Map<str, str> = Map.new()
+    if root.get_view("headers") is .Some(hdrs) {
+        if hdrs.is_object() {
+            let keys: Vec<str> = [
+                "cookie",
+                "origin",
+                "referer",
+                "sec-fetch-site",
+                "content-length",
+                "cf-connecting-ip",
+                "x-forwarded-for",
+                "x-heavysim-guest",
+                "content-type",
+                "authorization"
+            ]
+            for k in keys {
+                if hdrs.get_view(k) is .Some(hv) {
+                    if hv.as_str() is .Some(s) {
+                        headers.insert(k.clone(), move s)
+                    }
+                }
+            }
+        }
+    }
+    let body = json_field_str_or(root, "body", "")
+    let now_ms = json_field_i64_or(root, "nowMs", 0i64)
+    let env = empty_env()
+    if root.get_view("env") is .Some(ev) {
+        if ev.is_object() {
+            env.ip_hash_salt = json_field_str_or(ev, "ipHashSalt", "")
+            env.google_client_id = json_field_str_or(ev, "googleClientId", "")
+            env.google_client_secret = json_field_str_or(ev, "googleClientSecret", "")
+            env.google_token_url = json_field_str_or(ev, "googleTokenUrl", "")
+            env.google_userinfo_url = json_field_str_or(ev, "googleUserinfoUrl", "")
+            env.turnstile_site_key = json_field_str_or(ev, "turnstileSiteKey", "")
+            env.turnstile_secret_key = json_field_str_or(ev, "turnstileSecretKey", "")
+            env.turnstile_verify_url = json_field_str_or(ev, "turnstileVerifyUrl", "")
+        }
+    }
+    .Some(HttpRequest {
+        method,
+        url: url_str,
+        scheme,
+        host,
+        origin,
+        path,
+        query,
+        headers,
+        body,
+        now_ms,
+        env,
+    })
+}
+
+pub fn req_header(req: HttpRequest, name: str) -> Option<str> {
+    let key = ascii_lower(name)
+    if req.headers.get_view(key) is .Some(v) {
+        return .Some(v.to_owned())
+    }
+    .None
+}
+
+pub fn query_param_opt(query: str, key: str) -> Option<str> {
+    if query.is_empty() {
+        return .None
+    }
+    try {
+        let v = std.url.query_param(query, key)?
+        .Some(v)
+    } catch {
+        NotFound | std.Malformed { .. } => .None
+    }
+}
+
+priv fn write_sql_params(mut w: std.json.Writer, params: Vec<SqlParam>) {
+    w.field_array("params") { mut w =>
+        for p in params {
+            match p {
+                .Null => w.null(),
+                .Text(s) => w.str(s),
+                .Int(n) => w.i64(n),
+                .Float(f) => w.f64(f),
+            }
+        }
+    }
+}
+
+pub fn encode_io_request(req: IoRequest) -> str {
+    let w = std.json.Writer.new()
+    w.object { mut w =>
+        w.field_str("kind", "io")
+        match req {
+            .DbQuery { sql, params } => {
+                w.field_str("op", "db_query")
+                w.field_str("sql", sql)
+                write_sql_params(mut w, params)
+            },
+            .DbExec { sql, params } => {
+                w.field_str("op", "db_exec")
+                w.field_str("sql", sql)
+                write_sql_params(mut w, params)
+            },
+            .Sha256 { input } => {
+                w.field_str("op", "sha256")
+                w.field_str("input", input)
+            },
+            .Pbkdf2Hash { password } => {
+                w.field_str("op", "pbkdf2_hash")
+                w.field_str("password", password)
+            },
+            .Pbkdf2Verify { password, stored } => {
+                w.field_str("op", "pbkdf2_verify")
+                w.field_str("password", password)
+                w.field_str("stored", stored)
+            },
+            .RandomHex { byte_count } => {
+                w.field_str("op", "random_hex")
+                w.field_u64("bytes", byte_count)
+            },
+            .HttpFetch { url, method, headers, body } => {
+                w.field_str("op", "http_fetch")
+                w.field_str("url", url)
+                w.field_str("method", method)
+                w.field_array("headers") { mut w =>
+                    for h in headers {
+                        w.array { mut w =>
+                            w.str(h.name)
+                            w.str(h.value)
+                        }
+                    }
+                }
+                w.field_str("body", body)
+            },
+        }
+    }
+    w.finish()
+}
+
+pub fn encode_http_response(resp: HttpResponse) -> str {
+    let w = std.json.Writer.new()
+    w.object { mut w =>
+        w.field_str("kind", "response")
+        w.field_u64("status", resp.status)
+        w.field_array("headers") { mut w =>
+            for h in resp.headers {
+                w.array { mut w =>
+                    w.str(h.name)
+                    w.str(h.value)
+                }
+            }
+        }
+        if resp.has_body {
+            w.field_str("body", resp.body)
+        } else {
+            w.field_null("body")
+        }
+    }
+    w.finish()
+}
+
+pub fn encode_next_passthrough(headers: Vec<HeaderPair>) -> str {
+    let w = std.json.Writer.new()
+    w.object { mut w =>
+        w.field_str("kind", "next")
+        w.field_array("headers") { mut w =>
+            for h in headers {
+                w.array { mut w =>
+                    w.str(h.name)
+                    w.str(h.value)
+                }
+            }
+        }
+    }
+    w.finish()
+}
+
+pub fn hex_nibble(b: u8) -> Option<u8> {
+    if b >= 48u8 && b <= 57u8 {
+        return .Some(b - 48u8)
+    }
+    if b >= 97u8 && b <= 102u8 {
+        return .Some(b - 87u8)
+    }
+    if b >= 65u8 && b <= 70u8 {
+        return .Some(b - 55u8)
+    }
+    .None
+}
+
+pub fn hex_to_bytes(hex: str) -> Option<Vec<u8>> {
+    if hex.len() % 2u64 != 0u64 {
+        return .None
+    }
+    let out: Vec<u8> = Vec.with_capacity(hex.len() / 2u64)
+    let i = 0u64
+    while i < hex.len() {
+        let hi = match hex_nibble(hex.byte(i)) {
+            .Some(v) => v,
+            .None => return .None,
+        }
+        let lo = match hex_nibble(hex.byte(i + 1u64)) {
+            .Some(v) => v,
+            .None => return .None,
+        }
+        out.push((hi << 4u8) | lo)
+        i = i + 2u64
+    }
+    .Some(out)
+}
+
+pub fn base64url_encode(bytes: [u8]) -> str {
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    let out = std.bytes.Bytes.with_capacity((bytes.len() * 4u64 + 2u64) / 3u64)
+    let i = 0u64
+    let n = bytes.len()
+    while i + 3u64 <= n {
+        let b0 = bytes[i].to_u64()
+        let b1 = bytes[i + 1u64].to_u64()
+        let b2 = bytes[i + 2u64].to_u64()
+        let triple = (b0 << 16u64) | (b1 << 8u64) | b2
+        out.push_byte(alphabet.byte((triple >> 18u64) & 63u64))
+        out.push_byte(alphabet.byte((triple >> 12u64) & 63u64))
+        out.push_byte(alphabet.byte((triple >> 6u64) & 63u64))
+        out.push_byte(alphabet.byte(triple & 63u64))
+        i = i + 3u64
+    }
+    let rem = n - i
+    if rem == 1u64 {
+        let b0 = bytes[i].to_u64()
+        out.push_byte(alphabet.byte((b0 >> 2u64) & 63u64))
+        out.push_byte(alphabet.byte((b0 << 4u64) & 63u64))
+    } else if rem == 2u64 {
+        let b0 = bytes[i].to_u64()
+        let b1 = bytes[i + 1u64].to_u64()
+        let pair = (b0 << 8u64) | b1
+        out.push_byte(alphabet.byte((pair >> 10u64) & 63u64))
+        out.push_byte(alphabet.byte((pair >> 4u64) & 63u64))
+        out.push_byte(alphabet.byte((pair << 2u64) & 63u64))
+    }
+    let res = try { out.to_str()? }
+    match res {
+        .Ok(s) => s,
+        .Err(_) => "",
+    }
+}
+
+pub fn hex_to_base64url(hex: str) -> str {
+    match hex_to_bytes(hex) {
+        .Some(bytes) => base64url_encode(bytes.view_of()),
+        .None => "",
+    }
+}
+
+pub fn format_uuid_v4_from_hex(hex: str) -> str {
+    let lower = ascii_lower(hex)
+    if lower.len() < 32u64 {
+        return "00000000-0000-4000-8000-000000000000"
+    }
+    let out = std.bytes.Bytes.with_capacity(36u64)
+    let hex_chars = "0123456789abcdef"
+    for i in 0u64..32u64 {
+        if i == 8u64 || i == 12u64 || i == 16u64 || i == 20u64 {
+            out.push_byte(45u8)
+        }
+        if i == 12u64 {
+            out.push_byte(52u8)
+        } else if i == 16u64 {
+            let v = hex_nibble(lower.byte(i)) ?? 0u8
+            let variant = (v & 3u8) | 8u8
+            out.push_byte(hex_chars.byte(variant.to_u64()))
+        } else {
+            out.push_byte(lower.byte(i))
+        }
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "00000000-0000-4000-8000-000000000000" }
+}

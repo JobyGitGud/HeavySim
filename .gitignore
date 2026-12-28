@@ -1,8 +1,7 @@
-node_modules/
 dist/
-.vite/
+.blood-build/
 .wrangler/
-rust/heavysim-wasm/target/
+functions/heavysim_api.wasm
 *.log
 .DS_Store
 Thumbs.db

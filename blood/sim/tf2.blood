@@ -1,0 +1,86 @@
+namespace hs_sim.tf2
+
+pub const M_YAW: f64 = 0.022
+pub const M_PITCH: f64 = 0.022
+pub const MAX_PITCH_DEG: f64 = 89.0
+pub const DEFAULT_SENSITIVITY: f64 = 1.75
+pub const DEFAULT_FOV_DESIRED: f64 = 90.0
+pub const DEFAULT_VIEWMODEL_FOV: f64 = 70.0
+
+pub const PLAYER_HALF_WIDTH: f64 = 24.0
+pub const PLAYER_STAND_HEIGHT: f64 = 82.0
+pub const PLAYER_CROUCH_HEIGHT: f64 = 62.0
+pub const PLAYER_EYE_STAND: f64 = 68.0
+pub const PLAYER_EYE_CROUCH: f64 = 48.0
+pub const STEP_HEIGHT: f64 = 18.0
+
+pub const SPEED_WALK: f64 = 230.0
+pub const SPEED_SLOW_WALK: f64 = 115.0
+pub const SPEED_REVVED: f64 = 110.0
+pub const SPEED_CROUCH: f64 = 76.67
+pub const BACKWARD_MULTIPLIER: f64 = 0.9
+
+pub const GRAVITY: f64 = 800.0
+pub const JUMP_SPEED: f64 = 289.0
+pub const ACCELERATE: f64 = 10.0
+pub const AIR_ACCELERATE: f64 = 10.0
+pub const AIR_WISH_CAP: f64 = 30.0
+pub const FRICTION: f64 = 4.0
+pub const STOP_SPEED: f64 = 100.0
+
+pub const MAX_HP: f64 = 300.0
+pub const MAX_OVERHEAL_HP: f64 = 450.0
+pub const OVERHEAL_DECAY_PER_SEC: f64 = 10.0
+pub const HEAL_ON_HIT_PER_BULLET: f64 = 1.25
+pub const HEAL_ON_KILL: f64 = 24.0
+pub const MEDKIT_HEAL: f64 = 150.0
+pub const MEDKIT_RESPAWN_SEC: f64 = 15.0
+
+pub const MINIGUN_SPINUP_TIME: f64 = 0.87
+pub const MINIGUN_SPINDOWN_TIME: f64 = 0.87
+pub const MINIGUN_FIRE_INTERVAL: f64 = 0.1
+pub const MINIGUN_BULLETS_PER_SHOT: u64 = 4u64
+pub const MINIGUN_BASE_DAMAGE: f64 = 9.0
+pub const MINIGUN_MAX_RAMPUP: f64 = 1.5
+pub const MINIGUN_MIN_FALLOFF: f64 = 0.5
+pub const MINIGUN_MID_DIST: f64 = 512.0
+pub const MINIGUN_MAX_DIST: f64 = 1024.0
+pub const MINIGUN_SPREAD_RATIO: f64 = 1.0 / 30.0
+pub const MINIGUN_RAMPUP_DURATION: f64 = 1.0
+pub const MINIGUN_INITIAL_DAMAGE_MULT: f64 = 0.55
+pub const MINIGUN_INITIAL_SPREAD_MULT: f64 = 1.45
+pub const MINIGUN_MAX_RANGE: f64 = 4096.0
+
+pub const ARENA_HALF_SIZE: f64 = 840.0
+pub const HU_PER_METER: f64 = 52.4934
+
+pub const SIM_TICK_RATE: f64 = 200.0
+pub const SIM_FIXED_DT: f64 = 1.0 / 200.0
+pub const MAX_SIM_TICKS_PER_FRAME: u64 = 10u64
+
+pub fn tf2_desired_fov_to_vertical_fov(fov_desired: f64) -> f64 {
+    let half_rad = (fov_desired * std.f64.PI) / 360.0
+    (2.0 * std.f64.atan(std.f64.tan(half_rad) * (3.0 / 4.0)) * 180.0) / std.f64.PI
+}
+
+pub fn compute_minigun_bullet_damage(distance_hu: f64, fire_ramp_fraction: f64) -> f64 {
+    let dist_mult = if distance_hu <= MINIGUN_MID_DIST {
+        let raw_t = distance_hu / MINIGUN_MID_DIST
+        let t = if raw_t < 0.0 { 0.0 } else if raw_t > 1.0 { 1.0 } else { raw_t }
+        MINIGUN_MAX_RAMPUP + (1.0 - MINIGUN_MAX_RAMPUP) * t
+    } else {
+        let raw_t = (distance_hu - MINIGUN_MID_DIST) / (MINIGUN_MAX_DIST - MINIGUN_MID_DIST)
+        let t = if raw_t < 0.0 { 0.0 } else if raw_t > 1.0 { 1.0 } else { raw_t }
+        1.0 + (MINIGUN_MIN_FALLOFF - 1.0) * t
+    }
+
+    let clamped_ramp = if fire_ramp_fraction < 0.0 {
+        0.0
+    } else if fire_ramp_fraction > 1.0 {
+        1.0
+    } else {
+        fire_ramp_fraction
+    }
+    let ramp_mult = MINIGUN_INITIAL_DAMAGE_MULT + (1.0 - MINIGUN_INITIAL_DAMAGE_MULT) * clamped_ramp
+    MINIGUN_BASE_DAMAGE * dist_mult * ramp_mult
+}

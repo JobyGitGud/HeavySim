@@ -1,0 +1,2659 @@
+namespace hs_sim.enemies
+
+priv const WAVE_INTERMISSION_SEC: f64 = 4.2
+priv const MIN_SPAWN_DIST_FROM_PLAYER: f64 = 380.0
+priv const HIT_FLASH_DURATION: f64 = 0.08
+priv const DEATH_DURATION: f64 = 0.65
+priv const BOT_AIR_ACCEL: f64 = 10.0
+priv const BOT_AIR_WISH_CAP: f64 = 30.0
+priv const BOT_GROUND_JUMP_Z: f64 = 283.0
+priv const SCOUT_AIRDASH_Z: f64 = 268.328
+priv const SCOUT_AIRDASH_SPEED: f64 = 400.0
+priv const STICKY_JUMP_ARM_SEC: f64 = 0.7
+priv const ROCKET_BOMB_INTERVAL_SEC: f64 = 0.8
+priv const SOLDIER_ROCKET_INTERVAL_SEC: f64 = 0.8
+
+@derive(Copy, Eq)
+pub enum EnemyClassId {
+    Scout
+    Soldier
+    Pyro
+    Demoman
+    Heavy
+    Medic
+}
+
+pub fn EnemyClassId.code(c: EnemyClassId) -> u8 {
+    match c {
+        EnemyClassId.Scout => 0u8,
+        EnemyClassId.Soldier => 1u8,
+        EnemyClassId.Pyro => 2u8,
+        EnemyClassId.Demoman => 3u8,
+        EnemyClassId.Heavy => 4u8,
+        EnemyClassId.Medic => 5u8,
+    }
+}
+
+pub fn EnemyClassId.from_code(code: u8) -> EnemyClassId {
+    match code {
+        0u8 => EnemyClassId.Scout,
+        1u8 => EnemyClassId.Soldier,
+        2u8 => EnemyClassId.Pyro,
+        3u8 => EnemyClassId.Demoman,
+        4u8 => EnemyClassId.Heavy,
+        _ => EnemyClassId.Medic,
+    }
+}
+
+pub fn EnemyClassId.display_name(c: EnemyClassId) -> str {
+    match c {
+        EnemyClassId.Scout => "BLU SCOUT",
+        EnemyClassId.Soldier => "BLU SOLDIER",
+        EnemyClassId.Pyro => "BLU PYRO",
+        EnemyClassId.Demoman => "BLU DEMOMAN",
+        EnemyClassId.Heavy => "BLU HEAVY",
+        EnemyClassId.Medic => "BLU MEDIC",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum EnemyWeaponSlot {
+    Primary
+    Secondary
+    Melee
+}
+
+@derive(Copy, Eq)
+pub enum EnemyState {
+    Alive
+    Dying
+}
+
+@derive(Copy, Eq)
+pub enum AerialMode {
+    None
+    RjBomb
+    StickyJump
+    ScoutAir
+}
+
+@derive(Copy, Eq)
+pub enum HeavyPhase {
+    Idle
+    Spinup
+    Firing
+}
+
+@derive(Copy, Eq)
+pub enum WavePhase {
+    Active
+    Intermission
+}
+
+@derive(Copy)
+pub struct EnemyClassSpec {
+    pub id: EnemyClassId
+    pub max_hp: f64
+    pub move_speed: f64
+    pub height: f64
+    pub radius: f64
+    pub score_value: i64
+    pub accent_color: u32
+    pub primary_clip: i32
+    pub medic_priority: f64
+}
+
+pub fn enemy_spec(c: EnemyClassId) -> EnemyClassSpec {
+    match c {
+        EnemyClassId.Scout => EnemyClassSpec {
+            id: EnemyClassId.Scout,
+            max_hp: 125.0,
+            move_speed: 400.0,
+            height: 75.0,
+            radius: 18.0,
+            score_value: 100,
+            accent_color: 0x56a3ffu32,
+            primary_clip: 6,
+            medic_priority: 1.8,
+        },
+        EnemyClassId.Soldier => EnemyClassSpec {
+            id: EnemyClassId.Soldier,
+            max_hp: 200.0,
+            move_speed: 240.0,
+            height: 79.0,
+            radius: 21.0,
+            score_value: 175,
+            accent_color: 0x3b7dd8u32,
+            primary_clip: 4,
+            medic_priority: 4.0,
+        },
+        EnemyClassId.Pyro => EnemyClassSpec {
+            id: EnemyClassId.Pyro,
+            max_hp: 175.0,
+            move_speed: 300.0,
+            height: 77.0,
+            radius: 20.0,
+            score_value: 150,
+            accent_color: 0xff8c3bu32,
+            primary_clip: 20,
+            medic_priority: 2.8,
+        },
+        EnemyClassId.Demoman => EnemyClassSpec {
+            id: EnemyClassId.Demoman,
+            max_hp: 175.0,
+            move_speed: 280.0,
+            height: 80.0,
+            radius: 21.0,
+            score_value: 160,
+            accent_color: 0x6f8cffu32,
+            primary_clip: 4,
+            medic_priority: 3.5,
+        },
+        EnemyClassId.Heavy => EnemyClassSpec {
+            id: EnemyClassId.Heavy,
+            max_hp: 300.0,
+            move_speed: 230.0,
+            height: 83.0,
+            radius: 24.0,
+            score_value: 260,
+            accent_color: 0x2a5fb5u32,
+            primary_clip: 40,
+            medic_priority: 5.0,
+        },
+        EnemyClassId.Medic => EnemyClassSpec {
+            id: EnemyClassId.Medic,
+            max_hp: 150.0,
+            move_speed: 320.0,
+            height: 81.0,
+            radius: 19.5,
+            score_value: 185,
+            accent_color: 0x62d8ffu32,
+            primary_clip: 16,
+            medic_priority: 0.0,
+        },
+    }
+}
+
+pub fn wave_enemy_count(wave_num: u64) -> u64 {
+    if wave_num <= 1u64 {
+        6u64
+    } else if wave_num == 2u64 {
+        8u64
+    } else if wave_num == 3u64 {
+        10u64
+    } else if wave_num == 4u64 {
+        12u64
+    } else {
+        std.f64.round(11.0 + (wave_num - 3u64).to_f64() * 2.2).to_u64()
+    }
+}
+
+pub struct BulletHitResult {
+    pub enemy_id: u32
+    pub enemy_class: EnemyClassId
+    pub point: hs_sim.math3d.Vec3
+    pub distance: f64
+    pub damage: f64
+    pub killed: bool
+    pub enemy_head_pos: hs_sim.math3d.Vec3
+    pub score_value: i64
+}
+
+@derive(Copy)
+pub struct WaveInfo {
+    pub wave: u64
+    pub wave_phase: WavePhase
+    pub wave_intermission_sec: f64
+    pub enemies_remaining: u64
+    pub enemies_alive: u64
+}
+
+@derive(Copy)
+pub struct EnemyFireEvent {
+    pub class_id: EnemyClassId
+    pub slot: EnemyWeaponSlot
+    pub dist_to_player: f64
+}
+
+@derive(Copy)
+pub struct HealBeamSlot {
+    pub medic_id: u32
+    pub target_id: u32
+    pub start: hs_sim.math3d.Vec3
+    pub end: hs_sim.math3d.Vec3
+    pub pulse: f64
+}
+
+pub struct EnemyRenderSlot {
+    pub id: u32
+    pub class_id: EnemyClassId
+    pub state: EnemyState
+    pub pos: hs_sim.math3d.Vec3
+    pub vel: hs_sim.math3d.Vec3
+    pub yaw: f64
+    pub feet_yaw: f64
+    pub hp: f64
+    pub max_hp: f64
+    pub grounded: bool
+    pub crouch_tucked: bool
+    pub active_slot: EnemyWeaponSlot
+    pub weapon_kick: f64
+    pub hit_flash: f64
+    pub death_progress: f64
+    pub death_is_launch: bool
+    pub death_hit_local_x: f64
+    pub death_hit_local_z: f64
+    pub flinch_strength: f64
+    pub flinch_local_x: f64
+    pub flinch_local_z: f64
+    pub land_bounce: f64
+    pub walk_phase: f64
+    pub melee_swing_timer: f64
+    pub muzzle_glow_alpha: f64
+    pub sticky_arming: bool
+    pub sticky_pos: hs_sim.math3d.Vec3
+    pub sticky_scale: f64
+}
+
+pub struct EnemyEntity {
+    pub id: u32
+    pub class_id: EnemyClassId
+    pub spec: EnemyClassSpec
+    pub hp: f64
+    pub max_hp: f64
+    pub state: EnemyState
+    pub pos: hs_sim.math3d.Vec3
+    pub prev_pos: hs_sim.math3d.Vec3
+    pub vel: hs_sim.math3d.Vec3
+    pub yaw: f64
+    pub prev_yaw: f64
+    pub feet_yaw: f64
+    pub prev_feet_yaw: f64
+    pub grounded: bool
+    pub was_grounded: bool
+    pub age: f64
+    pub walk_phase: f64
+    pub hit_flash_timer: f64
+    pub death_timer: f64
+    pub death_is_launch: bool
+    pub death_hit_local_x: f64
+    pub death_hit_local_z: f64
+    pub flinch_strength: f64
+    pub flinch_local_x: f64
+    pub flinch_local_z: f64
+
+    pub strafe_dir: f64
+    pub strafe_timer: f64
+    pub avoid_dir: f64
+    pub avoid_timer: f64
+    pub stuck_timer: f64
+    pub stuck_streak: u32
+    pub no_los_timer: f64
+    pub nav_waypoint_x: f64
+    pub nav_waypoint_z: f64
+    pub nav_waypoint_timer: f64
+    pub last_check_pos: hs_sim.math3d.Vec3
+
+    pub attack_cooldown: f64
+    pub jump_cooldown: f64
+    pub double_jump_pending: bool
+    pub double_jump_delay: f64
+    pub aerial_mode: AerialMode
+    pub air_strafe_dir: f64
+    pub air_wish_angle: f64
+    pub air_time: f64
+    pub air_speed_cap: f64
+    pub crouch_tucked: bool
+    pub bomb_shots_left: i32
+    pub bomb_shot_cooldown: f64
+    pub recent_hit_time: f64
+    pub sticky_arming: bool
+    pub sticky_jump_timer: f64
+    pub sticky_jump_pos: hs_sim.math3d.Vec3
+    pub sticky_scale: f64
+
+    pub active_slot: EnemyWeaponSlot
+    pub primary_clip: i32
+    pub reload_timer: f64
+    pub weapon_kick: f64
+    pub melee_swing_timer: f64
+    pub melee_cooldown: f64
+    pub land_bounce: f64
+    pub muzzle_glow_alpha: f64
+
+    pub heal_target_id: u32
+    pub being_healed: bool
+    pub heal_beam_active: bool
+    pub heal_beam_start: hs_sim.math3d.Vec3
+    pub heal_beam_end: hs_sim.math3d.Vec3
+
+    pub heavy_phase: HeavyPhase
+    pub heavy_phase_timer: f64
+    pub heavy_shot_timer: f64
+}
+
+pub struct EnemyUpdateEvents {
+    pub player_damage: Vec<hs_sim.projectiles.PlayerDamageEvent>
+    pub explosions: Vec<hs_sim.projectiles.ExplosionTrigger>
+    pub enemy_fires: Vec<EnemyFireEvent>
+    pub wave_started: Option<u64>
+    pub wave_cleared: Option<u64>
+}
+
+pub fn EnemyUpdateEvents.new() -> EnemyUpdateEvents {
+    EnemyUpdateEvents {
+        player_damage: Vec.new<hs_sim.projectiles.PlayerDamageEvent>(),
+        explosions: Vec.new<hs_sim.projectiles.ExplosionTrigger>(),
+        enemy_fires: Vec.new<EnemyFireEvent>(),
+        wave_started: .None,
+        wave_cleared: .None,
+    }
+}
+
+pub struct EnemyManager {
+    pub enemies: Vec<EnemyEntity>
+    pub projectiles: hs_sim.projectiles.ProjectileWorld
+    pub next_enemy_id: u32
+    pub wave: u64
+    pub wave_phase: WavePhase
+    pub wave_intermission_sec: f64
+    pub spawn_queue: Vec<EnemyClassId>
+    pub max_concurrent: u64
+    pub spawn_timer: f64
+    pub wave_start_pending: bool
+}
+
+pub fn EnemyManager.new(mut rng: hs_sim.math3d.Prng) -> EnemyManager {
+    let mgr = EnemyManager {
+        enemies: Vec.with_capacity<EnemyEntity>(16u64),
+        projectiles: hs_sim.projectiles.ProjectileWorld.new(),
+        next_enemy_id: 1u32,
+        wave: 1u64,
+        wave_phase: WavePhase.Active,
+        wave_intermission_sec: 0.0,
+        spawn_queue: Vec.with_capacity<EnemyClassId>(32u64),
+        max_concurrent: 3u64,
+        spawn_timer: 0.45,
+        wave_start_pending: true,
+    }
+    prepare_wave(mut mgr, 1u64, mut rng)
+    mgr
+}
+
+pub fn EnemyManager.reset(mut mgr: EnemyManager, mut rng: hs_sim.math3d.Prng) {
+    mgr.enemies.clear()
+    mgr.projectiles.reset()
+    mgr.next_enemy_id = 1u32
+    mgr.wave = 1u64
+    mgr.wave_phase = WavePhase.Active
+    mgr.wave_intermission_sec = 0.0
+    mgr.wave_start_pending = true
+    prepare_wave(mut mgr, 1u64, mut rng)
+}
+
+pub fn EnemyManager.get_active_count(mgr: EnemyManager) -> u64 {
+    let alive = 0u64
+    for i in 0..mgr.enemies.len() {
+        if mgr.enemies[i].state == EnemyState.Alive {
+            alive = alive + 1u64
+        }
+    }
+    alive
+}
+
+pub fn EnemyManager.get_wave_info(mgr: EnemyManager) -> WaveInfo {
+    let alive = mgr.get_active_count()
+    let remaining = if mgr.wave_phase == WavePhase.Active {
+        mgr.spawn_queue.len() + alive
+    } else {
+        0u64
+    }
+    WaveInfo {
+        wave: mgr.wave,
+        wave_phase: mgr.wave_phase,
+        wave_intermission_sec: mgr.wave_intermission_sec,
+        enemies_remaining: remaining,
+        enemies_alive: alive,
+    }
+}
+
+pub fn EnemyManager.capture_prev_transforms(mut mgr: EnemyManager) {
+    for i in 0..mgr.enemies.len() {
+        mgr.enemies[i].prev_pos = mgr.enemies[i].pos
+        mgr.enemies[i].prev_yaw = mgr.enemies[i].yaw
+        mgr.enemies[i].prev_feet_yaw = mgr.enemies[i].feet_yaw
+    }
+    mgr.projectiles.capture_prev()
+}
+
+pub fn EnemyManager.build_render_slots(mgr: EnemyManager, alpha: f64) -> Vec<EnemyRenderSlot> {
+    let t = hs_sim.math3d.clamp_f64(alpha, 0.0, 1.0)
+    let out = Vec.with_capacity<EnemyRenderSlot>(mgr.enemies.len())
+    for i in 0..mgr.enemies.len() {
+        let interp_pos = if mgr.enemies[i].state == EnemyState.Alive {
+            mgr.enemies[i].prev_pos.lerp(mgr.enemies[i].pos, t)
+        } else {
+            mgr.enemies[i].pos
+        }
+        let interp_yaw = if mgr.enemies[i].state == EnemyState.Alive {
+            mgr.enemies[i].prev_yaw + hs_sim.math3d.angle_delta(mgr.enemies[i].prev_yaw, mgr.enemies[i].yaw) * t
+        } else {
+            mgr.enemies[i].yaw
+        }
+        let interp_feet = if mgr.enemies[i].state == EnemyState.Alive {
+            mgr.enemies[i].prev_feet_yaw + hs_sim.math3d.angle_delta(mgr.enemies[i].prev_feet_yaw, mgr.enemies[i].feet_yaw) * t
+        } else {
+            mgr.enemies[i].feet_yaw
+        }
+        let death_progress = if mgr.enemies[i].state == EnemyState.Dying {
+            1.0 - hs_sim.math3d.clamp_f64(mgr.enemies[i].death_timer / DEATH_DURATION, 0.0, 1.0)
+        } else {
+            0.0
+        }
+        out.push(EnemyRenderSlot {
+            id: mgr.enemies[i].id,
+            class_id: mgr.enemies[i].class_id,
+            state: mgr.enemies[i].state,
+            pos: interp_pos,
+            vel: mgr.enemies[i].vel,
+            yaw: interp_yaw,
+            feet_yaw: interp_feet,
+            hp: mgr.enemies[i].hp,
+            max_hp: mgr.enemies[i].max_hp,
+            grounded: mgr.enemies[i].grounded,
+            crouch_tucked: mgr.enemies[i].crouch_tucked,
+            active_slot: mgr.enemies[i].active_slot,
+            weapon_kick: mgr.enemies[i].weapon_kick,
+            hit_flash: hs_sim.math3d.clamp_f64(mgr.enemies[i].hit_flash_timer / HIT_FLASH_DURATION, 0.0, 1.0),
+            death_progress,
+            death_is_launch: mgr.enemies[i].death_is_launch,
+            death_hit_local_x: mgr.enemies[i].death_hit_local_x,
+            death_hit_local_z: mgr.enemies[i].death_hit_local_z,
+            flinch_strength: mgr.enemies[i].flinch_strength,
+            flinch_local_x: mgr.enemies[i].flinch_local_x,
+            flinch_local_z: mgr.enemies[i].flinch_local_z,
+            land_bounce: mgr.enemies[i].land_bounce,
+            walk_phase: mgr.enemies[i].walk_phase,
+            melee_swing_timer: mgr.enemies[i].melee_swing_timer,
+            muzzle_glow_alpha: mgr.enemies[i].muzzle_glow_alpha,
+            sticky_arming: mgr.enemies[i].sticky_arming,
+            sticky_pos: mgr.enemies[i].sticky_jump_pos,
+            sticky_scale: mgr.enemies[i].sticky_scale,
+        })
+    }
+    out
+}
+
+pub fn EnemyManager.build_heal_beams(mgr: EnemyManager) -> Vec<HealBeamSlot> {
+    let out = Vec.new<HealBeamSlot>()
+    for i in 0..mgr.enemies.len() {
+        if mgr.enemies[i].state == EnemyState.Alive && mgr.enemies[i].class_id == EnemyClassId.Medic && mgr.enemies[i].heal_beam_active {
+            out.push(HealBeamSlot {
+                medic_id: mgr.enemies[i].id,
+                target_id: mgr.enemies[i].heal_target_id,
+                start: mgr.enemies[i].heal_beam_start,
+                end: mgr.enemies[i].heal_beam_end,
+                pulse: 1.0 + std.f64.sin(mgr.enemies[i].age * 18.0) * 0.14,
+            })
+        }
+    }
+    out
+}
+
+priv fn shuffle_classes(mut arr: Vec<EnemyClassId>, mut rng: hs_sim.math3d.Prng) {
+    let n = arr.len()
+    if n <= 1u64 { return }
+    let i = n - 1u64
+    while i > 0u64 {
+        let j = rng.next_u64_bound(i + 1u64)
+        let tmp = arr[i]
+        arr[i] = arr[j]
+        arr[j] = tmp
+        i = i - 1u64
+    }
+}
+
+priv fn insert_class_at(mut arr: Vec<EnemyClassId>, index: u64, value: EnemyClassId) {
+    let pos = if index > arr.len() { arr.len() } else { index }
+    let next = Vec.with_capacity<EnemyClassId>(arr.len() + 1u64)
+    for i in 0..pos {
+        next.push(arr[i])
+    }
+    next.push(value)
+    for i in pos..arr.len() {
+        next.push(arr[i])
+    }
+    arr = next
+}
+
+pub fn prepare_wave(mut mgr: EnemyManager, wave_num: u64, mut rng: hs_sim.math3d.Prng) {
+    mgr.wave = wave_num
+    mgr.wave_phase = WavePhase.Active
+    mgr.wave_intermission_sec = 0.0
+    mgr.spawn_queue.clear()
+
+    if wave_num <= 1u64 {
+        mgr.max_concurrent = 3u64
+        let tail = Vec.with_capacity<EnemyClassId>(4u64)
+        tail.push(EnemyClassId.Scout)
+        tail.push(EnemyClassId.Soldier)
+        tail.push(EnemyClassId.Scout)
+        tail.push(EnemyClassId.Soldier)
+        shuffle_classes(mut tail, mut rng)
+        mgr.spawn_queue.push(EnemyClassId.Scout)
+        mgr.spawn_queue.push(EnemyClassId.Soldier)
+        for i in 0..tail.len() { mgr.spawn_queue.push(tail[i]) }
+    } else if wave_num == 2u64 {
+        mgr.max_concurrent = 4u64
+        let list = Vec.with_capacity<EnemyClassId>(8u64)
+        for _i in 0..3u64 { list.push(EnemyClassId.Scout) }
+        for _i in 0..3u64 { list.push(EnemyClassId.Soldier) }
+        for _i in 0..2u64 { list.push(EnemyClassId.Pyro) }
+        shuffle_classes(mut list, mut rng)
+        mgr.spawn_queue = list
+    } else if wave_num == 3u64 {
+        mgr.max_concurrent = 5u64
+        let list = Vec.with_capacity<EnemyClassId>(10u64)
+        for _i in 0..3u64 { list.push(EnemyClassId.Scout) }
+        for _i in 0..2u64 { list.push(EnemyClassId.Soldier) }
+        for _i in 0..2u64 { list.push(EnemyClassId.Pyro) }
+        for _i in 0..2u64 { list.push(EnemyClassId.Demoman) }
+        shuffle_classes(mut list, mut rng)
+        let med_idx = std.f64.floor(list.len().to_f64() * 0.45).to_u64()
+        insert_class_at(mut list, med_idx, EnemyClassId.Medic)
+        mgr.spawn_queue = list
+    } else if wave_num == 4u64 {
+        mgr.max_concurrent = 6u64
+        let list = Vec.with_capacity<EnemyClassId>(12u64)
+        for _i in 0..3u64 { list.push(EnemyClassId.Scout) }
+        for _i in 0..3u64 { list.push(EnemyClassId.Soldier) }
+        for _i in 0..2u64 { list.push(EnemyClassId.Pyro) }
+        for _i in 0..2u64 { list.push(EnemyClassId.Demoman) }
+        shuffle_classes(mut list, mut rng)
+        let med_idx = std.f64.floor(list.len().to_f64() * 0.4).to_u64()
+        insert_class_at(mut list, med_idx, EnemyClassId.Medic)
+        let hvy_idx = std.f64.floor(list.len().to_f64() * 0.55).to_u64()
+        insert_class_at(mut list, hvy_idx, EnemyClassId.Heavy)
+        mgr.spawn_queue = list
+    } else {
+        let total_count = wave_enemy_count(wave_num)
+        let conc_raw = 5u64 + std.f64.floor((wave_num - 2u64).to_f64() * 0.65).to_u64()
+        mgr.max_concurrent = if conc_raw > 11u64 { 11u64 } else { conc_raw }
+
+        let heavy_cap = std.f64.floor(total_count.to_f64() * 0.14).to_u64()
+        let heavy_grow = 1u64 + std.f64.floor((wave_num - 4u64).to_f64() * 0.45).to_u64()
+        let heavy_raw = if heavy_cap < heavy_grow { heavy_cap } else { heavy_grow }
+        let heavy_count = if heavy_raw < 1u64 { 1u64 } else { heavy_raw }
+
+        let medic_grow = 1u64 + std.f64.floor((wave_num - 4u64).to_f64() * 0.35).to_u64()
+        let medic_clamped = if medic_grow > 3u64 { 3u64 } else { medic_grow }
+        let medic_count = if medic_clamped < 1u64 { 1u64 } else { medic_clamped }
+
+        let remaining = if total_count > heavy_count + medic_count {
+            total_count - heavy_count - medic_count
+        } else {
+            1u64
+        }
+
+        let list = Vec.with_capacity<EnemyClassId>(total_count)
+        for _i in 0..heavy_count { list.push(EnemyClassId.Heavy) }
+        for _i in 0..medic_count { list.push(EnemyClassId.Medic) }
+        for _i in 0..remaining {
+            let r = rng.next_f64()
+            if r < 0.32 {
+                list.push(EnemyClassId.Scout)
+            } else if r < 0.56 {
+                list.push(EnemyClassId.Soldier)
+            } else if r < 0.78 {
+                list.push(EnemyClassId.Pyro)
+            } else {
+                list.push(EnemyClassId.Demoman)
+            }
+        }
+        shuffle_classes(mut list, mut rng)
+        mgr.spawn_queue = list
+    }
+
+    mgr.spawn_timer = 0.45
+}
+
+pub fn EnemyManager.spawn_enemy(
+    mut mgr: EnemyManager,
+    class_id: EnemyClassId,
+    sp: hs_sim.arena.SpawnPoint,
+    mut rng: hs_sim.math3d.Prng
+) -> u32 {
+    let spec = enemy_spec(class_id)
+    let id = mgr.next_enemy_id
+    mgr.next_enemy_id = mgr.next_enemy_id + 1u32
+    let init_slot = if class_id == EnemyClassId.Medic { EnemyWeaponSlot.Secondary } else { EnemyWeaponSlot.Primary }
+    let jump_cd = match class_id {
+        EnemyClassId.Scout => 1.6 + rng.next_f64() * 1.6,
+        EnemyClassId.Soldier => 2.8 + rng.next_f64() * 2.6,
+        EnemyClassId.Demoman => 3.8 + rng.next_f64() * 2.8,
+        _ => 99.0,
+    }
+    let pos = hs_sim.math3d.Vec3 { x: sp.x, y: sp.y, z: sp.z }
+
+    mgr.enemies.push(EnemyEntity {
+        id,
+        class_id,
+        spec,
+        hp: spec.max_hp,
+        max_hp: spec.max_hp,
+        state: EnemyState.Alive,
+        pos,
+        prev_pos: pos,
+        vel: hs_sim.math3d.Vec3.zero(),
+        yaw: sp.facing_yaw,
+        prev_yaw: sp.facing_yaw,
+        feet_yaw: sp.facing_yaw,
+        prev_feet_yaw: sp.facing_yaw,
+        grounded: true,
+        was_grounded: true,
+        age: 0.0,
+        walk_phase: rng.next_f64() * hs_sim.math3d.TAU,
+        hit_flash_timer: 0.0,
+        death_timer: 0.0,
+        death_is_launch: false,
+        death_hit_local_x: 0.0,
+        death_hit_local_z: 0.0,
+        flinch_strength: 0.0,
+        flinch_local_x: 0.0,
+        flinch_local_z: 0.0,
+
+        strafe_dir: if rng.next_f64() < 0.5 { -1.0 } else { 1.0 },
+        strafe_timer: 0.9 + rng.next_f64() * 1.4,
+        avoid_dir: if rng.next_f64() < 0.5 { -1.0 } else { 1.0 },
+        avoid_timer: 0.0,
+        stuck_timer: 0.0,
+        stuck_streak: 0u32,
+        no_los_timer: 0.0,
+        nav_waypoint_x: 0.0,
+        nav_waypoint_z: 0.0,
+        nav_waypoint_timer: 0.0,
+        last_check_pos: pos,
+
+        attack_cooldown: 0.75 + rng.next_f64() * 0.8,
+        jump_cooldown: jump_cd,
+        double_jump_pending: false,
+        double_jump_delay: 0.0,
+        aerial_mode: AerialMode.None,
+        air_strafe_dir: if rng.next_f64() < 0.5 { -1.0 } else { 1.0 },
+        air_wish_angle: 0.0,
+        air_time: 0.0,
+        air_speed_cap: spec.move_speed,
+        crouch_tucked: false,
+        bomb_shots_left: 0,
+        bomb_shot_cooldown: 0.0,
+        recent_hit_time: -10.0,
+        sticky_arming: false,
+        sticky_jump_timer: 0.0,
+        sticky_jump_pos: hs_sim.math3d.Vec3.zero(),
+        sticky_scale: 1.0,
+
+        active_slot: init_slot,
+        primary_clip: spec.primary_clip,
+        reload_timer: 0.0,
+        weapon_kick: 0.0,
+        melee_swing_timer: 0.0,
+        melee_cooldown: 3.0 + rng.next_f64() * 3.0,
+        land_bounce: 0.0,
+        muzzle_glow_alpha: 0.0,
+
+        heal_target_id: 0u32,
+        being_healed: false,
+        heal_beam_active: false,
+        heal_beam_start: hs_sim.math3d.Vec3.zero(),
+        heal_beam_end: hs_sim.math3d.Vec3.zero(),
+
+        heavy_phase: HeavyPhase.Idle,
+        heavy_phase_timer: 0.18 + rng.next_f64() * 0.22,
+        heavy_shot_timer: 0.0,
+    })
+    id
+}
+
+priv fn pick_safe_spawn_point(
+    mgr: EnemyManager,
+    player_feet: hs_sim.math3d.Vec3,
+    spawn_points: [hs_sim.arena.SpawnPoint],
+    mut rng: hs_sim.math3d.Prng
+) -> hs_sim.arena.SpawnPoint {
+    if spawn_points.len() == 0u64 {
+        return hs_sim.arena.SpawnPoint { x: -560.0, y: 0.0, z: -560.0, facing_yaw: 0.0 }
+    }
+    let far_enough = Vec.new<hs_sim.arena.SpawnPoint>()
+    let far_and_clear = Vec.new<hs_sim.arena.SpawnPoint>()
+    let farthest = spawn_points[0u64]
+    let farthest_dist_sq = -1.0
+    let min_sq = MIN_SPAWN_DIST_FROM_PLAYER * MIN_SPAWN_DIST_FROM_PLAYER
+
+    for i in 0..spawn_points.len() {
+        let sp = spawn_points[i]
+        let dx = sp.x - player_feet.x
+        let dz = sp.z - player_feet.z
+        let dist_sq = dx * dx + dz * dz
+        if dist_sq > farthest_dist_sq {
+            farthest_dist_sq = dist_sq
+            farthest = sp
+        }
+        if dist_sq >= min_sq {
+            far_enough.push(sp)
+            let occupied = for j in 0..mgr.enemies.len() {
+                if mgr.enemies[j].state != EnemyState.Alive { continue }
+                let ex = mgr.enemies[j].pos.x - sp.x
+                let ez = mgr.enemies[j].pos.z - sp.z
+                if ex * ex + ez * ez < 75.0 * 75.0 {
+                    break true
+                }
+            } else {
+                false
+            }
+            if !occupied {
+                far_and_clear.push(sp)
+            }
+        }
+    }
+
+    if far_and_clear.len() > 0u64 {
+        return far_and_clear[rng.next_u64_bound(far_and_clear.len())]
+    }
+    if far_enough.len() > 0u64 {
+        return far_enough[rng.next_u64_bound(far_enough.len())]
+    }
+    farthest
+}
+
+priv fn shift_spawn_queue(mut mgr: EnemyManager) -> Option<EnemyClassId> {
+    if mgr.spawn_queue.len() == 0u64 {
+        return .None
+    }
+    let first = mgr.spawn_queue[0u64]
+    let rest = Vec.with_capacity<EnemyClassId>(mgr.spawn_queue.len() - 1u64)
+    for i in 1..mgr.spawn_queue.len() {
+        rest.push(mgr.spawn_queue[i])
+    }
+    mgr.spawn_queue = rest
+    .Some(first)
+}
+
+priv fn update_wave_director(
+    mut mgr: EnemyManager,
+    dt: f64,
+    player_feet: hs_sim.math3d.Vec3,
+    spawn_points: [hs_sim.arena.SpawnPoint],
+    mut events: EnemyUpdateEvents,
+    mut rng: hs_sim.math3d.Prng
+) {
+    if mgr.wave_phase == WavePhase.Intermission {
+        mgr.wave_intermission_sec = mgr.wave_intermission_sec - dt
+        if mgr.wave_intermission_sec <= 0.0 {
+            prepare_wave(mut mgr, mgr.wave + 1u64, mut rng)
+            events.wave_started = .Some(mgr.wave)
+        }
+        return
+    }
+
+    let alive = mgr.get_active_count()
+    if mgr.spawn_queue.len() > 0u64 && alive < mgr.max_concurrent {
+        mgr.spawn_timer = mgr.spawn_timer - dt
+        if mgr.spawn_timer <= 0.0 {
+            if shift_spawn_queue(mut mgr) is .Some(next_class) {
+                let sp = pick_safe_spawn_point(mgr, player_feet, spawn_points, mut rng)
+                let _id = mgr.spawn_enemy(next_class, sp, mut rng)
+                let base_cadence = hs_sim.math3d.max_f64(0.58, 1.15 - (mgr.wave - 1u64).to_f64() * 0.1)
+                mgr.spawn_timer = if alive < 2u64 {
+                    base_cadence * 0.72
+                } else {
+                    base_cadence + rng.next_f64() * 0.4
+                }
+            }
+        }
+    }
+
+    if mgr.spawn_queue.len() == 0u64 && alive == 0u64 {
+        events.wave_cleared = .Some(mgr.wave)
+        mgr.wave_phase = WavePhase.Intermission
+        mgr.wave_intermission_sec = WAVE_INTERMISSION_SEC
+    }
+}
+
+priv fn is_horizontal_hull_blocked(
+    x: f64,
+    y: f64,
+    z: f64,
+    radius: f64,
+    height: f64,
+    boxes: [hs_sim.arena.BoxCollider]
+) -> bool {
+    let min_y = y + hs_sim.tf2.STEP_HEIGHT * 0.5
+    let max_y = y + height
+    for i in 0..boxes.len() {
+        let c = boxes[i]
+        if max_y <= c.min_y + 0.5 || min_y >= c.max_y - 0.5 { continue }
+        if x + radius > c.min_x && x - radius < c.max_x && z + radius > c.min_z && z - radius < c.max_z {
+            return true
+        }
+    }
+    false
+}
+
+pub fn EnemyManager.resolve_player_against_enemies(
+    mgr: EnemyManager,
+    mut player_pos: hs_sim.math3d.Vec3,
+    mut player_vel: hs_sim.math3d.Vec3,
+    player_hull_height: f64,
+    boxes: [hs_sim.arena.BoxCollider]
+) {
+    let arena_limit = hs_sim.tf2.ARENA_HALF_SIZE - hs_sim.tf2.PLAYER_HALF_WIDTH
+    for i in 0..mgr.enemies.len() {
+        if mgr.enemies[i].state != EnemyState.Alive { continue }
+        let enemy_h = if mgr.enemies[i].crouch_tucked {
+            hs_sim.math3d.max_f64(44.0, mgr.enemies[i].spec.height - 18.0)
+        } else {
+            mgr.enemies[i].spec.height
+        }
+        if mgr.enemies[i].pos.y >= player_pos.y + player_hull_height || mgr.enemies[i].pos.y + enemy_h <= player_pos.y {
+            continue
+        }
+        let dx = player_pos.x - mgr.enemies[i].pos.x
+        let dz = player_pos.z - mgr.enemies[i].pos.z
+        let min_dist = hs_sim.tf2.PLAYER_HALF_WIDTH + mgr.enemies[i].spec.radius
+        let dist_sq = dx * dx + dz * dz
+        if dist_sq >= min_dist * min_dist { continue }
+
+        let dist = std.f64.sqrt(dist_sq)
+        let n: (f64, f64) = if dist > 1e-4 {
+            (dx / dist, dz / dist)
+        } else {
+            let v_len = std.f64.hypot(player_vel.x, player_vel.z)
+            if v_len > 1e-4 { (-player_vel.x / v_len, -player_vel.z / v_len) } else { (1.0, 0.0) }
+        }
+        let pen = min_dist - dist
+        let next_x = hs_sim.math3d.clamp_f64(player_pos.x + n.0 * (pen + 0.25), -arena_limit, arena_limit)
+        let next_z = hs_sim.math3d.clamp_f64(player_pos.z + n.1 * (pen + 0.25), -arena_limit, arena_limit)
+        if !is_horizontal_hull_blocked(next_x, player_pos.y, next_z, hs_sim.tf2.PLAYER_HALF_WIDTH, player_hull_height, boxes) {
+            player_pos.x = next_x
+            player_pos.z = next_z
+        }
+        let vn = player_vel.x * n.0 + player_vel.z * n.1
+        if vn < 0.0 {
+            player_vel.x = player_vel.x - vn * n.0
+            player_vel.z = player_vel.z - vn * n.1
+        }
+    }
+}
+
+priv fn resolve_enemy_player_collision(
+    mut enemy: EnemyEntity,
+    mut player_feet: hs_sim.math3d.Vec3,
+    player_hull_height: f64,
+    player_vel: hs_sim.math3d.Vec3,
+    boxes: [hs_sim.arena.BoxCollider]
+) {
+    let enemy_h = if enemy.crouch_tucked {
+        hs_sim.math3d.max_f64(44.0, enemy.spec.height - 18.0)
+    } else {
+        enemy.spec.height
+    }
+    let player_top = player_feet.y + player_hull_height
+    if enemy.pos.y >= player_top || enemy.pos.y + enemy_h <= player_feet.y {
+        return
+    }
+    let dx = enemy.pos.x - player_feet.x
+    let dz = enemy.pos.z - player_feet.z
+    let min_dist = hs_sim.tf2.PLAYER_HALF_WIDTH + enemy.spec.radius
+    let dist_sq = dx * dx + dz * dz
+    if dist_sq >= min_dist * min_dist {
+        return
+    }
+
+    let dist = std.f64.sqrt(dist_sq)
+    let n: (f64, f64) = if dist > 1e-4 {
+        (dx / dist, dz / dist)
+    } else {
+        let v_len = std.f64.hypot(enemy.vel.x, enemy.vel.z)
+        if v_len > 1e-4 {
+            (-enemy.vel.x / v_len, -enemy.vel.z / v_len)
+        } else {
+            (std.f64.sin(enemy.yaw), std.f64.cos(enemy.yaw))
+        }
+    }
+
+    if enemy.pos.y >= player_top - 16.0 && enemy.vel.y <= 0.0 {
+        enemy.pos.y = player_top
+        enemy.vel.y = hs_sim.math3d.max_f64(0.0, enemy.vel.y)
+        enemy.vel.x = enemy.vel.x + n.0 * 130.0
+        enemy.vel.z = enemy.vel.z + n.1 * 130.0
+        return
+    }
+
+    let pen = min_dist - dist
+    let arena_limit = hs_sim.tf2.ARENA_HALF_SIZE - enemy.spec.radius
+    let target_x = hs_sim.math3d.clamp_f64(enemy.pos.x + n.0 * (pen + 0.5), -arena_limit, arena_limit)
+    let target_z = hs_sim.math3d.clamp_f64(enemy.pos.z + n.1 * (pen + 0.5), -arena_limit, arena_limit)
+
+    if !is_horizontal_hull_blocked(target_x, enemy.pos.y, target_z, enemy.spec.radius, enemy_h, boxes) {
+        enemy.pos.x = target_x
+        enemy.pos.z = target_z
+    } else {
+        let player_limit = hs_sim.tf2.ARENA_HALF_SIZE - hs_sim.tf2.PLAYER_HALF_WIDTH
+        let alt_x = hs_sim.math3d.clamp_f64(player_feet.x - n.0 * (pen + 0.5), -player_limit, player_limit)
+        let alt_z = hs_sim.math3d.clamp_f64(player_feet.z - n.1 * (pen + 0.5), -player_limit, player_limit)
+        if !is_horizontal_hull_blocked(alt_x, player_feet.y, alt_z, hs_sim.tf2.PLAYER_HALF_WIDTH, player_hull_height, boxes) {
+            player_feet.x = alt_x
+            player_feet.z = alt_z
+        }
+    }
+
+    let rel_vx = enemy.vel.x - player_vel.x
+    let rel_vz = enemy.vel.z - player_vel.z
+    let vn = rel_vx * n.0 + rel_vz * n.1
+    if vn < 0.0 {
+        enemy.vel.x = enemy.vel.x - vn * n.0
+        enemy.vel.z = enemy.vel.z - vn * n.1
+        if !enemy.grounded && (enemy.aerial_mode is .RjBomb | .StickyJump) {
+            enemy.vel.x = enemy.vel.x * 0.65
+            enemy.vel.z = enemy.vel.z * 0.65
+        }
+    }
+}
+
+priv fn has_line_of_sight(
+    from: hs_sim.math3d.Vec3,
+    to: hs_sim.math3d.Vec3,
+    boxes: [hs_sim.arena.BoxCollider],
+    ramps: [hs_sim.arena.RampCollider]
+) -> bool {
+    let diff = to.sub(from)
+    let dist = diff.length()
+    if dist < 4.0 { return true }
+    let dir = diff.scale(1.0 / dist)
+    hs_sim.arena.raycast_world(from, dir, dist - 6.0, boxes, ramps, true) is .None
+}
+
+priv fn probe_clear_distance(
+    ox: f64,
+    oy: f64,
+    oz: f64,
+    dir_x: f64,
+    dir_z: f64,
+    max_dist: f64,
+    boxes: [hs_sim.arena.BoxCollider],
+    ramps: [hs_sim.arena.RampCollider]
+) -> f64 {
+    let origin = hs_sim.math3d.Vec3 { x: ox, y: oy, z: oz }
+    let dir = hs_sim.math3d.Vec3 { x: dir_x, y: 0.0, z: dir_z }.normalize()
+    match hs_sim.arena.raycast_world(origin, dir, max_dist, boxes, ramps, true) {
+        .Some(hit) => hit.dist,
+        .None => max_dist,
+    }
+}
+
+priv fn pick_clear_nav_waypoint(
+    mut enemy: EnemyEntity,
+    player_feet: hs_sim.math3d.Vec3,
+    dir_to_x: f64,
+    dir_to_z: f64,
+    boxes: [hs_sim.arena.BoxCollider],
+    ramps: [hs_sim.arena.RampCollider],
+    force_hub: bool
+) {
+    let px = enemy.pos.x
+    let pz = enemy.pos.z
+
+    if enemy.pos.y < 48.0 {
+        if pz < -615.0 && std.f64.abs(px) < 480.0 && player_feet.z > -540.0 {
+            let side = if px >= 0.0 { 1.0 } else { -1.0 }
+            enemy.nav_waypoint_x = side * 530.0
+            enemy.nav_waypoint_z = if std.f64.abs(px) < 460.0 { -695.0 } else { -440.0 }
+            enemy.nav_waypoint_timer = 2.4
+            return
+        }
+        if pz > 615.0 && std.f64.abs(px) < 480.0 && player_feet.z < 540.0 {
+            let side = if px >= 0.0 { 1.0 } else { -1.0 }
+            enemy.nav_waypoint_x = side * 530.0
+            enemy.nav_waypoint_z = if std.f64.abs(px) < 460.0 { 695.0 } else { 440.0 }
+            enemy.nav_waypoint_timer = 2.4
+            return
+        }
+    }
+
+    if force_hub {
+        let hubs_x: [f64; 6] = [-540.0, 540.0, -540.0, 540.0, 0.0, 0.0]
+        let hubs_z: [f64; 6] = [-430.0, -430.0, 430.0, 430.0, -390.0, 390.0]
+        let best_x = 0.0
+        let best_z = 0.0
+        let best_score = 1e30
+        for i in 0..6u64 {
+            let hx = hubs_x[i]
+            let hz = hubs_z[i]
+            let d_bot = std.f64.hypot(hx - px, hz - pz)
+            if d_bot < 90.0 { continue }
+            let d_player = std.f64.hypot(hx - player_feet.x, hz - player_feet.z)
+            let score = d_bot + d_player * 0.45
+            if score < best_score {
+                best_score = score
+                best_x = hx
+                best_z = hz
+            }
+        }
+        enemy.nav_waypoint_x = best_x
+        enemy.nav_waypoint_z = best_z
+        enemy.nav_waypoint_timer = 2.6
+        return
+    }
+
+    let probe_y = enemy.pos.y + 34.0
+    let base_angle = std.f64.atan2(dir_to_z, dir_to_x)
+    let angles: [f64; 6] = [0.95, -0.95, 1.5, -1.5, 2.25, -2.25]
+    let best_dir_x = -dir_to_z * enemy.avoid_dir
+    let best_dir_z = dir_to_x * enemy.avoid_dir
+    let best_score = -1.0
+    let lim = hs_sim.tf2.ARENA_HALF_SIZE - 85.0
+
+    for i in 0..6u64 {
+        let a = base_angle + angles[i]
+        let cx = std.f64.cos(a)
+        let cz = std.f64.sin(a)
+        let clear_dist = probe_clear_distance(px, probe_y, pz, cx, cz, 280.0, boxes, ramps)
+        let end_x = px + cx * clear_dist
+        let end_z = pz + cz * clear_dist
+        let wall_pen = if std.f64.abs(end_x) > lim || std.f64.abs(end_z) > lim { 0.55 } else { 1.0 }
+        let align_bonus = 1.0 + (cx * dir_to_x + cz * dir_to_z) * 0.25
+        let score = clear_dist * wall_pen * align_bonus
+        if score > best_score {
+            best_score = score
+            best_dir_x = cx
+            best_dir_z = cz
+        }
+    }
+
+    let step = hs_sim.math3d.clamp_f64(best_score, 150.0, 260.0)
+    enemy.nav_waypoint_x = hs_sim.math3d.clamp_f64(px + best_dir_x * step, -lim, lim)
+    enemy.nav_waypoint_z = hs_sim.math3d.clamp_f64(pz + best_dir_z * step, -lim, lim)
+    enemy.nav_waypoint_timer = 1.75
+}
+
+priv fn apply_source_air_strafe(
+    mut enemy: EnemyEntity,
+    strafe_dir: f64,
+    wish_speed: f64,
+    turn_rate: f64,
+    dt: f64
+) {
+    let pre_speed = std.f64.hypot(enemy.vel.x, enemy.vel.z)
+    if pre_speed > 25.0 {
+        enemy.air_wish_angle = enemy.air_wish_angle + strafe_dir * turn_rate * dt
+        let wish_x = std.f64.cos(enemy.air_wish_angle)
+        let wish_z = std.f64.sin(enemy.air_wish_angle)
+
+        let capped_wish = hs_sim.math3d.min_f64(wish_speed, BOT_AIR_WISH_CAP)
+        let current_speed = enemy.vel.x * wish_x + enemy.vel.z * wish_z
+        let add_speed = capped_wish - current_speed
+        if add_speed > 0.0 {
+            let accel_speed = hs_sim.math3d.min_f64(add_speed, BOT_AIR_ACCEL * wish_speed * dt)
+            enemy.vel.x = enemy.vel.x + accel_speed * wish_x
+            enemy.vel.z = enemy.vel.z + accel_speed * wish_z
+        }
+
+        let post_speed = std.f64.hypot(enemy.vel.x, enemy.vel.z)
+        let max_allowed = hs_sim.math3d.max_f64(pre_speed, enemy.air_speed_cap)
+        if post_speed > max_allowed && post_speed > 1e-4 {
+            let s = max_allowed / post_speed
+            enemy.vel.x = enemy.vel.x * s
+            enemy.vel.z = enemy.vel.z * s
+        }
+    }
+}
+
+priv fn find_nearby_wall_normal(
+    enemy: EnemyEntity,
+    boxes: [hs_sim.arena.BoxCollider]
+) -> Option<hs_sim.math3d.Vec3> {
+    let probe = 86.0
+    let px = enemy.pos.x
+    let py = enemy.pos.y + 32.0
+    let pz = enemy.pos.z
+    let limit = hs_sim.tf2.ARENA_HALF_SIZE - probe
+
+    if px > limit { return .Some(hs_sim.math3d.Vec3 { x: -1.0, y: 0.0, z: 0.0 }) }
+    if px < -limit { return .Some(hs_sim.math3d.Vec3 { x: 1.0, y: 0.0, z: 0.0 }) }
+    if pz > limit { return .Some(hs_sim.math3d.Vec3 { x: 0.0, y: 0.0, z: -1.0 }) }
+    if pz < -limit { return .Some(hs_sim.math3d.Vec3 { x: 0.0, y: 0.0, z: 1.0 }) }
+
+    let best_dist = probe
+    let best_normal: Option<hs_sim.math3d.Vec3> = .None
+    for i in 0..boxes.len() {
+        let c = boxes[i]
+        if c.max_y < py + 24.0 || c.min_y > py { continue }
+        if pz >= c.min_z - 24.0 && pz <= c.max_z + 24.0 {
+            let d_left = c.min_x - px
+            if d_left > 0.0 && d_left < best_dist {
+                best_dist = d_left
+                best_normal = .Some(hs_sim.math3d.Vec3 { x: -1.0, y: 0.0, z: 0.0 })
+            }
+            let d_right = px - c.max_x
+            if d_right > 0.0 && d_right < best_dist {
+                best_dist = d_right
+                best_normal = .Some(hs_sim.math3d.Vec3 { x: 1.0, y: 0.0, z: 0.0 })
+            }
+        }
+        if px >= c.min_x - 24.0 && px <= c.max_x + 24.0 {
+            let d_front = c.min_z - pz
+            if d_front > 0.0 && d_front < best_dist {
+                best_dist = d_front
+                best_normal = .Some(hs_sim.math3d.Vec3 { x: 0.0, y: 0.0, z: -1.0 })
+            }
+            let d_back = pz - c.max_z
+            if d_back > 0.0 && d_back < best_dist {
+                best_dist = d_back
+                best_normal = .Some(hs_sim.math3d.Vec3 { x: 0.0, y: 0.0, z: 1.0 })
+            }
+        }
+    }
+    best_normal
+}
+
+priv fn apply_self_blast_damage(mut enemy: EnemyEntity, amount: f64) {
+    let min_remaining = 25.0
+    if enemy.hp <= min_remaining { return }
+    enemy.hp = hs_sim.math3d.max_f64(min_remaining, enemy.hp - amount)
+}
+
+priv fn find_medic_heal_target_index(enemies: [EnemyEntity], medic_idx: u64) -> Option<u64> {
+    let medic_pos = enemies[medic_idx].pos
+    let medic_target_id = enemies[medic_idx].heal_target_id
+    let best_idx: Option<u64> = .None
+    let best_score = -1.0
+    for i in 0..enemies.len() {
+        if i == medic_idx { continue }
+        if enemies[i].state != EnemyState.Alive || enemies[i].class_id == EnemyClassId.Medic { continue }
+        let dist = medic_pos.distance_to(enemies[i].pos)
+        if dist > 560.0 { continue }
+        let missing_ratio = hs_sim.math3d.max_f64(0.0, 1.0 - enemies[i].hp / enemies[i].max_hp)
+        let overheal_room = if enemies[i].hp < enemies[i].max_hp * 1.48 { 0.6 } else { 0.0 }
+        let sticky_bonus = if enemies[i].id == medic_target_id { 1.4 } else { 0.0 }
+        let score = enemies[i].spec.medic_priority + missing_ratio * 6.0 + overheal_room + sticky_bonus - dist / 520.0
+        if score > best_score {
+            best_score = score
+            best_idx = .Some(i)
+        }
+    }
+    best_idx
+}
+
+priv fn move_and_collide_enemy(
+    mut enemy: EnemyEntity,
+    dt: f64,
+    boxes: [hs_sim.arena.BoxCollider],
+    ramps: [hs_sim.arena.RampCollider]
+) -> bool {
+    let r = enemy.spec.radius
+    let h = enemy.spec.height
+    let prev_y = enemy.pos.y
+    let was_grounded = enemy.grounded
+    let hit_wall = false
+
+    enemy.vel.y = enemy.vel.y - hs_sim.tf2.GRAVITY * dt
+
+    enemy.pos.x = enemy.pos.x + enemy.vel.x * dt
+    for i in 0..boxes.len() {
+        let c = boxes[i]
+        if prev_y + h <= c.min_y + 1.0 || c.max_y <= prev_y + hs_sim.tf2.STEP_HEIGHT { continue }
+        if enemy.pos.z + r <= c.min_z || enemy.pos.z - r >= c.max_z { continue }
+        if enemy.pos.x + r > c.min_x && enemy.pos.x - r < c.max_x {
+            if enemy.vel.x > 0.0 {
+                enemy.pos.x = c.min_x - r
+            } else if enemy.vel.x < 0.0 {
+                enemy.pos.x = c.max_x + r
+            } else {
+                let pen_left = enemy.pos.x + r - c.min_x
+                let pen_right = c.max_x - (enemy.pos.x - r)
+                enemy.pos.x = if pen_left < pen_right { c.min_x - r } else { c.max_x + r }
+            }
+            enemy.vel.x = 0.0
+            hit_wall = true
+        }
+    }
+    for i in 0..ramps.len() {
+        let c = ramps[i]
+        if enemy.pos.z + r <= c.min_z || enemy.pos.z - r >= c.max_z { continue }
+        if enemy.pos.x + r > c.min_x && enemy.pos.x - r < c.max_x {
+            let cx = hs_sim.math3d.clamp_f64(enemy.pos.x, c.min_x, c.max_x)
+            let cz = hs_sim.math3d.clamp_f64(enemy.pos.z, c.min_z, c.max_z)
+            let ry = hs_sim.arena.ramp_surface_y(c, cx, cz)
+            if ry > prev_y + hs_sim.tf2.STEP_HEIGHT + 4.0 && prev_y < c.high_y {
+                if enemy.vel.x > 0.0 { enemy.pos.x = c.min_x - r }
+                else if enemy.vel.x < 0.0 { enemy.pos.x = c.max_x + r }
+                enemy.vel.x = 0.0
+                hit_wall = true
+            }
+        }
+    }
+
+    enemy.pos.z = enemy.pos.z + enemy.vel.z * dt
+    for i in 0..boxes.len() {
+        let c = boxes[i]
+        if prev_y + h <= c.min_y + 1.0 || c.max_y <= prev_y + hs_sim.tf2.STEP_HEIGHT { continue }
+        if enemy.pos.x + r <= c.min_x || enemy.pos.x - r >= c.max_x { continue }
+        if enemy.pos.z + r > c.min_z && enemy.pos.z - r < c.max_z {
+            if enemy.vel.z > 0.0 {
+                enemy.pos.z = c.min_z - r
+            } else if enemy.vel.z < 0.0 {
+                enemy.pos.z = c.max_z + r
+            } else {
+                let pen_back = enemy.pos.z + r - c.min_z
+                let pen_front = c.max_z - (enemy.pos.z - r)
+                enemy.pos.z = if pen_back < pen_front { c.min_z - r } else { c.max_z + r }
+            }
+            enemy.vel.z = 0.0
+            hit_wall = true
+        }
+    }
+    for i in 0..ramps.len() {
+        let c = ramps[i]
+        if enemy.pos.x + r <= c.min_x || enemy.pos.x - r >= c.max_x { continue }
+        if enemy.pos.z + r > c.min_z && enemy.pos.z - r < c.max_z {
+            let cx = hs_sim.math3d.clamp_f64(enemy.pos.x, c.min_x, c.max_x)
+            let cz = hs_sim.math3d.clamp_f64(enemy.pos.z, c.min_z, c.max_z)
+            let ry = hs_sim.arena.ramp_surface_y(c, cx, cz)
+            if ry > prev_y + hs_sim.tf2.STEP_HEIGHT + 4.0 && prev_y < c.high_y {
+                if enemy.vel.z > 0.0 { enemy.pos.z = c.min_z - r }
+                else if enemy.vel.z < 0.0 { enemy.pos.z = c.max_z + r }
+                enemy.vel.z = 0.0
+                hit_wall = true
+            }
+        }
+    }
+
+    let max_coord = hs_sim.tf2.ARENA_HALF_SIZE - r - 8.0
+    if enemy.pos.x > max_coord {
+        enemy.pos.x = max_coord
+        enemy.vel.x = 0.0
+        hit_wall = true
+    } else if enemy.pos.x < -max_coord {
+        enemy.pos.x = -max_coord
+        enemy.vel.x = 0.0
+        hit_wall = true
+    }
+    if enemy.pos.z > max_coord {
+        enemy.pos.z = max_coord
+        enemy.vel.z = 0.0
+        hit_wall = true
+    } else if enemy.pos.z < -max_coord {
+        enemy.pos.z = -max_coord
+        enemy.vel.z = 0.0
+        hit_wall = true
+    }
+
+    let new_y = prev_y + enemy.vel.y * dt
+    let support_y = 0.0
+    let found_support = new_y <= 0.0
+
+    for i in 0..boxes.len() {
+        let c = boxes[i]
+        if enemy.pos.x + r <= c.min_x + 1.0 || enemy.pos.x - r >= c.max_x - 1.0 || enemy.pos.z + r <= c.min_z + 1.0 || enemy.pos.z - r >= c.max_z - 1.0 {
+            continue
+        }
+        let snap = if was_grounded && enemy.vel.y <= 0.0 { 4.0 } else { 0.0 }
+        if c.max_y <= prev_y + hs_sim.tf2.STEP_HEIGHT + 2.0 && new_y <= c.max_y + snap {
+            if c.max_y >= support_y {
+                support_y = c.max_y
+                found_support = true
+            }
+        } else if enemy.vel.y > 0.0 && prev_y + h <= c.min_y + 4.0 && new_y + h > c.min_y {
+            new_y = c.min_y - h
+            enemy.vel.y = 0.0
+        }
+    }
+
+    let rr = r * 0.75
+    for i in 0..ramps.len() {
+        let c = ramps[i]
+        if enemy.pos.x + rr <= c.min_x || enemy.pos.x - rr >= c.max_x || enemy.pos.z + rr <= c.min_z || enemy.pos.z - rr >= c.max_z {
+            continue
+        }
+        let sx = hs_sim.math3d.clamp_f64(enemy.pos.x, c.min_x, c.max_x)
+        let sz = hs_sim.math3d.clamp_f64(enemy.pos.z, c.min_z, c.max_z)
+        let ry = hs_sim.arena.ramp_surface_y(c, sx, sz)
+        let snap_down = if was_grounded && enemy.vel.y <= 0.0 { 14.0 } else { 2.0 }
+        if prev_y >= ry - hs_sim.tf2.STEP_HEIGHT - 4.0 && new_y <= ry + snap_down {
+            if ry >= support_y {
+                support_y = ry
+                found_support = true
+            }
+        }
+    }
+
+    if found_support && enemy.vel.y <= 0.0 {
+        enemy.pos.y = support_y
+        enemy.vel.y = 0.0
+        enemy.grounded = true
+        enemy.double_jump_pending = false
+    } else if new_y <= 0.0 {
+        enemy.pos.y = 0.0
+        enemy.vel.y = 0.0
+        enemy.grounded = true
+        enemy.double_jump_pending = false
+    } else {
+        enemy.pos.y = new_y
+        enemy.grounded = false
+    }
+
+    hit_wall
+}
+
+priv fn try_rare_melee_attack(
+    mut enemy: EnemyEntity,
+    horiz_dist: f64,
+    player_eye: hs_sim.math3d.Vec3,
+    mut events: EnemyUpdateEvents,
+    mut rng: hs_sim.math3d.Prng
+) -> bool {
+    if horiz_dist > 84.0 || enemy.melee_cooldown > 0.0 {
+        return false
+    }
+    enemy.melee_cooldown = 2.6 + rng.next_f64() * 2.4
+    if rng.next_f64() > 0.07 {
+        return false
+    }
+    enemy.active_slot = EnemyWeaponSlot.Melee
+    enemy.melee_swing_timer = 0.34
+    enemy.melee_cooldown = 6.5 + rng.next_f64() * 4.5
+    enemy.attack_cooldown = 0.72
+    let dmg = if enemy.class_id == EnemyClassId.Scout { 35.0 } else { 65.0 }
+    events.enemy_fires.push(EnemyFireEvent {
+        class_id: enemy.class_id,
+        slot: EnemyWeaponSlot.Melee,
+        dist_to_player: enemy.pos.distance_to(player_eye),
+    })
+    events.player_damage.push(hs_sim.projectiles.PlayerDamageEvent {
+        amount: dmg,
+        source_pos: enemy.pos,
+        attacker_class: enemy.class_id.code(),
+    })
+    true
+}
+
+priv fn fire_stock_shotgun(
+    mut enemy: EnemyEntity,
+    muzzle_pos: hs_sim.math3d.Vec3,
+    target_pos: hs_sim.math3d.Vec3,
+    horiz_dist: f64,
+    player_eye: hs_sim.math3d.Vec3,
+    mut projectiles: hs_sim.projectiles.ProjectileWorld,
+    mut events: EnemyUpdateEvents,
+    mut rng: hs_sim.math3d.Prng
+) {
+    enemy.active_slot = EnemyWeaponSlot.Secondary
+    enemy.weapon_kick = 1.0
+    let base_dmg = if horiz_dist < 260.0 { 8.0 } else if horiz_dist < 520.0 { 5.0 } else { 3.0 }
+    let base_dir = target_pos.sub(muzzle_pos).normalize()
+    for _p in 0..2u64 {
+        let dir = hs_sim.math3d.Vec3 {
+            x: base_dir.x + (rng.next_f64() - 0.5) * 0.085,
+            y: base_dir.y + (rng.next_f64() - 0.5) * 0.06,
+            z: base_dir.z + (rng.next_f64() - 0.5) * 0.085,
+        }.normalize()
+        projectiles.spawn(
+            hs_sim.projectiles.ProjectileKind.Pellet,
+            muzzle_pos,
+            dir.scale(1950.0),
+            0.0,
+            0.0,
+            base_dmg,
+            0.0,
+            0,
+            enemy.class_id.code()
+        )
+    }
+    events.enemy_fires.push(EnemyFireEvent {
+        class_id: enemy.class_id,
+        slot: EnemyWeaponSlot.Secondary,
+        dist_to_player: muzzle_pos.distance_to(player_eye),
+    })
+}
+
+priv fn update_heavy_combat(
+    mut enemy: EnemyEntity,
+    dt: f64,
+    muzzle_pos: hs_sim.math3d.Vec3,
+    target_pos: hs_sim.math3d.Vec3,
+    horiz_dist: f64,
+    player_eye: hs_sim.math3d.Vec3,
+    boxes: [hs_sim.arena.BoxCollider],
+    ramps: [hs_sim.arena.RampCollider],
+    mut projectiles: hs_sim.projectiles.ProjectileWorld,
+    mut events: EnemyUpdateEvents,
+    mut rng: hs_sim.math3d.Prng
+) {
+    if enemy.heavy_phase == HeavyPhase.Idle && try_rare_melee_attack(mut enemy, horiz_dist, player_eye, mut events, mut rng) {
+        enemy.muzzle_glow_alpha = 0.0
+        return
+    }
+
+    enemy.heavy_phase_timer = enemy.heavy_phase_timer - dt
+    if enemy.heavy_phase == HeavyPhase.Idle {
+        enemy.active_slot = EnemyWeaponSlot.Primary
+        enemy.muzzle_glow_alpha = 0.0
+        if enemy.heavy_phase_timer <= 0.0 && horiz_dist < 1050.0 {
+            if has_line_of_sight(muzzle_pos, target_pos, boxes, ramps) {
+                enemy.heavy_phase = HeavyPhase.Spinup
+                enemy.heavy_phase_timer = 0.72
+            } else {
+                enemy.heavy_phase_timer = 0.22
+            }
+        }
+    } else if enemy.heavy_phase == HeavyPhase.Spinup {
+        enemy.active_slot = EnemyWeaponSlot.Primary
+        let p = 1.0 - hs_sim.math3d.max_f64(0.0, enemy.heavy_phase_timer / 0.72)
+        enemy.muzzle_glow_alpha = 0.25 + p * 0.65
+        if enemy.heavy_phase_timer <= 0.0 {
+            enemy.heavy_phase = HeavyPhase.Firing
+            enemy.heavy_phase_timer = 2.8 + rng.next_f64() * 0.8
+            enemy.heavy_shot_timer = 0.04
+        }
+    } else {
+        enemy.active_slot = EnemyWeaponSlot.Primary
+        enemy.muzzle_glow_alpha = 0.55 + std.f64.sin(enemy.age * 55.0) * 0.35
+        enemy.heavy_shot_timer = enemy.heavy_shot_timer - dt
+        if enemy.heavy_shot_timer <= 0.0 {
+            enemy.heavy_shot_timer = 0.11
+            if has_line_of_sight(muzzle_pos, target_pos, boxes, ramps) {
+                let dmg = if horiz_dist < 340.0 { 9.0 } else if horiz_dist < 650.0 { 7.0 } else { 5.0 }
+                let base_dir = target_pos.sub(muzzle_pos).normalize()
+                let dir = hs_sim.math3d.Vec3 {
+                    x: base_dir.x + (rng.next_f64() - 0.5) * 0.055,
+                    y: base_dir.y + (rng.next_f64() - 0.5) * 0.045,
+                    z: base_dir.z + (rng.next_f64() - 0.5) * 0.055,
+                }.normalize()
+                projectiles.spawn(
+                    hs_sim.projectiles.ProjectileKind.Bullet,
+                    muzzle_pos,
+                    dir.scale(2100.0),
+                    0.0,
+                    0.0,
+                    dmg,
+                    0.0,
+                    0,
+                    enemy.class_id.code()
+                )
+                events.enemy_fires.push(EnemyFireEvent {
+                    class_id: enemy.class_id,
+                    slot: EnemyWeaponSlot.Primary,
+                    dist_to_player: muzzle_pos.distance_to(player_eye),
+                })
+            } else {
+                enemy.heavy_phase_timer = hs_sim.math3d.min_f64(enemy.heavy_phase_timer, 0.35)
+            }
+        }
+        if enemy.heavy_phase_timer <= 0.0 {
+            if horiz_dist < 920.0 && has_line_of_sight(muzzle_pos, target_pos, boxes, ramps) {
+                enemy.heavy_phase_timer = 1.6 + rng.next_f64() * 0.6
+            } else {
+                enemy.heavy_phase = HeavyPhase.Idle
+                enemy.heavy_phase_timer = 0.55 + rng.next_f64() * 0.3
+                enemy.muzzle_glow_alpha = 0.0
+            }
+        }
+    }
+}
+
+priv fn update_enemy_combat(
+    mut enemy: EnemyEntity,
+    dt: f64,
+    player_feet: hs_sim.math3d.Vec3,
+    player_eye: hs_sim.math3d.Vec3,
+    horiz_dist: f64,
+    boxes: [hs_sim.arena.BoxCollider],
+    ramps: [hs_sim.arena.RampCollider],
+    mut projectiles: hs_sim.projectiles.ProjectileWorld,
+    mut events: EnemyUpdateEvents,
+    mut rng: hs_sim.math3d.Prng
+) {
+    let muzzle_pos = hs_sim.math3d.Vec3 {
+        x: enemy.pos.x + std.f64.sin(enemy.yaw) * (enemy.spec.radius + 8.0),
+        y: enemy.pos.y + enemy.spec.height * 0.66,
+        z: enemy.pos.z + std.f64.cos(enemy.yaw) * (enemy.spec.radius + 8.0),
+    }
+    let target_pos = hs_sim.math3d.Vec3 {
+        x: player_feet.x,
+        y: player_feet.y + 44.0,
+        z: player_feet.z,
+    }
+
+    if enemy.class_id == EnemyClassId.Heavy {
+        update_heavy_combat(mut enemy, dt, muzzle_pos, target_pos, horiz_dist, player_eye, boxes, ramps, mut projectiles, mut events, mut rng)
+        return
+    }
+
+    if enemy.class_id == EnemyClassId.Soldier {
+        if enemy.active_slot == EnemyWeaponSlot.Primary && enemy.attack_cooldown < 0.35 && enemy.attack_cooldown > 0.0 {
+            enemy.muzzle_glow_alpha = (1.0 - enemy.attack_cooldown / 0.35) * 0.85
+        } else {
+            enemy.muzzle_glow_alpha = 0.0
+        }
+    }
+
+    if !enemy.grounded && enemy.aerial_mode == AerialMode.RjBomb && enemy.class_id == EnemyClassId.Soldier && enemy.bomb_shots_left > 0 && enemy.primary_clip > 0 {
+        enemy.bomb_shot_cooldown = enemy.bomb_shot_cooldown - dt
+        if enemy.bomb_shot_cooldown <= 0.0 && has_line_of_sight(muzzle_pos, target_pos, boxes, ramps) {
+            enemy.active_slot = EnemyWeaponSlot.Primary
+            enemy.weapon_kick = 1.0
+            enemy.primary_clip = enemy.primary_clip - 1
+            enemy.bomb_shots_left = enemy.bomb_shots_left - 1
+            let aim_pos = hs_sim.math3d.Vec3 { x: player_feet.x, y: player_feet.y + 18.0, z: player_feet.z }
+            let base_dir = aim_pos.sub(muzzle_pos).normalize()
+            let dir = hs_sim.math3d.Vec3 {
+                x: base_dir.x + (rng.next_f64() - 0.5) * 0.022,
+                y: base_dir.y + (rng.next_f64() - 0.5) * 0.018,
+                z: base_dir.z + (rng.next_f64() - 0.5) * 0.022,
+            }.normalize()
+            projectiles.spawn(
+                hs_sim.projectiles.ProjectileKind.Rocket,
+                muzzle_pos,
+                dir.scale(1100.0),
+                0.0,
+                146.0,
+                44.0,
+                38.0,
+                0,
+                enemy.class_id.code()
+            )
+            events.enemy_fires.push(EnemyFireEvent {
+                class_id: enemy.class_id,
+                slot: EnemyWeaponSlot.Primary,
+                dist_to_player: muzzle_pos.distance_to(player_eye),
+            })
+            enemy.bomb_shot_cooldown = ROCKET_BOMB_INTERVAL_SEC
+            enemy.attack_cooldown = SOLDIER_ROCKET_INTERVAL_SEC
+            if enemy.primary_clip <= 0 { enemy.reload_timer = 2.6 }
+        }
+        return
+    }
+
+    if !enemy.grounded && enemy.aerial_mode == AerialMode.StickyJump && enemy.class_id == EnemyClassId.Demoman && enemy.bomb_shots_left > 0 && enemy.primary_clip > 0 {
+        enemy.bomb_shot_cooldown = enemy.bomb_shot_cooldown - dt
+        if enemy.bomb_shot_cooldown <= 0.0 && has_line_of_sight(muzzle_pos, target_pos, boxes, ramps) {
+            enemy.active_slot = EnemyWeaponSlot.Primary
+            enemy.weapon_kick = 0.95
+            enemy.primary_clip = enemy.primary_clip - 1
+            enemy.bomb_shots_left = enemy.bomb_shots_left - 1
+            let pipe_speed = 1100.0
+            let pipe_grav = hs_sim.tf2.GRAVITY * 0.82
+            let flight = hs_sim.math3d.clamp_f64(horiz_dist / pipe_speed, 0.14, 0.95)
+            let vel = hs_sim.math3d.Vec3 {
+                x: (target_pos.x - muzzle_pos.x) / flight,
+                y: (target_pos.y - muzzle_pos.y + 0.5 * pipe_grav * flight * flight) / flight,
+                z: (target_pos.z - muzzle_pos.z) / flight,
+            }
+            let vlen = vel.length()
+            let final_vel = if vlen > pipe_speed { vel.scale(pipe_speed / vlen) } else { vel }
+            projectiles.spawn(
+                hs_sim.projectiles.ProjectileKind.Pipe,
+                muzzle_pos,
+                final_vel,
+                pipe_grav,
+                135.0,
+                40.0,
+                34.0,
+                1,
+                enemy.class_id.code()
+            )
+            events.enemy_fires.push(EnemyFireEvent {
+                class_id: enemy.class_id,
+                slot: EnemyWeaponSlot.Primary,
+                dist_to_player: muzzle_pos.distance_to(player_eye),
+            })
+            enemy.bomb_shot_cooldown = 0.7
+            enemy.attack_cooldown = 0.9
+            if enemy.primary_clip <= 0 { enemy.reload_timer = 2.4 }
+        }
+        return
+    }
+
+    enemy.attack_cooldown = enemy.attack_cooldown - dt
+    if enemy.attack_cooldown > 0.0 { return }
+
+    if try_rare_melee_attack(mut enemy, horiz_dist, player_eye, mut events, mut rng) {
+        return
+    }
+
+    if !has_line_of_sight(muzzle_pos, target_pos, boxes, ramps) {
+        enemy.attack_cooldown = 0.25
+        return
+    }
+
+    if enemy.class_id == EnemyClassId.Scout {
+        let use_pistol = horiz_dist > 420.0 || enemy.primary_clip <= 0
+        if use_pistol {
+            if horiz_dist > 920.0 {
+                enemy.attack_cooldown = 0.25
+                return
+            }
+            enemy.active_slot = EnemyWeaponSlot.Secondary
+            enemy.weapon_kick = 0.65
+            let base_dir = target_pos.sub(muzzle_pos).normalize()
+            let dir = hs_sim.math3d.Vec3 {
+                x: base_dir.x + (rng.next_f64() - 0.5) * 0.045,
+                y: base_dir.y + (rng.next_f64() - 0.5) * 0.035,
+                z: base_dir.z + (rng.next_f64() - 0.5) * 0.045,
+            }.normalize()
+            let pistol_dmg = if horiz_dist < 360.0 { 12.0 } else { 8.0 }
+            projectiles.spawn(
+                hs_sim.projectiles.ProjectileKind.Pistol,
+                muzzle_pos,
+                dir.scale(2250.0),
+                0.0,
+                0.0,
+                pistol_dmg,
+                0.0,
+                0,
+                enemy.class_id.code()
+            )
+            events.enemy_fires.push(EnemyFireEvent {
+                class_id: enemy.class_id,
+                slot: EnemyWeaponSlot.Secondary,
+                dist_to_player: muzzle_pos.distance_to(player_eye),
+            })
+            enemy.attack_cooldown = 0.24 + rng.next_f64() * 0.08
+            if enemy.reload_timer <= 0.0 && enemy.primary_clip <= 0 { enemy.reload_timer = 1.8 }
+        } else {
+            enemy.active_slot = EnemyWeaponSlot.Primary
+            enemy.weapon_kick = 1.0
+            enemy.primary_clip = enemy.primary_clip - 1
+            let base_dmg = if horiz_dist < 240.0 { 9.0 } else if horiz_dist < 420.0 { 6.0 } else { 4.0 }
+            let base_dir = target_pos.sub(muzzle_pos).normalize()
+            for _p in 0..2u64 {
+                let dir = hs_sim.math3d.Vec3 {
+                    x: base_dir.x + (rng.next_f64() - 0.5) * 0.09,
+                    y: base_dir.y + (rng.next_f64() - 0.5) * 0.06,
+                    z: base_dir.z + (rng.next_f64() - 0.5) * 0.09,
+                }.normalize()
+                projectiles.spawn(
+                    hs_sim.projectiles.ProjectileKind.Pellet,
+                    muzzle_pos,
+                    dir.scale(1900.0),
+                    0.0,
+                    0.0,
+                    base_dmg,
+                    0.0,
+                    0,
+                    enemy.class_id.code()
+                )
+            }
+            events.enemy_fires.push(EnemyFireEvent {
+                class_id: enemy.class_id,
+                slot: EnemyWeaponSlot.Primary,
+                dist_to_player: muzzle_pos.distance_to(player_eye),
+            })
+            enemy.attack_cooldown = 0.92 + rng.next_f64() * 0.3
+            if enemy.primary_clip <= 0 { enemy.reload_timer = 2.0 }
+        }
+    } else if enemy.class_id == EnemyClassId.Soldier {
+        let use_shotgun = enemy.primary_clip <= 0 || enemy.reload_timer > 0.0 || (horiz_dist < 210.0 && rng.next_f64() < 0.65)
+        if use_shotgun {
+            if horiz_dist > 780.0 {
+                enemy.attack_cooldown = 0.25
+                return
+            }
+            fire_stock_shotgun(mut enemy, muzzle_pos, target_pos, horiz_dist, player_eye, mut projectiles, mut events, mut rng)
+            enemy.attack_cooldown = 0.82 + rng.next_f64() * 0.22
+            if enemy.reload_timer <= 0.0 && enemy.primary_clip <= 0 { enemy.reload_timer = 2.4 }
+        } else {
+            if horiz_dist > 1150.0 {
+                enemy.attack_cooldown = 0.3
+                return
+            }
+            enemy.active_slot = EnemyWeaponSlot.Primary
+            enemy.weapon_kick = 1.0
+            enemy.primary_clip = enemy.primary_clip - 1
+            let aim_pos = hs_sim.math3d.Vec3 { x: player_feet.x, y: player_feet.y + 26.0, z: player_feet.z }
+            let base_dir = aim_pos.sub(muzzle_pos).normalize()
+            let dir = hs_sim.math3d.Vec3 {
+                x: base_dir.x + (rng.next_f64() - 0.5) * 0.025,
+                y: base_dir.y + (rng.next_f64() - 0.5) * 0.02,
+                z: base_dir.z + (rng.next_f64() - 0.5) * 0.025,
+            }.normalize()
+            projectiles.spawn(
+                hs_sim.projectiles.ProjectileKind.Rocket,
+                muzzle_pos,
+                dir.scale(1100.0),
+                0.0,
+                146.0,
+                40.0,
+                36.0,
+                0,
+                enemy.class_id.code()
+            )
+            events.enemy_fires.push(EnemyFireEvent {
+                class_id: enemy.class_id,
+                slot: EnemyWeaponSlot.Primary,
+                dist_to_player: muzzle_pos.distance_to(player_eye),
+            })
+            enemy.attack_cooldown = 1.55 + rng.next_f64() * 0.4
+            if enemy.primary_clip <= 0 { enemy.reload_timer = 2.6 }
+        }
+    } else if enemy.class_id == EnemyClassId.Pyro {
+        if horiz_dist <= 270.0 {
+            enemy.active_slot = EnemyWeaponSlot.Primary
+            let base_dir = target_pos.sub(muzzle_pos).normalize()
+            let dir = hs_sim.math3d.Vec3 {
+                x: base_dir.x + (rng.next_f64() - 0.5) * 0.14,
+                y: base_dir.y + (rng.next_f64() - 0.5) * 0.08,
+                z: base_dir.z + (rng.next_f64() - 0.5) * 0.14,
+            }.normalize()
+            projectiles.spawn(
+                hs_sim.projectiles.ProjectileKind.Flame,
+                muzzle_pos,
+                dir.scale(620.0),
+                -35.0,
+                0.0,
+                7.0,
+                0.0,
+                0,
+                enemy.class_id.code()
+            )
+            events.enemy_fires.push(EnemyFireEvent {
+                class_id: enemy.class_id,
+                slot: EnemyWeaponSlot.Primary,
+                dist_to_player: muzzle_pos.distance_to(player_eye),
+            })
+            enemy.attack_cooldown = 0.22
+        } else if horiz_dist <= 880.0 {
+            fire_stock_shotgun(mut enemy, muzzle_pos, target_pos, horiz_dist, player_eye, mut projectiles, mut events, mut rng)
+            enemy.attack_cooldown = 0.88 + rng.next_f64() * 0.25
+        } else {
+            enemy.attack_cooldown = 0.3
+        }
+    } else if enemy.class_id == EnemyClassId.Demoman {
+        if horiz_dist > 980.0 {
+            enemy.attack_cooldown = 0.3
+            return
+        }
+        let use_sticky = enemy.primary_clip <= 0 || (horiz_dist > 340.0 && rng.next_f64() < 0.35)
+        if use_sticky {
+            enemy.active_slot = EnemyWeaponSlot.Secondary
+            enemy.weapon_kick = 0.85
+            let sticky_speed = 920.0
+            let sticky_grav = hs_sim.tf2.GRAVITY * 0.78
+            let flight = hs_sim.math3d.max_f64(0.18, hs_sim.math3d.min_f64(1.25, horiz_dist / sticky_speed))
+            let aim_y = player_feet.y + 12.0
+            let vel = hs_sim.math3d.Vec3 {
+                x: (player_feet.x - muzzle_pos.x) / flight,
+                y: (aim_y - muzzle_pos.y + 0.5 * sticky_grav * flight * flight) / flight,
+                z: (player_feet.z - muzzle_pos.z) / flight,
+            }
+            let vlen = vel.length()
+            let clamped_vel = if vlen > sticky_speed { vel.scale(sticky_speed / vlen) } else { vel }
+            let final_vel = hs_sim.math3d.Vec3 {
+                x: clamped_vel.x + (rng.next_f64() - 0.5) * 55.0,
+                y: clamped_vel.y,
+                z: clamped_vel.z + (rng.next_f64() - 0.5) * 55.0,
+            }
+            projectiles.spawn(
+                hs_sim.projectiles.ProjectileKind.Sticky,
+                muzzle_pos,
+                final_vel,
+                sticky_grav,
+                145.0,
+                36.0,
+                36.0,
+                0,
+                enemy.class_id.code()
+            )
+            events.enemy_fires.push(EnemyFireEvent {
+                class_id: enemy.class_id,
+                slot: EnemyWeaponSlot.Secondary,
+                dist_to_player: muzzle_pos.distance_to(player_eye),
+            })
+            enemy.attack_cooldown = 1.2 + rng.next_f64() * 0.35
+            if enemy.reload_timer <= 0.0 && enemy.primary_clip <= 0 { enemy.reload_timer = 2.4 }
+        } else {
+            enemy.active_slot = EnemyWeaponSlot.Primary
+            enemy.weapon_kick = 0.95
+            enemy.primary_clip = enemy.primary_clip - 1
+            let pipe_speed = 1100.0
+            let pipe_grav = hs_sim.tf2.GRAVITY * 0.82
+            let flight = hs_sim.math3d.max_f64(0.15, hs_sim.math3d.min_f64(1.15, horiz_dist / pipe_speed))
+            let vel = hs_sim.math3d.Vec3 {
+                x: (target_pos.x - muzzle_pos.x) / flight,
+                y: (target_pos.y - muzzle_pos.y + 0.5 * pipe_grav * flight * flight) / flight,
+                z: (target_pos.z - muzzle_pos.z) / flight,
+            }
+            let vlen = vel.length()
+            let clamped_vel = if vlen > pipe_speed { vel.scale(pipe_speed / vlen) } else { vel }
+            let final_vel = hs_sim.math3d.Vec3 {
+                x: clamped_vel.x + (rng.next_f64() - 0.5) * 45.0,
+                y: clamped_vel.y,
+                z: clamped_vel.z + (rng.next_f64() - 0.5) * 45.0,
+            }
+            projectiles.spawn(
+                hs_sim.projectiles.ProjectileKind.Pipe,
+                muzzle_pos,
+                final_vel,
+                pipe_grav,
+                135.0,
+                38.0,
+                34.0,
+                1,
+                enemy.class_id.code()
+            )
+            events.enemy_fires.push(EnemyFireEvent {
+                class_id: enemy.class_id,
+                slot: EnemyWeaponSlot.Primary,
+                dist_to_player: muzzle_pos.distance_to(player_eye),
+            })
+            enemy.attack_cooldown = 1.45 + rng.next_f64() * 0.45
+            if enemy.primary_clip <= 0 { enemy.reload_timer = 2.4 }
+        }
+    }
+}
+
+priv fn update_dying_enemy(mut enemy: EnemyEntity, dt: f64) {
+    enemy.death_timer = enemy.death_timer - dt
+    if enemy.death_is_launch || enemy.pos.y > 0.5 {
+        enemy.vel.y = enemy.vel.y - hs_sim.tf2.GRAVITY * dt
+    }
+    enemy.pos = enemy.pos.add_scaled(enemy.vel, dt)
+    if enemy.pos.y <= 0.0 {
+        enemy.pos.y = 0.0
+        enemy.vel.y = if enemy.death_is_launch { enemy.vel.y * -0.25 } else { 0.0 }
+        let drag = if enemy.death_is_launch { 0.65 } else { std.f64.exp(-8.5 * dt) }
+        enemy.vel.x = enemy.vel.x * drag
+        enemy.vel.z = enemy.vel.z * drag
+    }
+    let lim = hs_sim.tf2.ARENA_HALF_SIZE - 24.0
+    if enemy.pos.x < -lim || enemy.pos.x > lim {
+        enemy.pos.x = hs_sim.math3d.clamp_f64(enemy.pos.x, -lim, lim)
+        enemy.vel.x = enemy.vel.x * -0.35
+    }
+    if enemy.pos.z < -lim || enemy.pos.z > lim {
+        enemy.pos.z = hs_sim.math3d.clamp_f64(enemy.pos.z, -lim, lim)
+        enemy.vel.z = enemy.vel.z * -0.35
+    }
+    if enemy.hit_flash_timer > 0.0 {
+        enemy.hit_flash_timer = hs_sim.math3d.max_f64(0.0, enemy.hit_flash_timer - dt)
+    }
+}
+
+pub fn EnemyManager.update(
+    mut mgr: EnemyManager,
+    dt: f64,
+    mut player_feet: hs_sim.math3d.Vec3,
+    player_eye: hs_sim.math3d.Vec3,
+    boxes: [hs_sim.arena.BoxCollider],
+    ramps: [hs_sim.arena.RampCollider],
+    spawn_points: [hs_sim.arena.SpawnPoint],
+    player_aim_dir: hs_sim.math3d.Vec3,
+    player_hull_height: f64,
+    player_vel: hs_sim.math3d.Vec3,
+    mut rng: hs_sim.math3d.Prng
+) -> EnemyUpdateEvents {
+    let clamped_dt = hs_sim.math3d.min_f64(dt, 0.05)
+    let events = EnemyUpdateEvents.new()
+
+    if mgr.wave_start_pending {
+        mgr.wave_start_pending = false
+        events.wave_started = .Some(mgr.wave)
+    }
+
+    update_wave_director(mut mgr, clamped_dt, player_feet, spawn_points, mut events, mut rng)
+
+    let kept = Vec.with_capacity<EnemyEntity>(mgr.enemies.len())
+    for i in 0..mgr.enemies.len() {
+        let e = mgr.enemies[i]
+        if e.state == EnemyState.Dying {
+            update_dying_enemy(mut e, clamped_dt)
+            if e.death_timer > 0.0 {
+                kept.push(e)
+            }
+        } else {
+            kept.push(e)
+        }
+    }
+    mgr.enemies = kept
+
+    let n = mgr.enemies.len()
+    let target_speeds = Vec.with_capacity<f64>(n)
+    let horiz_dists = Vec.with_capacity<f64>(n)
+    let to_pxs = Vec.with_capacity<f64>(n)
+    let to_pzs = Vec.with_capacity<f64>(n)
+
+    for i in 0..n {
+        if mgr.enemies[i].state != EnemyState.Alive {
+            target_speeds.push(0.0)
+            horiz_dists.push(0.0)
+            to_pxs.push(0.0)
+            to_pzs.push(0.0)
+            continue
+        }
+
+        let pocket_pos: Option<hs_sim.math3d.Vec3> = if mgr.enemies[i].class_id == EnemyClassId.Medic {
+            match find_medic_heal_target_index(mgr.enemies.view_of(), i) {
+                .Some(pidx) => {
+                    mgr.enemies[i].heal_target_id = mgr.enemies[pidx].id
+                    .Some(mgr.enemies[pidx].pos)
+                }
+                .None => {
+                    mgr.enemies[i].heal_target_id = 0u32
+                    .None
+                }
+            }
+        } else {
+            .None
+        }
+
+        let sep_x = 0.0
+        let sep_z = 0.0
+        let ei_pos = mgr.enemies[i].pos
+        let ei_rad = mgr.enemies[i].spec.radius
+        for j in 0..n {
+            if j == i || mgr.enemies[j].state != EnemyState.Alive { continue }
+            let dx = ei_pos.x - mgr.enemies[j].pos.x
+            let dz = ei_pos.z - mgr.enemies[j].pos.z
+            let min_sep = ei_rad + mgr.enemies[j].spec.radius + 22.0
+            let d_sq = dx * dx + dz * dz
+            if d_sq > 1e-4 && d_sq < min_sep * min_sep {
+                let d = std.f64.sqrt(d_sq)
+                let push = (min_sep - d) / min_sep
+                sep_x = sep_x + (dx / d) * push * 1.4
+                sep_z = sep_z + (dz / d) * push * 1.4
+            }
+        }
+
+        let enemy = mgr.enemies[i]
+        enemy.age = enemy.age + clamped_dt
+        enemy.was_grounded = enemy.grounded
+        if enemy.melee_cooldown > 0.0 { enemy.melee_cooldown = hs_sim.math3d.max_f64(0.0, enemy.melee_cooldown - clamped_dt) }
+        if enemy.melee_swing_timer > 0.0 { enemy.melee_swing_timer = hs_sim.math3d.max_f64(0.0, enemy.melee_swing_timer - clamped_dt) }
+        if enemy.weapon_kick > 0.0 { enemy.weapon_kick = hs_sim.math3d.max_f64(0.0, enemy.weapon_kick - clamped_dt * 6.5) }
+        if enemy.land_bounce > 0.0 { enemy.land_bounce = hs_sim.math3d.max_f64(0.0, enemy.land_bounce - clamped_dt * 5.2) }
+        if enemy.flinch_strength > 0.0 { enemy.flinch_strength = hs_sim.math3d.max_f64(0.0, enemy.flinch_strength - clamped_dt * 4.5) }
+        if enemy.reload_timer > 0.0 {
+            enemy.reload_timer = enemy.reload_timer - clamped_dt
+            if enemy.reload_timer <= 0.0 {
+                enemy.reload_timer = 0.0
+                enemy.primary_clip = enemy.spec.primary_clip
+            }
+        }
+        if !enemy.being_healed && enemy.hp > enemy.max_hp {
+            enemy.hp = hs_sim.math3d.max_f64(enemy.max_hp, enemy.hp - 6.0 * clamped_dt)
+        }
+        enemy.being_healed = false
+        if enemy.hit_flash_timer > 0.0 {
+            enemy.hit_flash_timer = hs_sim.math3d.max_f64(0.0, enemy.hit_flash_timer - clamped_dt)
+        }
+
+        let to_px = player_feet.x - enemy.pos.x
+        let to_pz = player_feet.z - enemy.pos.z
+        let horiz_dist = std.f64.hypot(to_px, to_pz)
+        let inv_dist = if horiz_dist > 1e-4 { 1.0 / horiz_dist } else { 0.0 }
+        let dir_to_x = to_px * inv_dist
+        let dir_to_z = to_pz * inv_dist
+        let right_x = -dir_to_z
+        let right_z = dir_to_x
+
+        enemy.strafe_timer = enemy.strafe_timer - clamped_dt
+        if enemy.strafe_timer <= 0.0 {
+            enemy.strafe_dir = -enemy.strafe_dir
+            enemy.strafe_timer = match enemy.class_id {
+                EnemyClassId.Scout => 0.65 + rng.next_f64() * 0.85,
+                EnemyClassId.Pyro => 0.55 + rng.next_f64() * 0.65,
+                _ => 1.2 + rng.next_f64() * 1.4,
+            }
+        }
+
+        let move_fwd: f64 = 0.0
+        let move_strafe: f64 = 0.0
+        let speed_mult: f64 = 1.0
+
+        match enemy.class_id {
+            EnemyClassId.Scout => {
+                if horiz_dist > 360.0 { move_fwd = 0.85 }
+                else if horiz_dist < 170.0 { move_fwd = -0.55 }
+                else { move_fwd = std.f64.sin(enemy.age * 2.4) * 0.25 }
+                move_strafe = enemy.strafe_dir
+            }
+            EnemyClassId.Soldier => {
+                if horiz_dist > 580.0 { move_fwd = 0.8 }
+                else if horiz_dist < 240.0 { move_fwd = -0.45 }
+                else { move_fwd = 0.1 }
+                move_strafe = enemy.strafe_dir * 0.78
+            }
+            EnemyClassId.Pyro => {
+                let zig = std.f64.sin(enemy.age * 4.8 + enemy.id.to_f64()) * 0.9
+                if horiz_dist > 210.0 {
+                    move_fwd = 0.95
+                    move_strafe = zig
+                } else if horiz_dist < 110.0 {
+                    move_fwd = -0.25
+                    move_strafe = enemy.strafe_dir
+                } else {
+                    move_fwd = 0.25
+                    move_strafe = enemy.strafe_dir * 0.95
+                }
+            }
+            EnemyClassId.Demoman => {
+                if enemy.sticky_arming {
+                    let s_dx = enemy.sticky_jump_pos.x - enemy.pos.x
+                    let s_dz = enemy.sticky_jump_pos.z - enemy.pos.z
+                    let s_dist = std.f64.hypot(s_dx, s_dz)
+                    if s_dist > 36.0 {
+                        let sx = s_dx / s_dist
+                        let sz = s_dz / s_dist
+                        move_fwd = sx * dir_to_x + sz * dir_to_z
+                        move_strafe = sx * right_x + sz * right_z
+                    } else {
+                        move_fwd = 0.85
+                        move_strafe = enemy.strafe_dir * 0.25
+                    }
+                    speed_mult = 0.88
+                } else if horiz_dist > 540.0 {
+                    move_fwd = 0.75
+                    move_strafe = enemy.strafe_dir * 0.82
+                } else if horiz_dist < 240.0 {
+                    move_fwd = -0.5
+                    move_strafe = enemy.strafe_dir * 0.82
+                } else {
+                    move_fwd = 0.08
+                    move_strafe = enemy.strafe_dir * 0.82
+                }
+            }
+            EnemyClassId.Medic => {
+                if pocket_pos is .Some(ppos) {
+                    let p_to_px = player_feet.x - ppos.x
+                    let p_to_pz = player_feet.z - ppos.z
+                    let p_dist = hs_sim.math3d.max_f64(1.0, std.f64.hypot(p_to_px, p_to_pz))
+                    let desired_x = ppos.x - (p_to_px / p_dist) * 145.0 + right_x * enemy.strafe_dir * 70.0
+                    let desired_z = ppos.z - (p_to_pz / p_dist) * 145.0 + right_z * enemy.strafe_dir * 70.0
+                    let d_x = desired_x - enemy.pos.x
+                    let d_z = desired_z - enemy.pos.z
+                    let d_len = std.f64.hypot(d_x, d_z)
+                    if d_len > 32.0 {
+                        let nx = d_x / d_len
+                        let nz = d_z / d_len
+                        move_fwd = nx * dir_to_x + nz * dir_to_z
+                        move_strafe = nx * right_x + nz * right_z
+                    } else {
+                        move_strafe = enemy.strafe_dir * 0.65
+                    }
+                } else {
+                    if horiz_dist > 420.0 { move_fwd = 0.55 }
+                    else if horiz_dist < 250.0 { move_fwd = -0.7 }
+                    move_strafe = enemy.strafe_dir * 0.95
+                }
+            }
+            EnemyClassId.Heavy => {
+                let is_revved = enemy.heavy_phase is .Spinup | .Firing
+                speed_mult = if is_revved { hs_sim.tf2.SPEED_REVVED / hs_sim.tf2.SPEED_WALK } else { 1.0 }
+                if horiz_dist > 480.0 { move_fwd = 0.9 }
+                else if horiz_dist < 220.0 { move_fwd = -0.2 }
+                else { move_fwd = 0.3 }
+                move_strafe = enemy.strafe_dir * 0.42
+            }
+        }
+
+        let wish_x = dir_to_x * move_fwd + right_x * move_strafe
+        let wish_z = dir_to_z * move_fwd + right_z * move_strafe
+
+        if enemy.grounded && enemy.pos.y < 48.0 {
+            let behind_n = enemy.pos.z < -615.0 && std.f64.abs(enemy.pos.x) < 475.0 && player_feet.z > -540.0
+            let behind_s = enemy.pos.z > 615.0 && std.f64.abs(enemy.pos.x) < 475.0 && player_feet.z < 540.0
+            if (behind_n || behind_s) && enemy.nav_waypoint_timer <= 0.0 {
+                pick_clear_nav_waypoint(mut enemy, player_feet, dir_to_x, dir_to_z, boxes, ramps, false)
+            }
+        }
+
+        if enemy.nav_waypoint_timer > 0.0 {
+            enemy.nav_waypoint_timer = enemy.nav_waypoint_timer - clamped_dt
+            let wx = enemy.nav_waypoint_x - enemy.pos.x
+            let wz = enemy.nav_waypoint_z - enemy.pos.z
+            let w_dist = std.f64.hypot(wx, wz)
+            if w_dist < 68.0 {
+                enemy.nav_waypoint_timer = 0.0
+            } else {
+                wish_x = wx / w_dist
+                wish_z = wz / w_dist
+            }
+        } else if enemy.avoid_timer > 0.0 {
+            enemy.avoid_timer = enemy.avoid_timer - clamped_dt
+            wish_x = wish_x + right_x * enemy.avoid_dir * 1.35 + dir_to_x * 0.35
+            wish_z = wish_z + right_z * enemy.avoid_dir * 1.35 + dir_to_z * 0.35
+        } else if enemy.no_los_timer > 1.2 && horiz_dist > 160.0 && enemy.class_id != EnemyClassId.Medic {
+            wish_x = dir_to_x * 0.92 + right_x * enemy.strafe_dir * 0.38
+            wish_z = dir_to_z * 0.92 + right_z * enemy.strafe_dir * 0.38
+        }
+
+        wish_x = wish_x + sep_x
+        wish_z = wish_z + sep_z
+        let wish_len = std.f64.hypot(wish_x, wish_z)
+        if wish_len > 1e-4 {
+            wish_x = wish_x / wish_len
+            wish_z = wish_z / wish_len
+        }
+
+        let target_speed = enemy.spec.move_speed * speed_mult
+        if enemy.grounded {
+            let blend = 1.0 - std.f64.exp(-9.5 * clamped_dt)
+            enemy.vel.x = enemy.vel.x + (wish_x * target_speed - enemy.vel.x) * blend
+            enemy.vel.z = enemy.vel.z + (wish_z * target_speed - enemy.vel.z) * blend
+            enemy.air_time = 0.0
+        } else {
+            enemy.air_time = enemy.air_time + clamped_dt
+            if enemy.aerial_mode is .RjBomb | .StickyJump {
+                let cross_p = enemy.vel.x * dir_to_z - enemy.vel.z * dir_to_x
+                let steer_sign = if std.f64.abs(cross_p) > 35.0 {
+                    if cross_p > 0.0 { 1.0 } else { -1.0 }
+                } else {
+                    enemy.air_strafe_dir
+                }
+                if steer_sign != enemy.air_strafe_dir {
+                    enemy.air_strafe_dir = steer_sign
+                    enemy.air_wish_angle = std.f64.atan2(enemy.vel.z, enemy.vel.x) + steer_sign * (std.f64.PI * 0.5)
+                }
+                apply_source_air_strafe(mut enemy, enemy.air_strafe_dir, enemy.spec.move_speed, 1.35, clamped_dt)
+            } else if enemy.aerial_mode == AerialMode.ScoutAir {
+                apply_source_air_strafe(mut enemy, enemy.air_strafe_dir, SCOUT_AIRDASH_SPEED, 1.05, clamped_dt)
+            } else {
+                apply_source_air_strafe(mut enemy, enemy.strafe_dir, target_speed, 0.85, clamped_dt)
+            }
+        }
+
+        if enemy.class_id == EnemyClassId.Scout {
+            if enemy.grounded {
+                enemy.jump_cooldown = enemy.jump_cooldown - clamped_dt
+            }
+            if enemy.grounded && enemy.jump_cooldown <= 0.0 && horiz_dist < 760.0 {
+                let h_spd = std.f64.hypot(enemy.vel.x, enemy.vel.z)
+                if h_spd < SCOUT_AIRDASH_SPEED * 0.85 {
+                    enemy.vel.x = wish_x * SCOUT_AIRDASH_SPEED
+                    enemy.vel.z = wish_z * SCOUT_AIRDASH_SPEED
+                }
+                enemy.vel.y = BOT_GROUND_JUMP_Z
+                enemy.grounded = false
+                enemy.aerial_mode = AerialMode.ScoutAir
+                enemy.air_strafe_dir = enemy.strafe_dir
+                enemy.air_wish_angle = std.f64.atan2(enemy.vel.z, enemy.vel.x) + enemy.air_strafe_dir * (std.f64.PI * 0.5)
+                enemy.air_speed_cap = SCOUT_AIRDASH_SPEED
+                enemy.air_time = 0.0
+                enemy.double_jump_pending = true
+                enemy.double_jump_delay = 0.28 + rng.next_f64() * 0.22
+                enemy.jump_cooldown = 2.0 + rng.next_f64() * 1.8
+            } else if !enemy.grounded && enemy.double_jump_pending {
+                enemy.double_jump_delay = enemy.double_jump_delay - clamped_dt
+                let recently_hit = (enemy.age - enemy.recent_hit_time < 0.2) && enemy.air_time > 0.08
+                let crosshair_threat = false
+                if enemy.air_time > 0.14 && horiz_dist < 680.0 {
+                    let sx = enemy.pos.x - player_eye.x
+                    let sy = enemy.pos.y + enemy.spec.height * 0.55 - player_eye.y
+                    let sz = enemy.pos.z - player_eye.z
+                    let s_len = std.f64.sqrt(sx * sx + sy * sy + sz * sz)
+                    if s_len > 1.0 {
+                        let aim_dot = (sx * player_aim_dir.x + sy * player_aim_dir.y + sz * player_aim_dir.z) / s_len
+                        crosshair_threat = aim_dot > 0.972
+                    }
+                }
+                if recently_hit || crosshair_threat || (enemy.double_jump_delay <= 0.0 && enemy.vel.y < -25.0) {
+                    enemy.double_jump_pending = false
+                    let cur_lat = enemy.vel.x * right_x + enemy.vel.z * right_z
+                    let esc_sign = if std.f64.abs(cur_lat) > 40.0 {
+                        if cur_lat > 0.0 { -1.0 } else { 1.0 }
+                    } else {
+                        -enemy.air_strafe_dir
+                    }
+                    enemy.strafe_dir = esc_sign
+                    enemy.air_strafe_dir = esc_sign
+                    let fwd_bias = if horiz_dist > 360.0 { 0.3 } else if horiz_dist < 190.0 { -0.3 } else { 0.08 }
+                    let dodge_x = right_x * esc_sign * 0.95 + dir_to_x * fwd_bias
+                    let dodge_z = right_z * esc_sign * 0.95 + dir_to_z * fwd_bias
+                    let d_len = std.f64.hypot(dodge_x, dodge_z)
+                    if d_len > 1e-4 {
+                        dodge_x = dodge_x / d_len
+                        dodge_z = dodge_z / d_len
+                    }
+                    enemy.vel.x = dodge_x * SCOUT_AIRDASH_SPEED
+                    enemy.vel.z = dodge_z * SCOUT_AIRDASH_SPEED
+                    enemy.vel.y = SCOUT_AIRDASH_Z
+                    enemy.air_wish_angle = std.f64.atan2(enemy.vel.z, enemy.vel.x) + enemy.air_strafe_dir * (std.f64.PI * 0.5)
+                    enemy.air_speed_cap = SCOUT_AIRDASH_SPEED
+                }
+            }
+        } else if enemy.class_id == EnemyClassId.Soldier {
+            enemy.jump_cooldown = enemy.jump_cooldown - clamped_dt
+            if enemy.grounded && enemy.jump_cooldown <= 0.0 && enemy.attack_cooldown <= 0.0 && enemy.reload_timer <= 0.0 && enemy.hp > 75.0 && enemy.primary_clip >= 2 && horiz_dist > 250.0 && horiz_dist < 960.0 {
+                let wall_opt = find_nearby_wall_normal(enemy, boxes)
+                let wall_skip = match wall_opt {
+                    .Some(wn) => wn.x * dir_to_x + wn.z * dir_to_z > -0.25,
+                    .None => false,
+                }
+                let launch_x: f64 = 0.0
+                let launch_z: f64 = 0.0
+                let horiz_speed: f64 = 0.0
+                let vert_speed: f64 = 0.0
+                let blast_pos = enemy.pos
+                if wall_skip {
+                    if wall_opt is .Some(wn) {
+                        launch_x = wn.x * 0.6 + dir_to_x * 0.55 + right_x * enemy.strafe_dir * 0.35
+                        launch_z = wn.z * 0.6 + dir_to_z * 0.55 + right_z * enemy.strafe_dir * 0.35
+                        horiz_speed = 720.0 + rng.next_f64() * 150.0
+                        vert_speed = 355.0 + rng.next_f64() * 85.0
+                        blast_pos = hs_sim.math3d.Vec3 {
+                            x: enemy.pos.x - wn.x * 26.0,
+                            y: enemy.pos.y + 26.0,
+                            z: enemy.pos.z - wn.z * 26.0,
+                        }
+                    }
+                } else {
+                    launch_x = dir_to_x * 0.8 + right_x * enemy.strafe_dir * 0.58
+                    launch_z = dir_to_z * 0.8 + right_z * enemy.strafe_dir * 0.58
+                    horiz_speed = 590.0 + rng.next_f64() * 160.0
+                    vert_speed = 485.0 + rng.next_f64() * 110.0
+                    blast_pos = hs_sim.math3d.Vec3 {
+                        x: enemy.pos.x - launch_x * 22.0,
+                        y: enemy.pos.y + 4.0,
+                        z: enemy.pos.z - launch_z * 22.0,
+                    }
+                }
+                let l_len = std.f64.hypot(launch_x, launch_z)
+                if l_len > 1e-4 {
+                    launch_x = launch_x / l_len
+                    launch_z = launch_z / l_len
+                }
+                enemy.active_slot = EnemyWeaponSlot.Primary
+                enemy.primary_clip = if enemy.primary_clip > 0 { enemy.primary_clip - 1 } else { 0 }
+                enemy.weapon_kick = 1.0
+                apply_self_blast_damage(mut enemy, 34.0)
+                enemy.vel.x = launch_x * horiz_speed
+                enemy.vel.z = launch_z * horiz_speed
+                enemy.vel.y = vert_speed
+                enemy.grounded = false
+                enemy.crouch_tucked = true
+                enemy.aerial_mode = AerialMode.RjBomb
+                enemy.air_strafe_dir = enemy.strafe_dir
+                enemy.air_wish_angle = std.f64.atan2(enemy.vel.z, enemy.vel.x) + enemy.air_strafe_dir * (std.f64.PI * 0.5)
+                enemy.air_speed_cap = horiz_speed + 40.0
+                enemy.air_time = 0.0
+                enemy.bomb_shots_left = if enemy.primary_clip < 2 { enemy.primary_clip } else { 2 }
+                enemy.bomb_shot_cooldown = SOLDIER_ROCKET_INTERVAL_SEC
+                enemy.attack_cooldown = SOLDIER_ROCKET_INTERVAL_SEC
+                enemy.jump_cooldown = 5.2 + rng.next_f64() * 3.2
+                let d_player = blast_pos.distance_to(player_eye)
+                events.explosions.push(hs_sim.projectiles.ExplosionTrigger { pos: blast_pos, radius: 121.0, dist_to_player: d_player })
+                events.enemy_fires.push(EnemyFireEvent { class_id: EnemyClassId.Soldier, slot: EnemyWeaponSlot.Primary, dist_to_player: d_player })
+            }
+        } else if enemy.class_id == EnemyClassId.Demoman {
+            enemy.jump_cooldown = enemy.jump_cooldown - clamped_dt
+            if enemy.sticky_arming {
+                enemy.sticky_jump_timer = enemy.sticky_jump_timer - clamped_dt
+                let dist_to_sticky = std.f64.hypot(enemy.pos.x - enemy.sticky_jump_pos.x, enemy.pos.z - enemy.sticky_jump_pos.z)
+                let arm_frac = 1.0 - hs_sim.math3d.max_f64(0.0, enemy.sticky_jump_timer / STICKY_JUMP_ARM_SEC)
+                let flash_freq = if arm_frac > 0.78 { 42.0 } else { 16.0 }
+                enemy.sticky_scale = 1.0 + std.f64.sin(enemy.age * flash_freq) * 0.22
+                if dist_to_sticky > 240.0 || enemy.hp <= 55.0 {
+                    enemy.sticky_arming = false
+                    enemy.sticky_jump_timer = 0.0
+                    enemy.jump_cooldown = 2.4
+                } else if enemy.sticky_jump_timer <= 0.0 {
+                    let blast_pos = enemy.sticky_jump_pos
+                    enemy.sticky_arming = false
+                    enemy.sticky_jump_timer = 0.0
+                    let launch_x = dir_to_x * 0.84 + right_x * enemy.strafe_dir * 0.52
+                    let launch_z = dir_to_z * 0.84 + right_z * enemy.strafe_dir * 0.52
+                    let l_len = std.f64.hypot(launch_x, launch_z)
+                    if l_len > 1e-4 {
+                        launch_x = launch_x / l_len
+                        launch_z = launch_z / l_len
+                    }
+                    let horiz_speed = 740.0 + rng.next_f64() * 170.0
+                    let vert_speed = 445.0 + rng.next_f64() * 105.0
+                    apply_self_blast_damage(mut enemy, 52.0)
+                    enemy.vel.x = launch_x * horiz_speed
+                    enemy.vel.z = launch_z * horiz_speed
+                    enemy.vel.y = vert_speed
+                    enemy.grounded = false
+                    enemy.crouch_tucked = true
+                    enemy.aerial_mode = AerialMode.StickyJump
+                    enemy.air_strafe_dir = enemy.strafe_dir
+                    enemy.air_wish_angle = std.f64.atan2(enemy.vel.z, enemy.vel.x) + enemy.air_strafe_dir * (std.f64.PI * 0.5)
+                    enemy.air_speed_cap = horiz_speed + 40.0
+                    enemy.air_time = 0.0
+                    enemy.bomb_shots_left = 1
+                    enemy.bomb_shot_cooldown = 0.36
+                    enemy.attack_cooldown = 0.42
+                    enemy.jump_cooldown = 6.4 + rng.next_f64() * 3.4
+                    events.explosions.push(hs_sim.projectiles.ExplosionTrigger {
+                        pos: blast_pos,
+                        radius: 146.0,
+                        dist_to_player: blast_pos.distance_to(player_eye),
+                    })
+                }
+            } else if enemy.grounded && enemy.jump_cooldown <= 0.0 && enemy.hp > 95.0 && horiz_dist > 320.0 && horiz_dist < 980.0 {
+                enemy.active_slot = EnemyWeaponSlot.Secondary
+                enemy.weapon_kick = 0.75
+                enemy.sticky_jump_pos = hs_sim.math3d.Vec3 {
+                    x: enemy.pos.x + dir_to_x * 110.0,
+                    y: enemy.pos.y + 4.5,
+                    z: enemy.pos.z + dir_to_z * 110.0,
+                }
+                enemy.sticky_arming = true
+                enemy.sticky_jump_timer = STICKY_JUMP_ARM_SEC
+                enemy.sticky_scale = 1.0
+                enemy.attack_cooldown = STICKY_JUMP_ARM_SEC + 0.25
+                events.enemy_fires.push(EnemyFireEvent {
+                    class_id: EnemyClassId.Demoman,
+                    slot: EnemyWeaponSlot.Secondary,
+                    dist_to_player: enemy.pos.distance_to(player_eye),
+                })
+            }
+        }
+
+        mgr.enemies[i] = enemy
+        target_speeds.push(target_speed)
+        horiz_dists.push(horiz_dist)
+        to_pxs.push(to_px)
+        to_pzs.push(to_pz)
+    }
+
+    for i in 0..n {
+        if mgr.enemies[i].state != EnemyState.Alive { continue }
+        let enemy = mgr.enemies[i]
+        let hit_wall = move_and_collide_enemy(mut enemy, clamped_dt, boxes, ramps)
+        resolve_enemy_player_collision(mut enemy, mut player_feet, player_hull_height, player_vel, boxes)
+
+        if enemy.grounded && !enemy.was_grounded {
+            enemy.aerial_mode = AerialMode.None
+            enemy.crouch_tucked = false
+            enemy.bomb_shots_left = 0
+            enemy.bomb_shot_cooldown = 0.0
+            enemy.land_bounce = 1.0
+        }
+
+        let from_eye = hs_sim.math3d.Vec3 { x: enemy.pos.x, y: enemy.pos.y + enemy.spec.height * 0.65, z: enemy.pos.z }
+        let to_chest = hs_sim.math3d.Vec3 { x: player_feet.x, y: player_feet.y + 44.0, z: player_feet.z }
+        if has_line_of_sight(from_eye, to_chest, boxes, ramps) {
+            enemy.no_los_timer = 0.0
+        } else {
+            enemy.no_los_timer = enemy.no_los_timer + clamped_dt
+        }
+
+        let hd = horiz_dists[i]
+        let tpx = to_pxs[i]
+        let tpz = to_pzs[i]
+        if hit_wall {
+            if enemy.nav_waypoint_timer <= 0.0 {
+                let inv_d = if hd > 1e-4 { 1.0 / hd } else { 0.0 }
+                pick_clear_nav_waypoint(mut enemy, player_feet, tpx * inv_d, tpz * inv_d, boxes, ramps, false)
+            }
+            if enemy.avoid_timer <= 0.0 {
+                enemy.avoid_dir = -enemy.strafe_dir
+                enemy.avoid_timer = 0.65
+                enemy.strafe_dir = -enemy.strafe_dir
+                enemy.air_strafe_dir = -enemy.air_strafe_dir
+            }
+        }
+
+        enemy.stuck_timer = enemy.stuck_timer + clamped_dt
+        if enemy.stuck_timer >= 0.45 {
+            let moved_dist = std.f64.hypot(enemy.pos.x - enemy.last_check_pos.x, enemy.pos.z - enemy.last_check_pos.z)
+            enemy.last_check_pos = enemy.pos
+            enemy.stuck_timer = 0.0
+            if moved_dist < target_speeds[i] * 0.2 && hd > 140.0 {
+                enemy.stuck_streak = enemy.stuck_streak + 1u32
+                let inv_d = if hd > 1e-4 { 1.0 / hd } else { 0.0 }
+                pick_clear_nav_waypoint(mut enemy, player_feet, tpx * inv_d, tpz * inv_d, boxes, ramps, enemy.stuck_streak >= 3u32)
+                if enemy.stuck_streak >= 2u32 {
+                    enemy.avoid_dir = -enemy.avoid_dir
+                    enemy.strafe_dir = -enemy.strafe_dir
+                }
+                let low_clear = probe_clear_distance(enemy.pos.x, enemy.pos.y + 52.0, enemy.pos.z, tpx * inv_d, tpz * inv_d, 64.0, boxes, ramps)
+                if enemy.grounded && low_clear >= 58.0 && enemy.stuck_streak == 1u32 {
+                    enemy.vel.y = 265.0
+                    enemy.grounded = false
+                }
+            } else {
+                enemy.stuck_streak = 0u32
+            }
+        }
+
+        let desired_yaw = std.f64.atan2(tpx, tpz)
+        let yaw_diff = hs_sim.math3d.angle_delta(enemy.yaw, desired_yaw)
+        enemy.yaw = enemy.yaw + yaw_diff * (1.0 - std.f64.exp(-10.0 * clamped_dt))
+
+        let h_spd = std.f64.hypot(enemy.vel.x, enemy.vel.z)
+        let yaw_gap = hs_sim.math3d.angle_delta(enemy.feet_yaw, enemy.yaw)
+        if h_spd > 20.0 || !enemy.grounded {
+            enemy.feet_yaw = enemy.feet_yaw + yaw_gap * (1.0 - std.f64.exp(-12.0 * clamped_dt))
+        } else if std.f64.abs(yaw_gap) > 0.84 {
+            enemy.feet_yaw = enemy.feet_yaw + yaw_gap * (1.0 - std.f64.exp(-8.5 * clamped_dt))
+        }
+
+        if enemy.grounded && h_spd > 18.0 {
+            let stride_rate = match enemy.class_id {
+                EnemyClassId.Scout => 0.044,
+                EnemyClassId.Heavy => 0.036,
+                _ => 0.041,
+            }
+            enemy.walk_phase = enemy.walk_phase + stride_rate * h_spd * clamped_dt
+        }
+
+        if enemy.class_id != EnemyClassId.Medic {
+            update_enemy_combat(mut enemy, clamped_dt, player_feet, player_eye, hd, boxes, ramps, mut mgr.projectiles, mut events, mut rng)
+        }
+        mgr.enemies[i] = enemy
+    }
+
+    for i in 0..n {
+        if mgr.enemies[i].state != EnemyState.Alive || mgr.enemies[i].class_id != EnemyClassId.Medic {
+            continue
+        }
+        let enemy = mgr.enemies[i]
+        let hd = horiz_dists[i]
+        let muzzle_pos = hs_sim.math3d.Vec3 {
+            x: enemy.pos.x + std.f64.sin(enemy.yaw) * (enemy.spec.radius + 8.0),
+            y: enemy.pos.y + enemy.spec.height * 0.66,
+            z: enemy.pos.z + std.f64.cos(enemy.yaw) * (enemy.spec.radius + 8.0),
+        }
+        let target_pos = hs_sim.math3d.Vec3 {
+            x: player_feet.x,
+            y: player_feet.y + 44.0,
+            z: player_feet.z,
+        }
+
+        if try_rare_melee_attack(mut enemy, hd, player_eye, mut events, mut rng) {
+            enemy.heal_beam_active = false
+            enemy.muzzle_glow_alpha = 0.0
+            mgr.enemies[i] = enemy
+            continue
+        }
+
+        let pocket_idx: Option<u64> = .None
+        for j in 0..n {
+            if mgr.enemies[j].id == enemy.heal_target_id && mgr.enemies[j].state == EnemyState.Alive {
+                pocket_idx = .Some(j)
+                break
+            }
+        }
+
+        let healed_pocket = false
+        if pocket_idx is .Some(pidx) {
+            if enemy.pos.distance_to(mgr.enemies[pidx].pos) <= 490.0 && hd > 130.0 {
+                healed_pocket = true
+                enemy.active_slot = EnemyWeaponSlot.Secondary
+                let max_overheal = std.f64.round(mgr.enemies[pidx].max_hp * 1.5)
+                mgr.enemies[pidx].being_healed = true
+                if mgr.enemies[pidx].hp < max_overheal {
+                    mgr.enemies[pidx].hp = hs_sim.math3d.min_f64(max_overheal, mgr.enemies[pidx].hp + 24.0 * clamped_dt)
+                }
+                enemy.muzzle_glow_alpha = 0.65 + std.f64.sin(enemy.age * 16.0) * 0.2
+                enemy.heal_beam_active = true
+                enemy.heal_beam_start = hs_sim.math3d.Vec3 {
+                    x: enemy.pos.x + std.f64.sin(enemy.yaw) * 20.0,
+                    y: enemy.pos.y + enemy.spec.height * 0.56,
+                    z: enemy.pos.z + std.f64.cos(enemy.yaw) * 20.0,
+                }
+                enemy.heal_beam_end = hs_sim.math3d.Vec3 {
+                    x: mgr.enemies[pidx].pos.x,
+                    y: mgr.enemies[pidx].pos.y + mgr.enemies[pidx].spec.height * 0.58,
+                    z: mgr.enemies[pidx].pos.z,
+                }
+            }
+        }
+
+        if !healed_pocket {
+            enemy.heal_beam_active = false
+            enemy.muzzle_glow_alpha = 0.0
+            enemy.active_slot = EnemyWeaponSlot.Primary
+            enemy.attack_cooldown = enemy.attack_cooldown - clamped_dt
+            if enemy.attack_cooldown <= 0.0 && hd <= 760.0 {
+                if has_line_of_sight(muzzle_pos, target_pos, boxes, ramps) {
+                    let syringe_speed = 990.0
+                    let syringe_grav = 260.0
+                    let flight = hs_sim.math3d.min_f64(0.9, hd / syringe_speed)
+                    let aim_y = target_pos.y + 0.5 * syringe_grav * flight * flight
+                    let base_dir = hs_sim.math3d.Vec3 {
+                        x: target_pos.x - muzzle_pos.x,
+                        y: aim_y - muzzle_pos.y,
+                        z: target_pos.z - muzzle_pos.z,
+                    }.normalize()
+                    let dir = hs_sim.math3d.Vec3 {
+                        x: base_dir.x + (rng.next_f64() - 0.5) * 0.055,
+                        y: base_dir.y + (rng.next_f64() - 0.5) * 0.035,
+                        z: base_dir.z + (rng.next_f64() - 0.5) * 0.055,
+                    }.normalize()
+                    enemy.weapon_kick = 0.55
+                    mgr.projectiles.spawn(
+                        hs_sim.projectiles.ProjectileKind.Syringe,
+                        muzzle_pos,
+                        dir.scale(syringe_speed),
+                        syringe_grav,
+                        0.0,
+                        9.0,
+                        0.0,
+                        0,
+                        enemy.class_id.code()
+                    )
+                    events.enemy_fires.push(EnemyFireEvent {
+                        class_id: EnemyClassId.Medic,
+                        slot: EnemyWeaponSlot.Primary,
+                        dist_to_player: muzzle_pos.distance_to(player_eye),
+                    })
+                    enemy.attack_cooldown = 0.18
+                } else {
+                    enemy.attack_cooldown = 0.25
+                }
+            }
+        }
+        mgr.enemies[i] = enemy
+    }
+
+    let proj_events = hs_sim.projectiles.ProjectileStepEvents.new()
+    mgr.projectiles.update(clamped_dt, player_feet, boxes, ramps, mut proj_events)
+    for i in 0..proj_events.damage_events.len() {
+        events.player_damage.push(proj_events.damage_events[i])
+    }
+    for i in 0..proj_events.explosions.len() {
+        events.explosions.push(proj_events.explosions[i])
+    }
+
+    events
+}
+
+pub fn EnemyManager.raycast_bullet(
+    mut mgr: EnemyManager,
+    origin: hs_sim.math3d.Vec3,
+    dir: hs_sim.math3d.Vec3,
+    max_dist: f64,
+    ramp_progress: f64,
+    knockback_strength: f64,
+    mut rng: hs_sim.math3d.Prng
+) -> Option<BulletHitResult> {
+    let best_t = max_dist
+    let best_idx: Option<u64> = .None
+
+    for i in 0..mgr.enemies.len() {
+        let e = mgr.enemies[i]
+        if e.state != EnemyState.Alive { continue }
+        if hs_sim.arena.raycast_cylinder(origin, dir, best_t, e.pos, e.spec.radius + 2.0, e.spec.height) is .Some(t) {
+            if t < best_t {
+                best_t = t
+                best_idx = .Some(i)
+            }
+        }
+    }
+
+    let .Some(idx) = best_idx else { return .None }
+    let enemy = mgr.enemies[idx]
+    let resolved_damage = hs_sim.tf2.compute_minigun_bullet_damage(best_t, ramp_progress)
+
+    enemy.hp = enemy.hp - resolved_damage
+    enemy.recent_hit_time = enemy.age
+    enemy.hit_flash_timer = HIT_FLASH_DURATION
+
+    let mass_scale = match enemy.class_id {
+        EnemyClassId.Heavy => 0.42,
+        EnemyClassId.Scout => 1.15,
+        EnemyClassId.Soldier => 0.95,
+        _ => 1.0,
+    }
+
+    let cos_y = std.f64.cos(enemy.feet_yaw)
+    let sin_y = std.f64.sin(enemy.feet_yaw)
+    let local_hit_x = dir.x * cos_y - dir.z * sin_y
+    let local_hit_z = dir.x * sin_y + dir.z * cos_y
+
+    enemy.flinch_strength = hs_sim.math3d.min_f64(1.2, (0.38 + resolved_damage / 55.0) * mass_scale)
+    enemy.flinch_local_x = local_hit_x
+    enemy.flinch_local_z = local_hit_z
+
+    let air_mult = if enemy.grounded { 1.0 } else { 1.12 }
+    let kb = knockback_strength * mass_scale * air_mult
+    enemy.vel.x = enemy.vel.x + dir.x * kb
+    enemy.vel.z = enemy.vel.z + dir.z * kb
+    if !enemy.grounded && dir.y > 0.15 {
+        enemy.vel.y = hs_sim.math3d.min_f64(320.0, enemy.vel.y + dir.y * kb * 0.24)
+    }
+
+    let killed = enemy.hp <= 0.0
+    if killed {
+        let is_launch = !enemy.grounded || enemy.pos.y > 18.0 || enemy.vel.y > 120.0 || resolved_damage >= 65.0
+        enemy.hp = 0.0
+        enemy.state = EnemyState.Dying
+        enemy.death_timer = DEATH_DURATION
+        enemy.death_is_launch = is_launch
+        enemy.death_hit_local_x = local_hit_x
+        enemy.death_hit_local_z = local_hit_z
+        enemy.heal_beam_active = false
+        enemy.sticky_arming = false
+        enemy.muzzle_glow_alpha = 0.0
+        if !is_launch {
+            enemy.vel.x = enemy.vel.x + dir.x * (85.0 + rng.next_f64() * 35.0)
+            enemy.vel.z = enemy.vel.z + dir.z * (85.0 + rng.next_f64() * 35.0)
+            enemy.vel.y = 0.0
+        } else {
+            enemy.vel.x = enemy.vel.x + dir.x * (165.0 + rng.next_f64() * 65.0)
+            enemy.vel.z = enemy.vel.z + dir.z * (165.0 + rng.next_f64() * 65.0)
+            enemy.vel.y = hs_sim.math3d.max_f64(enemy.vel.y, 175.0 + rng.next_f64() * 65.0)
+        }
+    }
+
+    let head_pos = hs_sim.math3d.Vec3 {
+        x: enemy.pos.x,
+        y: enemy.pos.y + enemy.spec.height + 10.0,
+        z: enemy.pos.z,
+    }
+    let result = BulletHitResult {
+        enemy_id: enemy.id,
+        enemy_class: enemy.class_id,
+        point: origin.add_scaled(dir, best_t),
+        distance: best_t,
+        damage: resolved_damage,
+        killed,
+        enemy_head_pos: head_pos,
+        score_value: enemy.spec.score_value,
+    }
+    mgr.enemies[idx] = enemy
+    .Some(result)
+}

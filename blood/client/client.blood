@@ -1,0 +1,790 @@
+namespace hs_client
+
+pub const CABI_INPUT_W: u32 = 1u32
+pub const CABI_INPUT_S: u32 = 2u32
+pub const CABI_INPUT_A: u32 = 4u32
+pub const CABI_INPUT_D: u32 = 8u32
+pub const CABI_INPUT_JUMP: u32 = 16u32
+pub const CABI_INPUT_CROUCH: u32 = 32u32
+pub const CABI_INPUT_WALK: u32 = 64u32
+pub const CABI_INPUT_LMB: u32 = 128u32
+pub const CABI_INPUT_RMB: u32 = 256u32
+
+pub const CAMERA_BUFFER_FLOATS: u64 = 68u64
+
+pub struct ClientApp {
+    pub world: hs_sim.SimWorld
+    pub assets: Vec<Option<hs_render.HsAsset>>
+    pub prop_min_y: Vec<f32>
+    pub loaded_asset_count: u32
+    pub enemy_anims: Vec<EnemyAnimEntry>
+    pub pov_vm: hs_render.PovMinigunState
+    pub frame_buffers: hs_render.SceneFrameBuffers
+    pub viewport_w: u32
+    pub viewport_h: u32
+    pub prev_cabi_input: u32
+    pub prev_step_ms: Option<f64>
+    pub damage_flash: f64
+    pub wave_banner_title: str
+    pub wave_banner_sub: str
+    pub wave_banner_timer: f64
+    pub run_nonce: str
+    pub run_submit_emitted: bool
+
+    pub camera_f32: Vec<f32>
+    pub hud_json: str
+    pub audio_json: str
+    pub run_submit_json: str
+    pub debug_json: str
+
+    pub camera_buf: StagingBuf
+    pub draw_cmds_buf: StagingBuf
+    pub instance_mats_buf: StagingBuf
+    pub instance_params_buf: StagingBuf
+    pub skin_mats_buf: StagingBuf
+    pub billboard_verts_buf: StagingBuf
+    pub billboard_indices_buf: StagingBuf
+    pub hud_json_buf: StagingBuf
+    pub audio_json_buf: StagingBuf
+    pub run_submit_json_buf: StagingBuf
+    pub debug_json_buf: StagingBuf
+}
+
+pub fn ClientApp.new(seed: u32) -> ClientApp {
+    let eff_seed: u64 = if seed == 0u32 { 0x5EED1234u64 } else { seed.to_u64() }
+    let assets = Vec.with_capacity<Option<hs_render.HsAsset>>(ASSET_SLOT_COUNT)
+    for _ in 0u64..ASSET_SLOT_COUNT {
+        assets.push(.None)
+    }
+    ClientApp {
+        world: hs_sim.SimWorld.new(eff_seed),
+        assets: move assets,
+        prop_min_y: Vec.filled<f32>(ASSET_SLOT_COUNT, 0.0f32),
+        loaded_asset_count: 0u32,
+        enemy_anims: Vec.with_capacity<EnemyAnimEntry>(32u64),
+        pov_vm: hs_render.PovMinigunState.new(),
+        frame_buffers: hs_render.SceneFrameBuffers.new(),
+        viewport_w: 1280u32,
+        viewport_h: 720u32,
+        prev_cabi_input: 0u32,
+        prev_step_ms: .None,
+        damage_flash: 0.0,
+        wave_banner_title: "",
+        wave_banner_sub: "",
+        wave_banner_timer: 0.0,
+        run_nonce: "",
+        run_submit_emitted: false,
+
+        camera_f32: Vec.filled<f32>(CAMERA_BUFFER_FLOATS, 0.0f32),
+        hud_json: "",
+        audio_json: "[]",
+        run_submit_json: "",
+        debug_json: "{}",
+
+        camera_buf: StagingBuf.new(),
+        draw_cmds_buf: StagingBuf.new(),
+        instance_mats_buf: StagingBuf.new(),
+        instance_params_buf: StagingBuf.new(),
+        skin_mats_buf: StagingBuf.new(),
+        billboard_verts_buf: StagingBuf.new(),
+        billboard_indices_buf: StagingBuf.new(),
+        hud_json_buf: StagingBuf.new(),
+        audio_json_buf: StagingBuf.new(),
+        run_submit_json_buf: StagingBuf.new(),
+        debug_json_buf: StagingBuf.new(),
+    }
+}
+
+pub fn translate_cabi_input(mask: u32, prev_mask: u32) -> u32 {
+    let out: u32 = 0u32
+    if (mask & CABI_INPUT_W) != 0u32 { out = out | hs_sim.INPUT_FORWARD }
+    if (mask & CABI_INPUT_S) != 0u32 { out = out | hs_sim.INPUT_BACK }
+    if (mask & CABI_INPUT_A) != 0u32 { out = out | hs_sim.INPUT_LEFT }
+    if (mask & CABI_INPUT_D) != 0u32 { out = out | hs_sim.INPUT_RIGHT }
+    if (mask & CABI_INPUT_JUMP) != 0u32 {
+        out = out | hs_sim.INPUT_JUMP_HELD
+        if (prev_mask & CABI_INPUT_JUMP) == 0u32 {
+            out = out | hs_sim.INPUT_JUMP_PRESSED
+        }
+    }
+    if (mask & CABI_INPUT_CROUCH) != 0u32 { out = out | hs_sim.INPUT_CROUCH }
+    if (mask & CABI_INPUT_WALK) != 0u32 { out = out | hs_sim.INPUT_WALK }
+    if (mask & CABI_INPUT_LMB) != 0u32 { out = out | hs_sim.INPUT_FIRE }
+    if (mask & CABI_INPUT_RMB) != 0u32 { out = out | hs_sim.INPUT_ALT_FIRE }
+    out
+}
+
+priv fn pack_camera_f32(
+    mut out: Vec<f32>,
+    cam: hs_render.CameraMatrices,
+    vm_proj: hs_render.Mat4,
+    elapsed_sec: f32,
+) {
+    out.clear()
+    for i in 0u64..16u64 { out.push(cam.view.m[i]) }
+    for i in 0u64..16u64 { out.push(cam.proj.m[i]) }
+    for i in 0u64..16u64 { out.push(cam.view_proj.m[i]) }
+    for i in 0u64..16u64 { out.push(vm_proj.m[i]) }
+    out.push(cam.eye.x)
+    out.push(cam.eye.y)
+    out.push(cam.eye.z)
+    out.push(elapsed_sec)
+}
+
+priv fn evaluate_frame_camera(
+    world: hs_sim.SimWorld,
+    aspect: f32,
+) -> (hs_render.CameraMatrices, hs_render.Quat) {
+    if world.mode == hs_sim.hud_state.GameModeState.Menu {
+        let angle = world.menu_orbit_angle
+        let radius = 560.0
+        let ex = std.f64.cos(angle) * radius
+        let ey = 250.0
+        let ez = std.f64.sin(angle) * radius
+        let dx = 0.0 - ex
+        let dy = 64.0 - ey
+        let dz = 0.0 - ez
+        let horiz = std.f64.sqrt(dx * dx + dz * dz)
+        let yaw = std.f64.atan2(-dx, -dz).to_f32()
+        let pitch = std.f64.atan2(dy, horiz).to_f32()
+        let eye = hs_render.Vec3.new(ex.to_f32(), ey.to_f32(), ez.to_f32())
+        let cam_state = hs_render.CameraState {
+            prev_eye: eye,
+            curr_eye: eye,
+            pitch,
+            yaw,
+            trauma: 0.0f32,
+            elapsed_sec: world.elapsed_sec.to_f32(),
+            screen_shake: false,
+            fov_desired_deg: world.settings.fov_desired.to_f32(),
+            aspect,
+            near: 2.0f32,
+            far: 5500.0f32,
+        }
+        let mats = hs_render.evaluate_camera(cam_state, 1.0f32)
+        let rot = hs_render.Quat.from_euler_yxz(pitch, yaw, 0.0f32)
+        return (mats, rot)
+    }
+
+    let cam_state = hs_render.CameraState {
+        prev_eye: sim_vec3_to_render(world.prev_eye_pos),
+        curr_eye: sim_vec3_to_render(world.curr_eye_pos),
+        pitch: world.pitch.to_f32(),
+        yaw: world.yaw.to_f32(),
+        trauma: world.camera_trauma.to_f32(),
+        elapsed_sec: world.elapsed_sec.to_f32(),
+        screen_shake: world.settings.screen_shake,
+        fov_desired_deg: world.settings.fov_desired.to_f32(),
+        aspect,
+        near: 2.0f32,
+        far: 5500.0f32,
+    }
+    let mats = hs_render.evaluate_camera(cam_state, world.last_alpha.to_f32())
+    let rot = hs_render.Quat.from_euler_yxz(
+        cam_state.pitch + mats.shake_pitch,
+        cam_state.yaw + mats.shake_yaw,
+        mats.shake_roll,
+    )
+    (mats, rot)
+}
+
+priv fn count_loaded_assets(assets: Vec<Option<hs_render.HsAsset>>) -> u32 {
+    let c: u32 = 0u32
+    for i in 0u64..assets.len() {
+        if assets.get_view(i) is .Some(opt) {
+            if opt.is_some() {
+                c = c + 1u32
+            }
+        }
+    }
+    c
+}
+
+priv fn sync_staging_buffers(mut app: ClientApp) needs { WasmAlloc, std.Unsafe } {
+    app.camera_buf.write_f32_slice(app.camera_f32.view_of())
+    app.draw_cmds_buf.write_u32_slice(app.frame_buffers.draw_cmds.view_of())
+    app.instance_mats_buf.write_f32_slice(app.frame_buffers.instance_mats.view_of())
+    app.instance_params_buf.write_f32_slice(app.frame_buffers.instance_params.view_of())
+    app.skin_mats_buf.write_f32_slice(app.frame_buffers.skin_mats.view_of())
+    app.billboard_verts_buf.write_f32_slice(app.frame_buffers.billboard_verts.view_of())
+    app.billboard_indices_buf.write_u32_slice(app.frame_buffers.billboard_indices.view_of())
+    app.hud_json_buf.write_str(app.hud_json)
+    app.audio_json_buf.write_str(app.audio_json)
+    app.run_submit_json_buf.write_str(app.run_submit_json)
+    app.debug_json_buf.write_str(app.debug_json)
+}
+
+priv fn free_all_staging(mut app: ClientApp) needs { WasmAlloc, std.Unsafe } {
+    app.camera_buf.free()
+    app.draw_cmds_buf.free()
+    app.instance_mats_buf.free()
+    app.instance_params_buf.free()
+    app.skin_mats_buf.free()
+    app.billboard_verts_buf.free()
+    app.billboard_indices_buf.free()
+    app.hud_json_buf.free()
+    app.audio_json_buf.free()
+    app.run_submit_json_buf.free()
+    app.debug_json_buf.free()
+}
+
+pub fn ClientApp.load_asset(mut app: ClientApp, slot_id: u32, data: [u8]) -> i32 {
+    if slot_id.to_u64() >= ASSET_SLOT_COUNT {
+        return -11i32
+    }
+    let parsed = try {
+        hs_render.parse_hsbin(data)?
+    } catch {
+        hs_render.HsbinError.Truncated => return -1i32
+        hs_render.HsbinError.BadMagic => return -2i32
+        hs_render.HsbinError.UnsupportedVersion => return -3i32
+        hs_render.HsbinError.InvalidUtf8 => return -4i32
+        hs_render.HsbinError.InvalidCount => return -5i32
+    }
+    let mesh_count = parsed.meshes.len().to_i32()
+    let min_y = if slot_id == SLOT_SUPPLY_CRATE || slot_id == SLOT_MED_CABINET {
+        compute_asset_min_y(parsed)
+    } else {
+        0.0f32
+    }
+    app.assets[slot_id.to_u64()] = .Some(move parsed)
+    app.prop_min_y[slot_id.to_u64()] = min_y
+    app.loaded_asset_count = count_loaded_assets(app.assets)
+    mesh_count
+}
+
+pub fn ClientApp.set_viewport(mut app: ClientApp, width: u32, height: u32) {
+    app.viewport_w = if width == 0u32 { 1u32 } else { width }
+    app.viewport_h = if height == 0u32 { 1u32 } else { height }
+}
+
+pub fn ClientApp.set_input(mut app: ClientApp, mask: u32) {
+    let sim_mask = translate_cabi_input(mask, app.prev_cabi_input)
+    app.prev_cabi_input = mask
+    hs_sim.set_input_mask(mut app.world, sim_mask)
+}
+
+pub fn ClientApp.mouse_delta(mut app: ClientApp, dx: f64, dy: f64) {
+    if app.world.mode == hs_sim.hud_state.GameModeState.Playing {
+        hs_sim.apply_mouse_delta(mut app.world, dx, dy)
+    }
+}
+
+pub fn ClientApp.set_settings_json(mut app: ClientApp, json: [u8]) -> i32 {
+    match parse_settings_json(json, app.world.settings) {
+        .Some(clean) => {
+            hs_sim.set_settings(mut app.world, clean)
+            0i32
+        }
+        .None => -1i32,
+    }
+}
+
+pub fn ClientApp.start_run(mut app: ClientApp, seed: u32, nonce: [u8]) {
+    let parsed_nonce = try { std.text.from_utf8_slice(nonce)? }
+    let nonce_str = match parsed_nonce {
+        .Ok(s) => s,
+        .Err(_) => "fallback",
+    }
+    app.run_nonce = move nonce_str
+    app.run_submit_emitted = false
+    app.run_submit_json = ""
+    app.damage_flash = 0.0
+    app.wave_banner_title = ""
+    app.wave_banner_sub = ""
+    app.wave_banner_timer = 0.0
+    app.prev_cabi_input = 0u32
+    app.enemy_anims.clear()
+    app.pov_vm = hs_render.PovMinigunState.new()
+    let eff_seed: u64 = if seed == 0u32 { app.world.seed } else { seed.to_u64() }
+    hs_sim.start_run_with_seed(mut app.world, eff_seed)
+}
+
+pub fn ClientApp.pause(mut app: ClientApp) {
+    app.prev_cabi_input = 0u32
+    hs_sim.pause_game(mut app.world)
+}
+
+pub fn ClientApp.resume(mut app: ClientApp) {
+    hs_sim.resume_game(mut app.world)
+}
+
+pub fn ClientApp.return_menu(mut app: ClientApp) {
+    app.world.mode = hs_sim.hud_state.GameModeState.Menu
+    app.world.sim_accumulator = 0.0
+    app.world.input_mask = 0u32
+    app.world.jump_pressed_queued = false
+    app.prev_cabi_input = 0u32
+    app.run_submit_json = ""
+    app.damage_flash = 0.0
+    app.wave_banner_timer = 0.0
+}
+
+pub fn ClientApp.step_frame_core(mut app: ClientApp, now_ms: f64) -> u32 {
+    let raw_dt_sec = match app.prev_step_ms {
+        .Some(prev) => hs_sim.math3d.clamp_f64((now_ms - prev) / 1000.0, 0.0005, 0.05),
+        .None => 1.0 / 60.0,
+    }
+    app.prev_step_ms = .Some(now_ms)
+    let prev_hp = app.world.hp
+
+    let should_render = hs_sim.step_frame(mut app.world, now_ms)
+    if !should_render {
+        return 0u32
+    }
+
+    if app.world.hp < prev_hp {
+        let dmg = prev_hp - app.world.hp
+        app.damage_flash = hs_sim.math3d.min_f64(1.0, app.damage_flash + 0.45 + dmg / 120.0)
+    }
+    app.damage_flash = hs_sim.math3d.max_f64(0.0, app.damage_flash - raw_dt_sec * 2.6)
+
+    let audio_events = hs_sim.drain_audio_events(mut app.world)
+    for i in 0u64..audio_events.len() {
+        let ev = audio_events[i]
+        if ev.kind == hs_sim.hud_state.AudioEventKind.WaveStart {
+            app.wave_banner_title = "WAVE ${ev.wave}"
+            app.wave_banner_sub = "DEFEND THE POINT • KEEP TRACKING"
+            app.wave_banner_timer = 2.6
+        } else if ev.kind == hs_sim.hud_state.AudioEventKind.WaveClear {
+            app.wave_banner_title = "WAVE ${ev.wave} CLEARED"
+            app.wave_banner_sub = "RESTORED TO 300 HP"
+            app.wave_banner_timer = 2.6
+        }
+    }
+    if app.wave_banner_timer > 0.0 {
+        app.wave_banner_timer = hs_sim.math3d.max_f64(0.0, app.wave_banner_timer - raw_dt_sec)
+    }
+    let banner_alpha = if app.wave_banner_timer > 2.2 {
+        hs_sim.math3d.clamp_f64((2.6 - app.wave_banner_timer) / 0.4, 0.0, 1.0)
+    } else if app.wave_banner_timer < 0.5 {
+        hs_sim.math3d.clamp_f64(app.wave_banner_timer / 0.5, 0.0, 1.0)
+    } else {
+        1.0
+    }
+
+    let aspect = app.viewport_w.to_f32() / hs_render.clamp_f32(app.viewport_h.to_f32(), 1.0f32, 16384.0f32)
+    let (cam, cam_rot) = evaluate_frame_camera(app.world, aspect)
+
+    let speed_ratio = hs_sim.math3d.min_f64(1.0, app.world.physics.get_horizontal_speed() / hs_sim.tf2.SPEED_WALK).to_f32()
+    let pov_xf = app.pov_vm.step(hs_render.PovMinigunInput {
+        dt: raw_dt_sec.to_f32(),
+        phase: sim_minigun_to_render(app.world.minigun.state),
+        spin_progress: app.world.minigun.spin_progress.to_f32(),
+        barrel_angle: app.world.minigun.barrel_angle.to_f32(),
+        muzzle_flash_alpha: app.world.minigun.muzzle_flash_alpha.to_f32(),
+        move_speed_ratio: speed_ratio,
+        is_grounded: app.world.physics.is_grounded,
+        did_fire_volley: app.world.did_fire_volley_this_frame,
+        viewmodel_fov_deg: app.world.settings.viewmodel_fov.to_f32(),
+        aspect,
+    })
+
+    pack_camera_f32(mut app.camera_f32, cam, pov_xf.viewmodel_proj, app.world.elapsed_sec.to_f32())
+
+    let snap = hs_sim.get_render_snapshot(app.world)
+    let hud = hs_sim.get_hud_state(app.world)
+
+    emit_full_scene(
+        mut app.frame_buffers,
+        app.assets,
+        app.prop_min_y,
+        mut app.enemy_anims,
+        snap,
+        app.pov_vm,
+        pov_xf,
+        cam,
+        cam_rot,
+        raw_dt_sec.to_f32(),
+    )
+
+    app.hud_json = encode_hud_json(
+        hud,
+        app.world.arena.medkits.view_of(),
+        app.world.effects.damage_numbers.view_of(),
+        cam.view_proj,
+        HudJsonExtras {
+            elapsed_sec: app.world.run_duration_sec,
+            heat: app.pov_vm.fire_heat.to_f64(),
+            wave_banner_title: app.wave_banner_title.clone(),
+            wave_banner_sub: app.wave_banner_sub.clone(),
+            wave_banner_alpha: banner_alpha,
+            damage_flash: app.damage_flash,
+            run_duration_sec: app.world.run_duration_sec,
+        },
+    )
+
+    app.audio_json = encode_audio_json(audio_events.view_of(), app.world.physics.pos)
+
+    if app.world.mode == hs_sim.hud_state.GameModeState.GameOver && app.world.has_started_run && !app.run_submit_emitted {
+        app.run_submit_emitted = true
+        app.run_submit_json = encode_run_submit_json(app.world, app.run_nonce)
+    } else {
+        app.run_submit_json = ""
+    }
+
+    let wave_info = app.world.enemies.get_wave_info()
+    let target_hz = hs_sim.hud_state.effective_refresh_cap_hz(
+        app.world.settings.refresh_rate,
+        app.world.refresh_detector.detected_hz,
+    )
+    app.debug_json = encode_debug_json(DebugJsonInput {
+        mode: app.world.mode,
+        wave: wave_info.wave,
+        enemies_alive: wave_info.enemies_alive,
+        hp: std.f64.ceil(app.world.hp).to_i64(),
+        max_hp: hs_sim.tf2.MAX_HP.to_i64(),
+        fps: hs_sim.math3d.round_f64_to_i64(app.world.fps),
+        target_hz,
+        draw_cmds: app.frame_buffers.draw_count(),
+        active_billboards: app.frame_buffers.billboard_quad_count(),
+        loaded_assets: app.loaded_asset_count,
+        player_pos: app.world.physics.pos,
+        pitch: app.world.pitch,
+        yaw: app.world.yaw,
+    })
+
+    1u32
+}
+
+@export("client_alloc")
+pub fn client_alloc(len: u32) -> u32 {
+    if len == 0u32 {
+        return 0u32
+    }
+    provide { WasmAlloc } {
+        WasmAlloc.alloc_raw(std.ffi.CSize.from_u64(len.to_u64()), std.ffi.CSize.from_u64(16u64)).raw().to_u32()
+    }
+}
+
+@export("client_free")
+pub fn client_free(ptr: u32, len: u32) {
+    if ptr == 0u32 || len == 0u32 {
+        return
+    }
+    provide { WasmAlloc, std.Unsafe } {
+        let p = std.ffi.MutPtr.from_raw<u8>(ptr.to_u64())
+        WasmAlloc.free_raw(p, std.ffi.CSize.from_u64(len.to_u64()))
+    }
+}
+
+priv fn store_box_handle(box_h: u64) -> u32 needs { WasmAlloc, std.Unsafe } {
+    let raw = WasmAlloc.alloc_raw(std.ffi.CSize.from_u64(8u64), std.ffi.CSize.from_u64(8u64))
+    let p = std.ffi.MutPtr.from_raw<u64>(raw.raw())
+    p.write(box_h)
+    raw.raw().to_u32()
+}
+
+priv fn load_box_handle(handle: u32) -> u64 needs { std.Unsafe } {
+    if handle == 0u32 {
+        return 0u64
+    }
+    let p = std.ffi.Ptr.from_raw<u64>(handle.to_u64())
+    p.read()
+}
+
+priv fn take_box_handle(handle: u32) -> u64 needs { WasmAlloc, std.Unsafe } {
+    if handle == 0u32 {
+        return 0u64
+    }
+    let p = std.ffi.MutPtr.from_raw<u64>(handle.to_u64())
+    let box_h = p.read()
+    p.write(0u64)
+    let raw = std.ffi.MutPtr.from_raw<u8>(handle.to_u64())
+    WasmAlloc.free_raw(raw, std.ffi.CSize.from_u64(8u64))
+    box_h
+}
+
+@export("client_init")
+pub fn client_init(seed: u32) -> u32 {
+    let app = ClientApp.new(seed)
+    let box_h = std.hot.box_new(move app)
+    provide { WasmAlloc, std.Unsafe } {
+        store_box_handle(box_h)
+    }
+}
+
+@export("client_destroy")
+pub fn client_destroy(handle: u32) {
+    if handle == 0u32 {
+        return
+    }
+    provide { WasmAlloc, std.Unsafe } {
+        let box_h = take_box_handle(handle)
+        if box_h != 0u64 {
+            if std.hot.try_box_into_inner<ClientApp>(box_h) is .Some(app) {
+                free_all_staging(mut app)
+            }
+        }
+    }
+}
+
+@export("client_load_asset")
+pub fn client_load_asset(handle: u32, slot_id: u32, data: [u8]) -> i32 {
+    if handle == 0u32 {
+        return -10i32
+    }
+    let box_h = provide { std.Unsafe } { load_box_handle(handle) }
+    std.hot.try_with_box_mut<ClientApp, i32>(box_h) { mut app =>
+        app.load_asset(slot_id, data)
+    } ?? -10i32
+}
+
+@export("client_set_viewport")
+pub fn client_set_viewport(handle: u32, width: u32, height: u32) {
+    if handle == 0u32 {
+        return
+    }
+    let box_h = provide { std.Unsafe } { load_box_handle(handle) }
+    let _ = std.hot.try_with_box_mut<ClientApp, ()>(box_h) { mut app =>
+        app.set_viewport(width, height)
+    }
+}
+
+@export("client_set_input")
+pub fn client_set_input(handle: u32, mask: u32) {
+    if handle == 0u32 {
+        return
+    }
+    let box_h = provide { std.Unsafe } { load_box_handle(handle) }
+    let _ = std.hot.try_with_box_mut<ClientApp, ()>(box_h) { mut app =>
+        app.set_input(mask)
+    }
+}
+
+@export("client_mouse_delta")
+pub fn client_mouse_delta(handle: u32, dx: f64, dy: f64) {
+    if handle == 0u32 {
+        return
+    }
+    let box_h = provide { std.Unsafe } { load_box_handle(handle) }
+    let _ = std.hot.try_with_box_mut<ClientApp, ()>(box_h) { mut app =>
+        app.mouse_delta(dx, dy)
+    }
+}
+
+@export("client_set_settings_json")
+pub fn client_set_settings_json(handle: u32, json: [u8]) -> i32 {
+    if handle == 0u32 {
+        return -1i32
+    }
+    let box_h = provide { std.Unsafe } { load_box_handle(handle) }
+    std.hot.try_with_box_mut<ClientApp, i32>(box_h) { mut app =>
+        app.set_settings_json(json)
+    } ?? -1i32
+}
+
+@export("client_start_run")
+pub fn client_start_run(handle: u32, seed: u32, nonce: [u8]) {
+    if handle == 0u32 {
+        return
+    }
+    let box_h = provide { std.Unsafe } { load_box_handle(handle) }
+    let _ = std.hot.try_with_box_mut<ClientApp, ()>(box_h) { mut app =>
+        app.start_run(seed, nonce)
+    }
+}
+
+@export("client_pause")
+pub fn client_pause(handle: u32) {
+    if handle == 0u32 {
+        return
+    }
+    let box_h = provide { std.Unsafe } { load_box_handle(handle) }
+    let _ = std.hot.try_with_box_mut<ClientApp, ()>(box_h) { mut app =>
+        app.pause()
+    }
+}
+
+@export("client_resume")
+pub fn client_resume(handle: u32) {
+    if handle == 0u32 {
+        return
+    }
+    let box_h = provide { std.Unsafe } { load_box_handle(handle) }
+    let _ = std.hot.try_with_box_mut<ClientApp, ()>(box_h) { mut app =>
+        app.resume()
+    }
+}
+
+@export("client_return_menu")
+pub fn client_return_menu(handle: u32) {
+    if handle == 0u32 {
+        return
+    }
+    let box_h = provide { std.Unsafe } { load_box_handle(handle) }
+    let _ = std.hot.try_with_box_mut<ClientApp, ()>(box_h) { mut app =>
+        app.return_menu()
+    }
+}
+
+@export("client_step_frame")
+pub fn client_step_frame(handle: u32, now_ms: f64) -> u32 {
+    if handle == 0u32 {
+        return 0u32
+    }
+    provide { WasmAlloc, std.Unsafe } {
+        let box_h = load_box_handle(handle)
+        std.hot.try_with_box_mut<ClientApp, u32>(box_h) { mut app =>
+            let rendered = app.step_frame_core(now_ms)
+            if rendered != 0u32 {
+                sync_staging_buffers(mut app)
+            }
+            rendered
+        } ?? 0u32
+    }
+}
+
+@export("client_camera_f32_ptr")
+pub fn client_camera_f32_ptr(handle: u32) -> u32 {
+    if handle == 0u32 { return 0u32 }
+    let box_h = provide { std.Unsafe } { load_box_handle(handle) }
+    std.hot.try_with_box<ClientApp, u32>(box_h) { app => app.camera_buf.ptr_u32() } ?? 0u32
+}
+
+@export("client_camera_f32_len")
+pub fn client_camera_f32_len(handle: u32) -> u32 {
+    if handle == 0u32 { return 0u32 }
+    let box_h = provide { std.Unsafe } { load_box_handle(handle) }
+    std.hot.try_with_box<ClientApp, u32>(box_h) { app => app.camera_buf.len_u32() } ?? 0u32
+}
+
+@export("client_draw_cmds_ptr")
+pub fn client_draw_cmds_ptr(handle: u32) -> u32 {
+    if handle == 0u32 { return 0u32 }
+    let box_h = provide { std.Unsafe } { load_box_handle(handle) }
+    std.hot.try_with_box<ClientApp, u32>(box_h) { app => app.draw_cmds_buf.ptr_u32() } ?? 0u32
+}
+
+@export("client_draw_cmds_u32_len")
+pub fn client_draw_cmds_u32_len(handle: u32) -> u32 {
+    if handle == 0u32 { return 0u32 }
+    let box_h = provide { std.Unsafe } { load_box_handle(handle) }
+    std.hot.try_with_box<ClientApp, u32>(box_h) { app => app.draw_cmds_buf.len_u32() } ?? 0u32
+}
+
+@export("client_instance_mats_ptr")
+pub fn client_instance_mats_ptr(handle: u32) -> u32 {
+    if handle == 0u32 { return 0u32 }
+    let box_h = provide { std.Unsafe } { load_box_handle(handle) }
+    std.hot.try_with_box<ClientApp, u32>(box_h) { app => app.instance_mats_buf.ptr_u32() } ?? 0u32
+}
+
+@export("client_instance_mats_f32_len")
+pub fn client_instance_mats_f32_len(handle: u32) -> u32 {
+    if handle == 0u32 { return 0u32 }
+    let box_h = provide { std.Unsafe } { load_box_handle(handle) }
+    std.hot.try_with_box<ClientApp, u32>(box_h) { app => app.instance_mats_buf.len_u32() } ?? 0u32
+}
+
+@export("client_instance_params_ptr")
+pub fn client_instance_params_ptr(handle: u32) -> u32 {
+    if handle == 0u32 { return 0u32 }
+    let box_h = provide { std.Unsafe } { load_box_handle(handle) }
+    std.hot.try_with_box<ClientApp, u32>(box_h) { app => app.instance_params_buf.ptr_u32() } ?? 0u32
+}
+
+@export("client_instance_params_f32_len")
+pub fn client_instance_params_f32_len(handle: u32) -> u32 {
+    if handle == 0u32 { return 0u32 }
+    let box_h = provide { std.Unsafe } { load_box_handle(handle) }
+    std.hot.try_with_box<ClientApp, u32>(box_h) { app => app.instance_params_buf.len_u32() } ?? 0u32
+}
+
+@export("client_skin_mats_ptr")
+pub fn client_skin_mats_ptr(handle: u32) -> u32 {
+    if handle == 0u32 { return 0u32 }
+    let box_h = provide { std.Unsafe } { load_box_handle(handle) }
+    std.hot.try_with_box<ClientApp, u32>(box_h) { app => app.skin_mats_buf.ptr_u32() } ?? 0u32
+}
+
+@export("client_skin_mats_f32_len")
+pub fn client_skin_mats_f32_len(handle: u32) -> u32 {
+    if handle == 0u32 { return 0u32 }
+    let box_h = provide { std.Unsafe } { load_box_handle(handle) }
+    std.hot.try_with_box<ClientApp, u32>(box_h) { app => app.skin_mats_buf.len_u32() } ?? 0u32
+}
+
+@export("client_billboard_verts_ptr")
+pub fn client_billboard_verts_ptr(handle: u32) -> u32 {
+    if handle == 0u32 { return 0u32 }
+    let box_h = provide { std.Unsafe } { load_box_handle(handle) }
+    std.hot.try_with_box<ClientApp, u32>(box_h) { app => app.billboard_verts_buf.ptr_u32() } ?? 0u32
+}
+
+@export("client_billboard_verts_f32_len")
+pub fn client_billboard_verts_f32_len(handle: u32) -> u32 {
+    if handle == 0u32 { return 0u32 }
+    let box_h = provide { std.Unsafe } { load_box_handle(handle) }
+    std.hot.try_with_box<ClientApp, u32>(box_h) { app => app.billboard_verts_buf.len_u32() } ?? 0u32
+}
+
+@export("client_billboard_indices_ptr")
+pub fn client_billboard_indices_ptr(handle: u32) -> u32 {
+    if handle == 0u32 { return 0u32 }
+    let box_h = provide { std.Unsafe } { load_box_handle(handle) }
+    std.hot.try_with_box<ClientApp, u32>(box_h) { app => app.billboard_indices_buf.ptr_u32() } ?? 0u32
+}
+
+@export("client_billboard_indices_u32_len")
+pub fn client_billboard_indices_u32_len(handle: u32) -> u32 {
+    if handle == 0u32 { return 0u32 }
+    let box_h = provide { std.Unsafe } { load_box_handle(handle) }
+    std.hot.try_with_box<ClientApp, u32>(box_h) { app => app.billboard_indices_buf.len_u32() } ?? 0u32
+}
+
+@export("client_hud_json_ptr")
+pub fn client_hud_json_ptr(handle: u32) -> u32 {
+    if handle == 0u32 { return 0u32 }
+    let box_h = provide { std.Unsafe } { load_box_handle(handle) }
+    std.hot.try_with_box<ClientApp, u32>(box_h) { app => app.hud_json_buf.ptr_u32() } ?? 0u32
+}
+
+@export("client_hud_json_len")
+pub fn client_hud_json_len(handle: u32) -> u32 {
+    if handle == 0u32 { return 0u32 }
+    let box_h = provide { std.Unsafe } { load_box_handle(handle) }
+    std.hot.try_with_box<ClientApp, u32>(box_h) { app => app.hud_json_buf.len_u32() } ?? 0u32
+}
+
+@export("client_audio_json_ptr")
+pub fn client_audio_json_ptr(handle: u32) -> u32 {
+    if handle == 0u32 { return 0u32 }
+    let box_h = provide { std.Unsafe } { load_box_handle(handle) }
+    std.hot.try_with_box<ClientApp, u32>(box_h) { app => app.audio_json_buf.ptr_u32() } ?? 0u32
+}
+
+@export("client_audio_json_len")
+pub fn client_audio_json_len(handle: u32) -> u32 {
+    if handle == 0u32 { return 0u32 }
+    let box_h = provide { std.Unsafe } { load_box_handle(handle) }
+    std.hot.try_with_box<ClientApp, u32>(box_h) { app => app.audio_json_buf.len_u32() } ?? 0u32
+}
+
+@export("client_run_submit_json_ptr")
+pub fn client_run_submit_json_ptr(handle: u32) -> u32 {
+    if handle == 0u32 { return 0u32 }
+    let box_h = provide { std.Unsafe } { load_box_handle(handle) }
+    std.hot.try_with_box<ClientApp, u32>(box_h) { app => app.run_submit_json_buf.ptr_u32() } ?? 0u32
+}
+
+@export("client_run_submit_json_len")
+pub fn client_run_submit_json_len(handle: u32) -> u32 {
+    if handle == 0u32 { return 0u32 }
+    let box_h = provide { std.Unsafe } { load_box_handle(handle) }
+    std.hot.try_with_box<ClientApp, u32>(box_h) { app => app.run_submit_json_buf.len_u32() } ?? 0u32
+}
+
+@export("client_debug_json_ptr")
+pub fn client_debug_json_ptr(handle: u32) -> u32 {
+    if handle == 0u32 { return 0u32 }
+    let box_h = provide { std.Unsafe } { load_box_handle(handle) }
+    std.hot.try_with_box<ClientApp, u32>(box_h) { app => app.debug_json_buf.ptr_u32() } ?? 0u32
+}
+
+@export("client_debug_json_len")
+pub fn client_debug_json_len(handle: u32) -> u32 {
+    if handle == 0u32 { return 0u32 }
+    let box_h = provide { std.Unsafe } { load_box_handle(handle) }
+    std.hot.try_with_box<ClientApp, u32>(box_h) { app => app.debug_json_buf.len_u32() } ?? 0u32
+}

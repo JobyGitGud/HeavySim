@@ -1,0 +1,784 @@
+namespace hs_sim.tests
+
+priv fn approx_eq(a: f64, b: f64, eps: f64) -> bool {
+    std.f64.abs(a - b) <= eps
+}
+
+priv fn make_test_ramp_arena() -> (Vec<hs_sim.arena.BoxCollider>, Vec<hs_sim.arena.RampCollider>) {
+    let boxes = Vec.new<hs_sim.arena.BoxCollider>()
+    boxes.push(hs_sim.arena.make_box(-2000.0, 2000.0, -64.0, 0.0, -2000.0, 2000.0, 1u32))
+    boxes.push(hs_sim.arena.make_box(200.0, 220.0, 0.0, 256.0, -120.0, 120.0, 2u32))
+    let ramps = Vec.new<hs_sim.arena.RampCollider>()
+    ramps.push(hs_sim.arena.make_ramp(40.0, 168.0, -80.0, 80.0, -2.0, 0.0, 48.0, hs_sim.arena.RampDir.PosX, 3u32))
+    (boxes, ramps)
+}
+
+priv fn test_ramp_height(x: f64, z: f64) -> f64 {
+    let hw = hs_sim.tf2.PLAYER_HALF_WIDTH
+    if x + hw > 40.01 && x - hw < 167.99 && std.f64.abs(z) - hw < 79.99 {
+        hs_sim.math3d.min_f64(128.0, x + hw - 40.0) * (48.0 / 128.0)
+    } else {
+        0.0
+    }
+}
+
+test "tf2 constants and formulas match source engine specs" {
+    assert hs_sim.tf2.M_YAW == 0.022
+    assert hs_sim.tf2.M_PITCH == 0.022
+    assert hs_sim.tf2.MAX_PITCH_DEG == 89.0
+    assert hs_sim.tf2.SPEED_WALK == 230.0
+    assert hs_sim.tf2.SPEED_REVVED == 110.0
+    assert hs_sim.tf2.SPEED_CROUCH == 76.67
+    assert hs_sim.tf2.GRAVITY == 800.0
+    assert hs_sim.tf2.JUMP_SPEED == 289.0
+    assert hs_sim.tf2.STEP_HEIGHT == 18.0
+    assert hs_sim.tf2.MAX_HP == 300.0
+    assert hs_sim.tf2.MAX_OVERHEAL_HP == 450.0
+    assert hs_sim.tf2.OVERHEAL_DECAY_PER_SEC == 10.0
+    assert hs_sim.tf2.HEAL_ON_HIT_PER_BULLET == 1.25
+    assert hs_sim.tf2.HEAL_ON_KILL == 24.0
+    assert hs_sim.tf2.MINIGUN_SPINUP_TIME == 0.87
+    assert hs_sim.tf2.MINIGUN_FIRE_INTERVAL == 0.1
+    assert hs_sim.tf2.MINIGUN_BULLETS_PER_SHOT == 4u64
+    assert hs_sim.tf2.MINIGUN_BASE_DAMAGE == 9.0
+    assert approx_eq(hs_sim.tf2.MINIGUN_SPREAD_RATIO, 1.0 / 30.0, 1e-12)
+    assert hs_sim.tf2.ARENA_HALF_SIZE == 840.0
+
+    let vfov = hs_sim.tf2.tf2_desired_fov_to_vertical_fov(90.0)
+    assert approx_eq(vfov, 73.73979529168804, 1e-6)
+
+    assert approx_eq(hs_sim.tf2.compute_minigun_bullet_damage(0.0, 1.0), 13.5, 1e-9)
+    assert approx_eq(hs_sim.tf2.compute_minigun_bullet_damage(512.0, 1.0), 9.0, 1e-9)
+    assert approx_eq(hs_sim.tf2.compute_minigun_bullet_damage(1024.0, 1.0), 4.5, 1e-9)
+    assert approx_eq(hs_sim.tf2.compute_minigun_bullet_damage(2048.0, 1.0), 4.5, 1e-9)
+    assert approx_eq(hs_sim.tf2.compute_minigun_bullet_damage(512.0, 0.0), 9.0 * 0.55, 1e-9)
+    assert hs_sim.tf2.compute_minigun_bullet_damage(100.0, 1.0) > hs_sim.tf2.compute_minigun_bullet_damage(600.0, 1.0)
+    assert hs_sim.tf2.compute_minigun_bullet_damage(512.0, 1.0) > hs_sim.tf2.compute_minigun_bullet_damage(512.0, 0.2)
+}
+
+test "saltworks arena geometry colliders spawns medkits and raycasts" {
+    let arena = hs_sim.arena.build_saltworks_arena()
+    assert arena.ramps.len() == 8u64
+    assert arena.enemy_spawns.len() == 8u64
+    assert arena.medkits.len() == 2u64
+    assert arena.player_spawn.x == 0.0
+    assert arena.player_spawn.y == 32.0
+    assert arena.player_spawn.z == 120.0
+
+    let found_north_crate = false
+    let found_south_crate = false
+    let found_east_cab = false
+    let found_west_cab = false
+    for i in 0..arena.boxes.len() {
+        let b = arena.boxes[i]
+        if b.tag_id == 60u32 {
+            found_north_crate = true
+            assert approx_eq(b.max_x - b.min_x, 57.22, 0.02)
+            assert approx_eq(b.max_y, 35.01, 0.01)
+            assert approx_eq(b.max_z - b.min_z, 34.44, 0.02)
+        }
+        if b.tag_id == 61u32 {
+            found_south_crate = true
+            assert approx_eq(b.max_y, 35.01, 0.01)
+        }
+        if b.tag_id == 62u32 {
+            found_east_cab = true
+            assert approx_eq(b.max_y, 84.51, 0.01)
+            assert approx_eq(b.max_x - b.min_x, 30.44, 0.02)
+            assert approx_eq(b.max_z - b.min_z, 54.8, 0.02)
+        }
+        if b.tag_id == 63u32 {
+            found_west_cab = true
+            assert approx_eq(b.max_y, 84.51, 0.01)
+        }
+    }
+    assert found_north_crate && found_south_crate && found_east_cab && found_west_cab
+
+    let hit_cp = hs_sim.arena.raycast_world(
+        hs_sim.math3d.Vec3 { x: 0.0, y: 100.0, z: 0.0 },
+        hs_sim.math3d.Vec3 { x: 0.0, y: -1.0, z: 0.0 },
+        400.0,
+        arena.boxes.view_of(),
+        arena.ramps.view_of(),
+        true
+    )
+    assert hit_cp is .Some(_)
+    if hit_cp is .Some(h) {
+        assert approx_eq(h.dist, 68.0, 1e-5)
+        assert approx_eq(h.point.y, 32.0, 1e-5)
+        assert approx_eq(h.normal.y, 1.0, 1e-5)
+    }
+
+    let hit_ramp = hs_sim.arena.raycast_world(
+        hs_sim.math3d.Vec3 { x: 0.0, y: 100.0, z: -244.0 },
+        hs_sim.math3d.Vec3 { x: 0.0, y: -1.0, z: 0.0 },
+        400.0,
+        arena.boxes.view_of(),
+        arena.ramps.view_of(),
+        true
+    )
+    assert hit_ramp is .Some(_)
+    if hit_ramp is .Some(h) {
+        assert approx_eq(h.point.y, 16.0, 1e-4)
+        assert h.normal.y > 0.9
+        assert h.normal.z < 0.0
+    }
+
+    let cyl_hit = hs_sim.arena.raycast_cylinder(
+        hs_sim.math3d.Vec3 { x: 0.0, y: 40.0, z: 100.0 },
+        hs_sim.math3d.Vec3 { x: 0.0, y: 0.0, z: -1.0 },
+        500.0,
+        hs_sim.math3d.Vec3 { x: 0.0, y: 0.0, z: 0.0 },
+        20.0,
+        80.0
+    )
+    assert cyl_hit is .Some(_)
+    if cyl_hit is .Some(t) {
+        assert approx_eq(t, 80.0, 1e-6)
+    }
+
+    let cyl_miss = hs_sim.arena.raycast_cylinder(
+        hs_sim.math3d.Vec3 { x: 30.0, y: 40.0, z: 100.0 },
+        hs_sim.math3d.Vec3 { x: 0.0, y: 0.0, z: -1.0 },
+        500.0,
+        hs_sim.math3d.Vec3 { x: 0.0, y: 0.0, z: 0.0 },
+        20.0,
+        80.0
+    )
+    assert cyl_miss is .None
+}
+
+test "physics revved ramp climbing adheres to ramp surface" {
+    let pair = make_test_ramp_arena()
+    let dt = hs_sim.tf2.SIM_FIXED_DT
+    let still = hs_sim.physics.PlayerMoveInput.still()
+    let climb = hs_sim.physics.PlayerMoveInput {
+        forward: 1.0,
+        right: 0.0,
+        jump_held: false,
+        jump_pressed: false,
+        crouch: false,
+        walk: false,
+    }
+
+    let rev_off = hs_sim.physics.RevState { is_revved: false, can_jump: true }
+    let rev_full = hs_sim.physics.RevState { is_revved: true, can_jump: false }
+
+    let p = hs_sim.physics.PlayerPhysics.new()
+    p.reset(hs_sim.arena.SpawnPoint { x: 0.0, y: 0.0, z: 0.0, facing_yaw: 0.0 })
+    let _e0 = p.update(dt, still, 0.0, rev_off, pair.0.view_of(), pair.1.view_of())
+
+    let yaw = -std.f64.PI * 0.5
+    for _i in 0..300u64 {
+        let _ev = p.update(dt, climb, yaw, rev_full, pair.0.view_of(), pair.1.view_of())
+        assert p.is_grounded
+        let expected_y = test_ramp_height(p.pos.x, p.pos.z)
+        assert approx_eq(p.pos.y, expected_y, 1e-6)
+    }
+    assert approx_eq(p.pos.y, 48.0, 1e-6)
+}
+
+test "physics jump peak air crouch tuck step up and jump rev grace" {
+    let pair = make_test_ramp_arena()
+    let dt = hs_sim.tf2.SIM_FIXED_DT
+    let rev_off = hs_sim.physics.RevState { is_revved: false, can_jump: true }
+    let still = hs_sim.physics.PlayerMoveInput.still()
+    let jump_in = hs_sim.physics.PlayerMoveInput {
+        forward: 0.0,
+        right: 0.0,
+        jump_held: true,
+        jump_pressed: true,
+        crouch: false,
+        walk: false,
+    }
+    let crouch_in = hs_sim.physics.PlayerMoveInput {
+        forward: 0.0,
+        right: 0.0,
+        jump_held: false,
+        jump_pressed: false,
+        crouch: true,
+        walk: false,
+    }
+
+    let p = hs_sim.physics.PlayerPhysics.new()
+    p.reset(hs_sim.arena.SpawnPoint { x: -100.0, y: 0.0, z: 0.0, facing_yaw: 0.0 })
+    let _s0 = p.update(dt, still, 0.0, rev_off, pair.0.view_of(), pair.1.view_of())
+    assert p.is_grounded
+
+    let jev = p.update(dt, jump_in, 0.0, rev_off, pair.0.view_of(), pair.1.view_of())
+    assert jev.jumped
+    let peak_y = 0.0
+    let landed = false
+    for _i in 0..200u64 {
+        let ev = p.update(dt, still, 0.0, rev_off, pair.0.view_of(), pair.1.view_of())
+        if p.pos.y > peak_y { peak_y = p.pos.y }
+        if ev.landed { landed = true }
+    }
+    assert peak_y > 50.0 && peak_y < 54.0
+    assert landed
+    assert p.is_grounded
+
+    let _j2 = p.update(dt, jump_in, 0.0, rev_off, pair.0.view_of(), pair.1.view_of())
+    for _i in 0..35u64 {
+        let _ev = p.update(dt, still, 0.0, rev_off, pair.0.view_of(), pair.1.view_of())
+    }
+    let feet_before = p.pos.y
+    let eye_before = p.get_eye_position().y
+    let _c1 = p.update(dt, crouch_in, 0.0, rev_off, pair.0.view_of(), pair.1.view_of())
+    assert p.is_crouching
+    assert p.pos.y - feet_before > 18.0
+    assert std.f64.abs(p.get_eye_position().y - eye_before) < 2.0
+    for _i in 0..40u64 {
+        let _c = p.update(dt, crouch_in, 0.0, rev_off, pair.0.view_of(), pair.1.view_of())
+    }
+    let _u = p.update(dt, still, 0.0, rev_off, pair.0.view_of(), pair.1.view_of())
+    assert !p.is_crouching
+    assert p.pos.y >= 0.0
+    for _i in 0..140u64 {
+        let _f = p.update(dt, still, 0.0, rev_off, pair.0.view_of(), pair.1.view_of())
+    }
+    assert approx_eq(p.pos.y, 0.0, 1e-6)
+    assert p.is_grounded
+
+    let gun = hs_sim.minigun.MinigunController.new()
+    let alt_only = hs_sim.minigun.TriggerInput { fire_held: false, alt_fire_held: true }
+    let p2 = hs_sim.physics.PlayerPhysics.new()
+    p2.reset(hs_sim.arena.SpawnPoint { x: -200.0, y: 0.0, z: 0.0, facing_yaw: 0.0 })
+    let _g0 = p2.update(dt, still, 0.0, rev_off, pair.0.view_of(), pair.1.view_of())
+    for _i in 0..10u64 {
+        let _gr = gun.update(dt, alt_only)
+    }
+    assert gun.is_revved()
+    assert gun.can_start_jump_rev()
+    let jrev = p2.update(
+        dt,
+        jump_in,
+        0.0,
+        hs_sim.physics.RevState { is_revved: gun.is_revved(), can_jump: gun.can_start_jump_rev() },
+        pair.0.view_of(),
+        pair.1.view_of()
+    )
+    assert jrev.jumped
+    for _i in 0..240u64 {
+        let _gr = gun.update(dt, alt_only)
+        let _mv = p2.update(
+            dt,
+            still,
+            0.0,
+            hs_sim.physics.RevState { is_revved: gun.is_revved(), can_jump: gun.can_start_jump_rev() },
+            pair.0.view_of(),
+            pair.1.view_of()
+        )
+    }
+    assert approx_eq(gun.spin_progress, 1.0, 1e-9)
+    assert p2.is_grounded
+    assert !gun.can_start_jump_rev()
+    let blocked = p2.update(
+        dt,
+        jump_in,
+        0.0,
+        hs_sim.physics.RevState { is_revved: gun.is_revved(), can_jump: gun.can_start_jump_rev() },
+        pair.0.view_of(),
+        pair.1.view_of()
+    )
+    assert !blocked.jumped
+    assert p2.is_grounded
+
+    let step_boxes = Vec.new<hs_sim.arena.BoxCollider>()
+    step_boxes.push(hs_sim.arena.make_box(-500.0, 500.0, -64.0, 0.0, -500.0, 500.0, 1u32))
+    step_boxes.push(hs_sim.arena.make_box(40.0, 200.0, 0.0, 16.0, -100.0, 100.0, 2u32))
+    let no_ramps = Vec.new<hs_sim.arena.RampCollider>()
+    let ps = hs_sim.physics.PlayerPhysics.new()
+    ps.reset(hs_sim.arena.SpawnPoint { x: 0.0, y: 0.0, z: 0.0, facing_yaw: 0.0 })
+    let _ps0 = ps.update(dt, still, 0.0, rev_off, step_boxes.view_of(), no_ramps.view_of())
+    let fwd_in = hs_sim.physics.PlayerMoveInput {
+        forward: 1.0,
+        right: 0.0,
+        jump_held: false,
+        jump_pressed: false,
+        crouch: false,
+        walk: false,
+    }
+    for _i in 0..120u64 {
+        let _ev = ps.update(dt, fwd_in, -std.f64.PI * 0.5, rev_off, step_boxes.view_of(), no_ramps.view_of())
+    }
+    assert approx_eq(ps.pos.y, 16.0, 1e-5)
+}
+
+test "minigun cadence spread cone and viewmodel shell pool" {
+    let gun = hs_sim.minigun.MinigunController.new()
+    let fire_in = hs_sim.minigun.TriggerInput { fire_held: true, alt_fire_held: false }
+    let volleys = 0u64
+    for _i in 0..50u64 {
+        let res = gun.update(hs_sim.tf2.MINIGUN_FIRE_INTERVAL, fire_in)
+        volleys = volleys + res.volley_count
+    }
+    assert volleys * hs_sim.tf2.MINIGUN_BULLETS_PER_SHOT == 168u64
+    assert approx_eq(gun.spin_progress, 1.0, 1e-9)
+    assert approx_eq(gun.ramp_progress, 1.0, 1e-9)
+
+    let basis = hs_sim.math3d.euler_yxz_basis(0.2, 0.7)
+    let spread = hs_sim.tf2.MINIGUN_SPREAD_RATIO * hs_sim.tf2.MINIGUN_INITIAL_SPREAD_MULT
+    let dir = hs_sim.minigun.sample_spread_direction(basis.forward, basis.right, basis.up, spread, 0.64, 0.31)
+    assert approx_eq(dir.length(), 1.0, 1e-9)
+    let tan_angle = basis.forward.cross(dir).length() / basis.forward.dot(dir)
+    assert approx_eq(tan_angle, std.f64.sqrt(0.64) * spread, 1e-9)
+
+    let vm = hs_sim.minigun.ViewmodelState.new()
+    let rng = hs_sim.math3d.Prng.new(42u64)
+    for _i in 0..30u64 {
+        vm.update(
+            0.05,
+            hs_sim.minigun.ViewmodelStepInput {
+                state: hs_sim.minigun.MinigunState.Firing,
+                spin_progress: 1.0,
+                barrel_angle: 1.2,
+                muzzle_flash_alpha: 1.0,
+                move_speed_ratio: 0.5,
+                is_grounded: true,
+                did_fire_volley: true,
+            },
+            mut rng
+        )
+    }
+    assert vm.fire_heat > 0.5
+    assert vm.heat_emissive > 0.25
+    let active_shells = 0u64
+    for i in 0..vm.shells.len() {
+        if vm.shells[i].active { active_shells = active_shells + 1u64 }
+    }
+    assert active_shells > 0u64
+    for _i in 0..40u64 {
+        vm.update(
+            0.05,
+            hs_sim.minigun.ViewmodelStepInput {
+                state: hs_sim.minigun.MinigunState.Idle,
+                spin_progress: 0.0,
+                barrel_angle: 0.0,
+                muzzle_flash_alpha: 0.0,
+                move_speed_ratio: 0.0,
+                is_grounded: true,
+                did_fire_volley: false,
+            },
+            mut rng
+        )
+    }
+    assert approx_eq(vm.fire_heat, 0.0, 1e-6)
+}
+
+test "enemy classes wave rosters medic overheal aerial launches and projectiles" {
+    assert hs_sim.enemies.enemy_spec(hs_sim.enemies.EnemyClassId.Scout).max_hp == 125.0
+    assert hs_sim.enemies.enemy_spec(hs_sim.enemies.EnemyClassId.Soldier).max_hp == 200.0
+    assert hs_sim.enemies.enemy_spec(hs_sim.enemies.EnemyClassId.Pyro).max_hp == 175.0
+    assert hs_sim.enemies.enemy_spec(hs_sim.enemies.EnemyClassId.Demoman).max_hp == 175.0
+    assert hs_sim.enemies.enemy_spec(hs_sim.enemies.EnemyClassId.Heavy).max_hp == 300.0
+    assert hs_sim.enemies.enemy_spec(hs_sim.enemies.EnemyClassId.Medic).max_hp == 150.0
+
+    assert hs_sim.enemies.wave_enemy_count(1u64) == 6u64
+    assert hs_sim.enemies.wave_enemy_count(2u64) == 8u64
+    assert hs_sim.enemies.wave_enemy_count(3u64) == 10u64
+    assert hs_sim.enemies.wave_enemy_count(4u64) == 12u64
+    assert hs_sim.enemies.wave_enemy_count(5u64) == 15u64
+    for w in 1..25u64 {
+        assert hs_sim.enemies.wave_enemy_count(w + 1u64) > hs_sim.enemies.wave_enemy_count(w)
+    }
+
+    let arena = hs_sim.arena.build_saltworks_arena()
+    let rng = hs_sim.math3d.Prng.new(1337u64)
+    let mgr = hs_sim.enemies.EnemyManager.new(mut rng)
+    mgr.spawn_queue.clear()
+
+    let _h_id = mgr.spawn_enemy(hs_sim.enemies.EnemyClassId.Heavy, hs_sim.arena.SpawnPoint { x: 0.0, y: 0.0, z: -300.0, facing_yaw: 0.0 }, mut rng)
+    let _m_id = mgr.spawn_enemy(hs_sim.enemies.EnemyClassId.Medic, hs_sim.arena.SpawnPoint { x: 40.0, y: 0.0, z: -340.0, facing_yaw: 0.0 }, mut rng)
+    mgr.enemies[0u64].hp = 260.0
+
+    let p_feet = hs_sim.math3d.Vec3 { x: 0.0, y: 32.0, z: 120.0 }
+    let p_eye = hs_sim.math3d.Vec3 { x: 0.0, y: 100.0, z: 120.0 }
+    let aim = hs_sim.math3d.Vec3 { x: 0.0, y: 0.0, z: -1.0 }
+    for _t in 0..400u64 {
+        let _ev = mgr.update(
+            hs_sim.tf2.SIM_FIXED_DT,
+            mut p_feet,
+            p_eye,
+            arena.boxes.view_of(),
+            arena.ramps.view_of(),
+            arena.enemy_spawns.view_of(),
+            aim,
+            hs_sim.tf2.PLAYER_STAND_HEIGHT,
+            hs_sim.math3d.Vec3.zero(),
+            mut rng
+        )
+    }
+    assert mgr.enemies[0u64].hp > 300.0
+    assert mgr.enemies[0u64].hp <= 450.0
+    assert mgr.build_heal_beams().len() == 1u64
+
+    let mgr_rj = hs_sim.enemies.EnemyManager.new(mut rng)
+    mgr_rj.spawn_queue.clear()
+    let _s_id = mgr_rj.spawn_enemy(hs_sim.enemies.EnemyClassId.Soldier, hs_sim.arena.SpawnPoint { x: 0.0, y: 0.0, z: -350.0, facing_yaw: 0.0 }, mut rng)
+    mgr_rj.enemies[0u64].jump_cooldown = 0.0
+    mgr_rj.enemies[0u64].attack_cooldown = 0.0
+    let pf2 = hs_sim.math3d.Vec3 { x: 0.0, y: 32.0, z: 120.0 }
+    let ev_rj = mgr_rj.update(
+        hs_sim.tf2.SIM_FIXED_DT,
+        mut pf2,
+        p_eye,
+        arena.boxes.view_of(),
+        arena.ramps.view_of(),
+        arena.enemy_spawns.view_of(),
+        aim,
+        hs_sim.tf2.PLAYER_STAND_HEIGHT,
+        hs_sim.math3d.Vec3.zero(),
+        mut rng
+    )
+    assert mgr_rj.enemies[0u64].aerial_mode == hs_sim.enemies.AerialMode.RjBomb
+    assert mgr_rj.enemies[0u64].crouch_tucked
+    assert mgr_rj.enemies[0u64].vel.y > 300.0
+    assert mgr_rj.enemies[0u64].hp == 166.0
+    assert ev_rj.explosions.len() == 1u64
+
+    let mgr_demo = hs_sim.enemies.EnemyManager.new(mut rng)
+    mgr_demo.spawn_queue.clear()
+    let _d_id = mgr_demo.spawn_enemy(hs_sim.enemies.EnemyClassId.Demoman, hs_sim.arena.SpawnPoint { x: 0.0, y: 0.0, z: -380.0, facing_yaw: 0.0 }, mut rng)
+    mgr_demo.enemies[0u64].jump_cooldown = 0.0
+    let pf3 = hs_sim.math3d.Vec3 { x: 0.0, y: 32.0, z: 120.0 }
+    let demo_launched = false
+    for _t in 0..200u64 {
+        let _evd = mgr_demo.update(
+            hs_sim.tf2.SIM_FIXED_DT,
+            mut pf3,
+            p_eye,
+            arena.boxes.view_of(),
+            arena.ramps.view_of(),
+            arena.enemy_spawns.view_of(),
+            aim,
+            hs_sim.tf2.PLAYER_STAND_HEIGHT,
+            hs_sim.math3d.Vec3.zero(),
+            mut rng
+        )
+        if mgr_demo.enemies[0u64].aerial_mode == hs_sim.enemies.AerialMode.StickyJump {
+            demo_launched = true
+            break
+        }
+    }
+    assert demo_launched
+    assert mgr_demo.enemies[0u64].hp < 175.0
+
+    let pw = hs_sim.projectiles.ProjectileWorld.new()
+    pw.spawn(
+        hs_sim.projectiles.ProjectileKind.Rocket,
+        hs_sim.math3d.Vec3 { x: 0.0, y: 40.0, z: 0.0 },
+        hs_sim.math3d.Vec3 { x: 0.0, y: 0.0, z: 1100.0 },
+        0.0,
+        146.0,
+        40.0,
+        36.0,
+        0,
+        1u8
+    )
+    let pevs = hs_sim.projectiles.ProjectileStepEvents.new()
+    for _t in 0..40u64 {
+        pw.update(hs_sim.tf2.SIM_FIXED_DT, hs_sim.math3d.Vec3 { x: 0.0, y: 0.0, z: 100.0 }, arena.boxes.view_of(), arena.ramps.view_of(), mut pevs)
+    }
+    assert pevs.explosions.len() == 1u64
+    assert pevs.damage_events.len() == 1u64
+    assert pevs.damage_events[0u64].amount == 40.0
+
+    let pw_pipe = hs_sim.projectiles.ProjectileWorld.new()
+    pw_pipe.spawn(
+        hs_sim.projectiles.ProjectileKind.Pipe,
+        hs_sim.math3d.Vec3 { x: 0.0, y: 30.0, z: 360.0 },
+        hs_sim.math3d.Vec3 { x: 0.0, y: -300.0, z: 200.0 },
+        hs_sim.tf2.GRAVITY * 0.82,
+        135.0,
+        38.0,
+        34.0,
+        1,
+        3u8
+    )
+    let pipe_evs = hs_sim.projectiles.ProjectileStepEvents.new()
+    let bounced = false
+    for _t in 0..80u64 {
+        pw_pipe.update(hs_sim.tf2.SIM_FIXED_DT, hs_sim.math3d.Vec3 { x: 500.0, y: 0.0, z: 500.0 }, arena.boxes.view_of(), arena.ramps.view_of(), mut pipe_evs)
+        if pw_pipe.items.len() == 1u64 && pw_pipe.items[0u64].bounces_left == 0 {
+            bounced = true
+        }
+    }
+    assert bounced
+}
+
+test "combat economy overheal wave progression checkpoints and canonical payload" {
+    let world = hs_sim.SimWorld.new(9001u64)
+    hs_sim.start_run(mut world)
+    world.enemies.spawn_queue.clear()
+    world.enemies.enemies.clear()
+
+    let _eid = world.enemies.spawn_enemy(
+        hs_sim.enemies.EnemyClassId.Scout,
+        hs_sim.arena.SpawnPoint { x: 0.0, y: 32.0, z: -40.0, facing_yaw: 0.0 },
+        mut world.rng
+    )
+    world.minigun.spin_progress = 1.0
+    world.minigun.state = hs_sim.minigun.MinigunState.Firing
+    hs_sim.set_input_mask(mut world, hs_sim.INPUT_FIRE)
+
+    for _t in 0..220u64 {
+        if world.enemies.enemies.len() > 0u64 && world.enemies.enemies[0u64].state == hs_sim.enemies.EnemyState.Alive {
+            let ex = world.enemies.enemies[0u64].pos.x
+            let ey = world.enemies.enemies[0u64].pos.y + world.enemies.enemies[0u64].spec.height * 0.5
+            let ez = world.enemies.enemies[0u64].pos.z
+            let eye = world.physics.get_eye_position()
+            let dx = ex - eye.x
+            let dy = ey - eye.y
+            let dz = ez - eye.z
+            let hdist = std.f64.hypot(dx, dz)
+            world.yaw = std.f64.atan2(-dx, -dz)
+            world.pitch = std.f64.atan2(dy, hdist)
+        }
+        hs_sim.step_tick(mut world, hs_sim.tf2.SIM_FIXED_DT)
+    }
+
+    assert world.kills == 1u64
+    assert world.score == 100
+    assert world.shots_hit > 0u64
+    assert world.hp > hs_sim.tf2.MAX_HP
+    assert world.hp <= hs_sim.tf2.MAX_OVERHEAL_HP
+    assert world.run_wave_checkpoints.len() == 1u64
+    assert world.enemies.wave_phase == hs_sim.enemies.WavePhase.Intermission
+
+    let hp_before_decay = world.hp
+    hs_sim.set_input_mask(mut world, 0u32)
+    for _t in 0..200u64 {
+        hs_sim.step_tick(mut world, hs_sim.tf2.SIM_FIXED_DT)
+    }
+    assert world.hp < hp_before_decay
+    assert world.hp >= hs_sim.tf2.MAX_HP
+
+    for _t in 0..900u64 {
+        hs_sim.step_tick(mut world, hs_sim.tf2.SIM_FIXED_DT)
+    }
+    assert world.enemies.wave == 2u64
+    assert world.enemies.wave_phase == hs_sim.enemies.WavePhase.Active
+
+    let cp_json = hs_sim.build_wave_checkpoints_json(world)
+    assert cp_json.starts_with("[{\"wave\":1,")
+    assert cp_json.contains("\"kills\":1")
+
+    let canonical = hs_sim.compute_run_canonical_payload(world, "testnonce")
+    assert canonical.starts_with("hs_v1#testnonce#2#1#100#")
+
+    let events = hs_sim.drain_audio_events(mut world)
+    assert events.len() > 0u64
+    assert hs_sim.drain_audio_events(mut world).len() == 0u64
+}
+
+test "200hz determinism across 60hz 120hz and 240hz frame deltas" {
+    let w60 = hs_sim.SimWorld.new(77777u64)
+    let w120 = hs_sim.SimWorld.new(77777u64)
+    let w240 = hs_sim.SimWorld.new(77777u64)
+    hs_sim.start_run(mut w60)
+    hs_sim.start_run(mut w120)
+    hs_sim.start_run(mut w240)
+
+    let mask = hs_sim.INPUT_FORWARD | hs_sim.INPUT_RIGHT | hs_sim.INPUT_FIRE
+    hs_sim.set_input_mask(mut w60, mask)
+    hs_sim.set_input_mask(mut w120, mask)
+    hs_sim.set_input_mask(mut w240, mask)
+
+    for i in 0..=120u64 {
+        let _r = hs_sim.step_frame(mut w60, i.to_f64() * (1000.0 / 60.0))
+    }
+    for i in 0..=240u64 {
+        let _r = hs_sim.step_frame(mut w120, i.to_f64() * (1000.0 / 120.0))
+    }
+    for i in 0..=480u64 {
+        let _r = hs_sim.step_frame(mut w240, i.to_f64() * (1000.0 / 240.0))
+    }
+
+    let delta_ticks_60_120 = if w60.total_ticks > w120.total_ticks {
+        w60.total_ticks - w120.total_ticks
+    } else {
+        w120.total_ticks - w60.total_ticks
+    }
+    assert delta_ticks_60_120 <= 1u64
+    while w60.total_ticks < w120.total_ticks { hs_sim.step_tick(mut w60, hs_sim.tf2.SIM_FIXED_DT) }
+    while w120.total_ticks < w60.total_ticks { hs_sim.step_tick(mut w120, hs_sim.tf2.SIM_FIXED_DT) }
+    while w240.total_ticks < w60.total_ticks { hs_sim.step_tick(mut w240, hs_sim.tf2.SIM_FIXED_DT) }
+    while w60.total_ticks < w240.total_ticks {
+        hs_sim.step_tick(mut w60, hs_sim.tf2.SIM_FIXED_DT)
+        hs_sim.step_tick(mut w120, hs_sim.tf2.SIM_FIXED_DT)
+    }
+
+    assert w60.total_ticks == w120.total_ticks
+    assert w120.total_ticks == w240.total_ticks
+    assert w60.rng.state == w120.rng.state
+    assert w120.rng.state == w240.rng.state
+    assert w60.physics.pos == w120.physics.pos
+    assert w120.physics.pos == w240.physics.pos
+    assert w60.physics.vel == w120.physics.vel
+    assert w120.physics.vel == w240.physics.vel
+    assert w60.shots_fired == w120.shots_fired
+    assert w120.shots_fired == w240.shots_fired
+    assert w60.enemies.enemies.len() == w120.enemies.enemies.len()
+    assert w120.enemies.enemies.len() == w240.enemies.enemies.len()
+}
+
+test "refresh rate detection frame pacing settings sanitization and idle throttle" {
+    assert hs_sim.hud_state.snap_detected_refresh_rate(59.94) == 60u32
+    assert hs_sim.hud_state.snap_detected_refresh_rate(119.88) == 120u32
+    assert hs_sim.hud_state.snap_detected_refresh_rate(143.8) == 144u32
+    assert hs_sim.hud_state.snap_detected_refresh_rate(164.9) == 165u32
+    assert hs_sim.hud_state.snap_detected_refresh_rate(239.8) == 240u32
+    assert hs_sim.hud_state.snap_detected_refresh_rate(359.5) == 360u32
+    assert hs_sim.hud_state.snap_detected_refresh_rate(56.0) == 60u32
+    assert hs_sim.hud_state.snap_detected_refresh_rate(55.9) == 56u32
+    assert hs_sim.hud_state.snap_detected_refresh_rate(127.2) == 120u32
+    assert hs_sim.hud_state.snap_detected_refresh_rate(127.3) == 127u32
+    assert hs_sim.hud_state.snap_detected_refresh_rate(1.0) == 24u32
+    assert hs_sim.hud_state.snap_detected_refresh_rate(1000.0) == 540u32
+    assert hs_sim.hud_state.snap_detected_refresh_rate(0.0) == 60u32
+    assert hs_sim.hud_state.snap_detected_refresh_rate(-5.0) == 60u32
+
+    let det = hs_sim.hud_state.RefreshRateDetector.new()
+    for i in 0..90u64 {
+        let _bad1 = det.sample(1.5)
+        let _bad2 = det.sample(101.0)
+        let mult = if i % 5u64 == 0u64 { 2.0 } else { 1.0 + 0.01 * std.f64.sin(i.to_f64()) }
+        let hz = det.sample((1000.0 / 240.0) * mult)
+        assert det.has_detection() == (i >= 11u64)
+        assert hz == (if i >= 11u64 { 240u32 } else { 60u32 })
+    }
+
+    let pacer = hs_sim.hud_state.FramePacer.new()
+    let rendered_auto = 0u64
+    for f in 0..960u64 {
+        if pacer.should_render(f.to_f64() * (1000.0 / 240.0), hs_sim.hud_state.RefreshRateSetting.Auto) {
+            rendered_auto = rendered_auto + 1u64
+        }
+    }
+    assert rendered_auto == 960u64
+
+    let rendered_60 = 0u64
+    for f in 0..1440u64 {
+        if pacer.should_render(f.to_f64() * (1000.0 / 144.0), hs_sim.hud_state.RefreshRateSetting.Hz(60u32)) {
+            rendered_60 = rendered_60 + 1u64
+        }
+    }
+    assert rendered_60 == 600u64
+
+    assert hs_sim.hud_state.effective_refresh_cap_hz(hs_sim.hud_state.RefreshRateSetting.Auto, 240u32) == 240u32
+    assert hs_sim.hud_state.effective_refresh_cap_hz(hs_sim.hud_state.RefreshRateSetting.Hz(240u32), 60u32) == 60u32
+    assert hs_sim.hud_state.effective_refresh_cap_hz(hs_sim.hud_state.RefreshRateSetting.Hz(60u32), 144u32) == 60u32
+    assert hs_sim.hud_state.compute_fps_status_level(29.0, 360u32) == 2u8
+    assert hs_sim.hud_state.compute_fps_status_level(30.0, 360u32) == 1u8
+    assert hs_sim.hud_state.compute_fps_status_level(55.0, 360u32) == 0u8
+
+    let raw_settings = hs_sim.hud_state.GameSettings.default()
+    raw_settings.sensitivity = 999.0
+    raw_settings.mouse_dpi = 50u32
+    raw_settings.fov_desired = 120u32
+    raw_settings.crosshair_color = "#12"
+    raw_settings.refresh_rate = hs_sim.hud_state.RefreshRateSetting.Hz(90u32)
+    let clean = hs_sim.hud_state.sanitize_settings(raw_settings)
+    assert clean.sensitivity == 30.0
+    assert clean.mouse_dpi == 100u32
+    assert clean.fov_desired == 90u32
+    assert clean.crosshair_color == "#5dff7b"
+    assert clean.refresh_rate == hs_sim.hud_state.RefreshRateSetting.Auto
+
+    let world = hs_sim.SimWorld.new(55u64)
+    hs_sim.start_run(mut world)
+    let active_renders = 0u64
+    for f in 1..=240u64 {
+        if hs_sim.step_frame(mut world, f.to_f64() * (1000.0 / 240.0)) {
+            active_renders = active_renders + 1u64
+        }
+    }
+    assert active_renders == 240u64
+
+    hs_sim.pause_game(mut world)
+    let paused_renders = 0u64
+    for f in 1..=240u64 {
+        if hs_sim.step_frame(mut world, 1000.0 + f.to_f64() * (1000.0 / 240.0)) {
+            paused_renders = paused_renders + 1u64
+        }
+    }
+    assert paused_renders <= 22u64
+
+    hs_sim.resume_game(mut world)
+    assert hs_sim.get_hud_state(world).mode == hs_sim.hud_state.GameModeState.Playing
+    hs_sim.apply_mouse_delta(mut world, 100.0, -50000.0)
+    assert approx_eq(world.pitch, hs_sim.tf2.MAX_PITCH_DEG * hs_sim.math3d.DEG_TO_RAD, 1e-9)
+    let snap = hs_sim.get_render_snapshot(world)
+    assert approx_eq(snap.player_view.vertical_fov_deg, 73.73979529168804, 1e-6)
+
+    assert hs_sim.hud_state.parse_refresh_rate(" 144 ", hs_sim.hud_state.RefreshRateSetting.Auto) == hs_sim.hud_state.RefreshRateSetting.Hz(144u32)
+    assert hs_sim.hud_state.parse_refresh_rate(" Auto ", hs_sim.hud_state.RefreshRateSetting.Hz(60u32)) == hs_sim.hud_state.RefreshRateSetting.Auto
+    assert hs_sim.hud_state.parse_refresh_rate("90", hs_sim.hud_state.RefreshRateSetting.Auto) == hs_sim.hud_state.RefreshRateSetting.Auto
+}
+
+test "effects batching medkit respawn heavy spinup pyro flame and gameover" {
+    let fx = hs_sim.effects.CombatEffects.new()
+    let head = hs_sim.math3d.Vec3 { x: 0.0, y: 80.0, z: -100.0 }
+    fx.add_damage_number(1u32, 9.0, head, true)
+    fx.add_damage_number(1u32, 9.0, head, true)
+    assert fx.damage_numbers.len() == 1u64
+    assert fx.damage_numbers[0u64].amount == 18
+
+    fx.add_damage_number(1u32, 9.0, head, false)
+    assert fx.damage_numbers.len() == 2u64
+    for _i in 0..10u64 { fx.update(0.1) }
+    assert fx.damage_numbers.len() == 0u64
+
+    let world = hs_sim.SimWorld.new(2026u64)
+    hs_sim.start_run(mut world)
+    world.enemies.spawn_queue.clear()
+    world.enemies.enemies.clear()
+    let _hvy = world.enemies.spawn_enemy(
+        hs_sim.enemies.EnemyClassId.Heavy,
+        hs_sim.arena.SpawnPoint { x: 0.0, y: 32.0, z: -120.0, facing_yaw: 0.0 },
+        mut world.rng
+    )
+    world.hp = 100.0
+    world.physics.pos = hs_sim.math3d.Vec3 { x: 620.0, y: 0.0, z: 0.0 }
+    hs_sim.step_tick(mut world, hs_sim.tf2.SIM_FIXED_DT)
+    assert approx_eq(world.hp, 250.0, 1e-6)
+    assert !world.arena.medkits[0u64].available
+    world.arena.update(15.1, 16.0)
+    assert world.arena.medkits[0u64].available
+
+    world.physics.pos = hs_sim.math3d.Vec3 { x: 0.0, y: 32.0, z: 120.0 }
+    world.enemies.enemies[0u64].heavy_phase_timer = 0.01
+    let saw_spinup = false
+    let saw_firing = false
+    for _t in 0..250u64 {
+        hs_sim.step_tick(mut world, hs_sim.tf2.SIM_FIXED_DT)
+        if world.enemies.enemies.len() > 0u64 {
+            if world.enemies.enemies[0u64].heavy_phase == hs_sim.enemies.HeavyPhase.Spinup { saw_spinup = true }
+            if world.enemies.enemies[0u64].heavy_phase == hs_sim.enemies.HeavyPhase.Firing { saw_firing = true }
+        }
+    }
+    assert saw_spinup && saw_firing
+
+    world.hp = 5.0
+    world.enemies.projectiles.spawn(
+        hs_sim.projectiles.ProjectileKind.Rocket,
+        hs_sim.math3d.Vec3 { x: 0.0, y: 70.0, z: 80.0 },
+        hs_sim.math3d.Vec3 { x: 0.0, y: 0.0, z: 1100.0 },
+        0.0,
+        146.0,
+        40.0,
+        36.0,
+        0,
+        1u8
+    )
+    for _t in 0..20u64 {
+        hs_sim.step_tick(mut world, hs_sim.tf2.SIM_FIXED_DT)
+    }
+    assert world.mode == hs_sim.hud_state.GameModeState.GameOver
+    assert world.damage_indicators.len() >= 1u64
+
+    let c1 = hs_sim.hs_sim_smoke_checksum(12345u64, 100u32)
+    let c2 = hs_sim.hs_sim_smoke_checksum(12345u64, 100u32)
+    assert c1 == c2
+}

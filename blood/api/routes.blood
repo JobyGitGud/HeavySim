@@ -1,0 +1,2491 @@
+namespace hs_api
+
+pub const DEFAULT_GOOGLE_TOKEN_URL: str = "https://oauth2.googleapis.com/token"
+pub const DEFAULT_GOOGLE_USERINFO_URL: str = "https://openidconnect.googleapis.com/v1/userinfo"
+pub const DEFAULT_TURNSTILE_VERIFY_URL: str = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
+
+pub struct AccountRecord {
+    pub id: str
+    pub username: str
+    pub display_name: str
+    pub has_google: bool
+    pub created_at: i64
+    pub last_seen_at: i64
+}
+
+pub struct CallerIdentity {
+    pub account: Option<AccountRecord>
+    pub guest_id: str
+    pub set_guest_cookie: Option<str>
+}
+
+@derive(Copy)
+pub struct CareerStats {
+    pub games_played: i64
+    pub best_wave: i64
+    pub best_score: i64
+    pub total_kills: i64
+    pub total_damage: i64
+    pub avg_accuracy_pct: f64
+    pub best_streak: i64
+}
+
+@derive(Copy, Eq)
+pub enum RoutePhase {
+    Done,
+    HashClientIp,
+    IdentityGuestRand,
+    IdentitySessionHash,
+    IdentitySessionQuery,
+    SlidingWindowHash,
+    SlidingWindowQuery,
+    RecordEventHash,
+    RecordEventInsert,
+    RecordEventCleanSec,
+    RecordEventCleanSess,
+    TurnstileFetch,
+    CreateSessionRand,
+    CreateSessionHash,
+    CreateSessionInsert,
+    LeaderboardStart,
+    LeaderboardEntries,
+    LeaderboardTotals,
+    RunDetailQuery,
+    RunStartAfterIdentity,
+    RunStartRateLimit,
+    RunStartRandToken,
+    RunStartRandNonce,
+    RunStartHashToken,
+    RunStartInsert,
+    RunSubmitAfterIdentity,
+    RunSubmitRateLimit,
+    RunSubmitHashToken,
+    RunSubmitLoadSession,
+    RunSubmitClaimSession,
+    RunSubmitDigestHash,
+    RunSubmitPrevBest,
+    RunSubmitRandUuid,
+    RunSubmitInsert,
+    RunSubmitRank,
+    AuthMeStart,
+    AuthMeAccountCareer,
+    AuthMeRecentRuns,
+    AuthMeGuestCareer,
+    AuthMeGuestLastRun,
+    RegisterAfterLimit,
+    RegisterAfterTurnstile,
+    RegisterCheckExisting,
+    RegisterAfterIdentity,
+    RegisterRandUuid,
+    RegisterHashPassword,
+    RegisterInsertAccount,
+    RegisterAfterRecord,
+    RegisterClaimRuns,
+    RegisterAfterSession,
+    RegisterCareer,
+    LoginAfterIpLimit,
+    LoginAfterTurnstile,
+    LoginAfterUserLimit,
+    LoginAfterRecordIp,
+    LoginLoadAccount,
+    LoginVerifyPassword,
+    LoginAfterRecordFail,
+    LoginAfterIdentity,
+    LoginUpdateLastSeen,
+    LoginClaimRuns,
+    LoginAfterSession,
+    LoginCareer,
+    LogoutHashToken,
+    LogoutDeleteSession,
+    GoogleStartAfterIdentity,
+    GoogleStartRandState,
+    GoogleStartHashState,
+    GoogleStartRandVerifier,
+    GoogleStartHashVerifier,
+    GoogleStartDeleteExpired,
+    GoogleStartInsertState,
+    GoogleCbHashState,
+    GoogleCbLoadState,
+    GoogleCbDeleteExpired,
+    GoogleCbDeleteState,
+    GoogleCbTokenFetch,
+    GoogleCbUserinfoFetch,
+    GoogleCbAfterIdentity,
+    GoogleCbFindBySub,
+    GoogleCbUpdateExisting,
+    GoogleCbLinkAccount,
+    GoogleCbNewUuid,
+    GoogleCbAnonRand,
+    GoogleCbAnonCheck,
+    GoogleCbAnonFallbackRand,
+    GoogleCbGuestLastRun,
+    GoogleCbInsertAccount,
+    GoogleCbClaimRuns,
+    GoogleCbAfterSession,
+    ProfileAfterLimit,
+    ProfileAfterRecord,
+    ProfileAfterIdentity,
+    ProfileUpdateAccount,
+    ProfileUpdateAccountRuns,
+    ProfileUpdateGuestRuns,
+}
+
+pub struct LeaderboardEntry {
+    pub id: str
+    pub rank: i64
+    pub player_name: str
+    pub is_account: bool
+    pub is_self: bool
+    pub wave: i64
+    pub kills: i64
+    pub score: i64
+    pub total_damage: i64
+    pub shots_fired: i64
+    pub shots_hit: i64
+    pub accuracy_pct: f64
+    pub best_streak: i64
+    pub duration_sec: f64
+    pub avg_dps: f64
+    pub created_at: i64
+}
+
+pub struct RecentRun {
+    pub id: str
+    pub wave: i64
+    pub kills: i64
+    pub score: i64
+    pub total_damage: i64
+    pub accuracy_pct: f64
+    pub best_streak: i64
+    pub duration_sec: f64
+    pub created_at: i64
+}
+
+pub struct ApiState {
+    pub req: HttpRequest
+    pub phase: RoutePhase
+    pub next_after_ip: RoutePhase
+    pub next_after_identity: RoutePhase
+    pub next_after_sw: RoutePhase
+    pub next_after_event: RoutePhase
+    pub next_after_turnstile: RoutePhase
+    pub next_after_session: RoutePhase
+    pub identity: CallerIdentity
+    pub ip_hash: str
+    pub sw_bucket: str
+    pub sw_window_ms: i64
+    pub sw_max_count: i64
+    pub sw_error: str
+    pub ev_bucket: str
+    pub sess_account_id: str
+    pub sess_raw_token: str
+    pub sess_cookie: str
+    pub lb_sort: str
+    pub lb_scope: str
+    pub lb_limit: i64
+    pub lb_entries: Vec<LeaderboardEntry>
+    pub run_token: str
+    pub run_nonce: str
+    pub run_sub: Option<ParsedRunSubmission>
+    pub run_session_nonce: str
+    pub run_session_created_at: i64
+    pub run_session_guest_id: str
+    pub run_verdict: Option<AntiCheatVerdict>
+    pub run_prev_best_wave: i64
+    pub run_prev_best_score: i64
+    pub run_id: str
+    pub run_player_name: str
+    pub run_is_account: bool
+    pub career: CareerStats
+    pub auth_username: str
+    pub auth_password: str
+    pub auth_display_name: str
+    pub auth_turnstile_token: Option<str>
+    pub auth_account_id: str
+    pub auth_account_created_at: i64
+    pub auth_account_exists: bool
+    pub auth_password_hash: str
+    pub auth_claim_guest_runs: bool
+    pub auth_claimed_runs: i64
+    pub oauth_return_to: str
+    pub oauth_state_tok: str
+    pub oauth_state_hash: str
+    pub oauth_code_verifier: str
+    pub oauth_code: str
+    pub oauth_clear_cookie: str
+    pub oauth_state_guest_id: str
+    pub oauth_access_token: str
+    pub oauth_google_sub: str
+    pub oauth_avatar_url: Option<str>
+    pub oauth_anon_tries: i64
+    pub oauth_anon_candidate: str
+    pub profile_raw_name: Option<str>
+    pub profile_final_name: str
+}
+
+priv fn empty_career() -> CareerStats {
+    CareerStats {
+        games_played: 0i64,
+        best_wave: 0i64,
+        best_score: 0i64,
+        total_kills: 0i64,
+        total_damage: 0i64,
+        avg_accuracy_pct: 0.0,
+        best_streak: 0i64,
+    }
+}
+
+priv fn empty_identity() -> CallerIdentity {
+    CallerIdentity {
+        account: .None,
+        guest_id: "",
+        set_guest_cookie: .None,
+    }
+}
+
+priv fn new_state(move req: HttpRequest) -> ApiState {
+    ApiState {
+        req,
+        phase: RoutePhase.Done,
+        next_after_ip: RoutePhase.Done,
+        next_after_identity: RoutePhase.Done,
+        next_after_sw: RoutePhase.Done,
+        next_after_event: RoutePhase.Done,
+        next_after_turnstile: RoutePhase.Done,
+        next_after_session: RoutePhase.Done,
+        identity: empty_identity(),
+        ip_hash: "",
+        sw_bucket: "",
+        sw_window_ms: 0i64,
+        sw_max_count: 0i64,
+        sw_error: "",
+        ev_bucket: "",
+        sess_account_id: "",
+        sess_raw_token: "",
+        sess_cookie: "",
+        lb_sort: "wave",
+        lb_scope: "best",
+        lb_limit: 25i64,
+        lb_entries: [],
+        run_token: "",
+        run_nonce: "",
+        run_sub: .None,
+        run_session_nonce: "",
+        run_session_created_at: 0i64,
+        run_session_guest_id: "",
+        run_verdict: .None,
+        run_prev_best_wave: 0i64,
+        run_prev_best_score: 0i64,
+        run_id: "",
+        run_player_name: "",
+        run_is_account: false,
+        career: empty_career(),
+        auth_username: "",
+        auth_password: "",
+        auth_display_name: "",
+        auth_turnstile_token: .None,
+        auth_account_id: "",
+        auth_account_created_at: 0i64,
+        auth_account_exists: false,
+        auth_password_hash: "",
+        auth_claim_guest_runs: true,
+        auth_claimed_runs: 0i64,
+        oauth_return_to: "/#leaderboard",
+        oauth_state_tok: "",
+        oauth_state_hash: "",
+        oauth_code_verifier: "",
+        oauth_code: "",
+        oauth_clear_cookie: "",
+        oauth_state_guest_id: "",
+        oauth_access_token: "",
+        oauth_google_sub: "",
+        oauth_avatar_url: .None,
+        oauth_anon_tries: 0i64,
+        oauth_anon_candidate: "",
+        profile_raw_name: .None,
+        profile_final_name: "",
+    }
+}
+
+priv fn dummy_request() -> HttpRequest {
+    HttpRequest {
+        method: "GET",
+        url: "http://localhost/",
+        scheme: "http",
+        host: "localhost",
+        origin: "http://localhost",
+        path: "/",
+        query: "",
+        headers: Map.new(),
+        body: "",
+        now_ms: 0i64,
+        env: empty_env(),
+    }
+}
+
+priv fn done_resp(move st: ApiState, resp: HttpResponse) -> (ApiState, str) {
+    let out_st = ApiState { phase: RoutePhase.Done, ..move st }
+    (out_st, encode_http_response(resp))
+}
+
+priv fn emit_io(move st: ApiState, phase: RoutePhase, io: IoRequest) -> (ApiState, str) {
+    let out_st = ApiState { phase, ..move st }
+    (out_st, encode_io_request(io))
+}
+
+priv fn guest_cookie_headers(identity: CallerIdentity) -> Vec<HeaderPair> {
+    let hdrs: Vec<HeaderPair> = []
+    if identity.set_guest_cookie is .Some(c) {
+        hdrs.push(HeaderPair { name: "Set-Cookie", value: c.clone() })
+    }
+    hdrs
+}
+
+priv fn session_and_guest_headers(session_cookie: str, identity: CallerIdentity) -> Vec<HeaderPair> {
+    let hdrs: Vec<HeaderPair> = [
+        HeaderPair { name: "Set-Cookie", value: session_cookie.clone() },
+    ]
+    if identity.set_guest_cookie is .Some(c) {
+        hdrs.push(HeaderPair { name: "Set-Cookie", value: c.clone() })
+    }
+    hdrs
+}
+
+priv fn is_turnstile_enabled(env: EnvConfig) -> bool {
+    !env.turnstile_site_key.is_empty() && !env.turnstile_secret_key.is_empty()
+}
+
+priv fn is_google_enabled(env: EnvConfig) -> bool {
+    !env.google_client_id.is_empty() && !env.google_client_secret.is_empty()
+}
+
+priv fn io_first_row(io_root: std.json.Value) -> Option<std.json.Value> {
+    if io_root.get_view("rows") is .Some(rows) {
+        if rows.is_array() && rows.len() > 0u64 {
+            if rows.at_view(0u64) is .Some(r) {
+                if r.is_object() {
+                    return .Some(r.to_owned())
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn io_changes(io_root: std.json.Value) -> i64 {
+    json_field_i64_or(io_root, "changes", 0i64)
+}
+
+priv fn parse_career_row(row_opt: Option<std.json.Value>) -> CareerStats {
+    let row = match row_opt {
+        .Some(r) => r,
+        .None => return empty_career(),
+    }
+    let games_played = json_field_i64_or(row, "games_played", 0i64)
+    if games_played <= 0i64 {
+        return empty_career()
+    }
+    let shots_fired = json_field_i64_or(row, "total_shots_fired", 0i64)
+    let shots_hit = json_field_i64_or(row, "total_shots_hit", 0i64)
+    let avg_accuracy_pct = if shots_fired > 0i64 {
+        js_round((shots_hit.to_f64() / shots_fired.to_f64()) * 1000.0).to_f64() / 10.0
+    } else {
+        0.0
+    }
+    CareerStats {
+        games_played,
+        best_wave: json_field_i64_or(row, "best_wave", 0i64),
+        best_score: json_field_i64_or(row, "best_score", 0i64),
+        total_kills: json_field_i64_or(row, "total_kills", 0i64),
+        total_damage: json_field_i64_or(row, "total_damage", 0i64),
+        avg_accuracy_pct,
+        best_streak: json_field_i64_or(row, "best_streak", 0i64),
+    }
+}
+
+priv fn write_career_fields(mut w: std.json.Writer, c: CareerStats) {
+    w.field_object("career") { mut w =>
+        w.field_i64("gamesPlayed", c.games_played)
+        w.field_i64("bestWave", c.best_wave)
+        w.field_i64("bestScore", c.best_score)
+        w.field_i64("totalKills", c.total_kills)
+        w.field_i64("totalDamage", c.total_damage)
+        w.field_f64("avgAccuracyPct", c.avg_accuracy_pct)
+        w.field_i64("bestStreak", c.best_streak)
+    }
+}
+
+priv fn career_query_io(account_id_opt: Option<str>, guest_id: str) -> IoRequest {
+    match account_id_opt {
+        .Some(aid) => IoRequest.DbQuery {
+            sql: "SELECT COUNT(*) AS games_played, COALESCE(MAX(wave), 0) AS best_wave, COALESCE(MAX(score), 0) AS best_score, COALESCE(SUM(kills), 0) AS total_kills, COALESCE(SUM(total_damage), 0) AS total_damage, COALESCE(SUM(shots_fired), 0) AS total_shots_fired, COALESCE(SUM(shots_hit), 0) AS total_shots_hit, COALESCE(MAX(best_streak), 0) AS best_streak FROM runs WHERE account_id = ? AND trust_status = ?",
+            params: [SqlParam.Text(aid.clone()), SqlParam.Text("verified")],
+        },
+        .None => IoRequest.DbQuery {
+            sql: "SELECT COUNT(*) AS games_played, COALESCE(MAX(wave), 0) AS best_wave, COALESCE(MAX(score), 0) AS best_score, COALESCE(SUM(kills), 0) AS total_kills, COALESCE(SUM(total_damage), 0) AS total_damage, COALESCE(SUM(shots_fired), 0) AS total_shots_fired, COALESCE(SUM(shots_hit), 0) AS total_shots_hit, COALESCE(MAX(best_streak), 0) AS best_streak FROM runs WHERE guest_id = ? AND account_id IS NULL AND trust_status = ?",
+            params: [SqlParam.Text(guest_id.clone()), SqlParam.Text("verified")],
+        },
+    }
+}
+
+priv fn claim_guest_runs_io(guest_id: str, account_id: str, display_name: str) -> IoRequest {
+    IoRequest.DbExec {
+        sql: "UPDATE runs SET account_id = ?, player_name = ?, is_account = 1 WHERE guest_id = ? AND account_id IS NULL",
+        params: [
+            SqlParam.Text(account_id.clone()),
+            SqlParam.Text(display_name.clone()),
+            SqlParam.Text(guest_id.clone()),
+        ],
+    }
+}
+
+pub fn leaderboard_order_clause(sort: str, prefix: str) -> str {
+    if sort == "score" {
+        return "${prefix}score DESC, ${prefix}wave DESC, ${prefix}kills DESC, ${prefix}accuracy_pct DESC, ${prefix}created_at ASC"
+    }
+    if sort == "kills" {
+        return "${prefix}kills DESC, ${prefix}wave DESC, ${prefix}score DESC, ${prefix}accuracy_pct DESC, ${prefix}created_at ASC"
+    }
+    "${prefix}wave DESC, ${prefix}score DESC, ${prefix}kills DESC, ${prefix}accuracy_pct DESC, ${prefix}created_at ASC"
+}
+
+pub fn leaderboard_query_sql(sort: str, scope: str) -> str {
+    let inner = leaderboard_order_clause(sort, "r.")
+    let outer = leaderboard_order_clause(sort, "")
+    if scope == "all" {
+        return "SELECT r.id, r.account_id, r.guest_id, r.player_name, r.is_account, r.wave, r.kills, r.score, r.total_damage, r.shots_fired, r.shots_hit, r.accuracy_pct, r.best_streak, r.duration_sec, r.avg_dps, r.created_at FROM runs r WHERE r.trust_status = 'verified' ORDER BY $inner LIMIT ?"
+    }
+    "WITH ranked AS (SELECT r.id, r.account_id, r.guest_id, r.player_name, r.is_account, r.wave, r.kills, r.score, r.total_damage, r.shots_fired, r.shots_hit, r.accuracy_pct, r.best_streak, r.duration_sec, r.avg_dps, r.created_at, ROW_NUMBER() OVER (PARTITION BY COALESCE('acct:' || r.account_id, 'guest:' || r.guest_id) ORDER BY $inner) AS player_row FROM runs r WHERE r.trust_status = 'verified') SELECT id, account_id, guest_id, player_name, is_account, wave, kills, score, total_damage, shots_fired, shots_hit, accuracy_pct, best_streak, duration_sec, avg_dps, created_at FROM ranked WHERE player_row = 1 ORDER BY $outer LIMIT ?"
+}
+
+priv fn begin_hash_ip(move st: ApiState, next: RoutePhase) -> (ApiState, str) {
+    let input = client_ip_hash_input(st.req)
+    let st2 = ApiState { next_after_ip: next, ..move st }
+    emit_io(move st2, RoutePhase.HashClientIp, IoRequest.Sha256 { input })
+}
+
+priv fn begin_resolve_identity(move st: ApiState, next: RoutePhase) -> (ApiState, str) {
+    let cookies = parse_request_cookies(st.req)
+    let guest_from_cookie = match cookies.get_view(GUEST_COOKIE_NAME) {
+        .Some(v) => v.to_owned(),
+        .None => "",
+    }
+    let guest_id = if !guest_from_cookie.is_empty() {
+        guest_from_cookie
+    } else {
+        req_header(st.req, "x-heavysim-guest") ?? ""
+    }
+    let st2 = ApiState {
+        next_after_identity: next,
+        identity: CallerIdentity { account: .None, guest_id: guest_id.clone(), set_guest_cookie: .None },
+        ..move st
+    }
+    if !is_valid_guest_id(guest_id) {
+        return emit_io(move st2, RoutePhase.IdentityGuestRand, IoRequest.RandomHex { byte_count: 16u64 })
+    }
+    continue_identity_session(move st2)
+}
+
+priv fn continue_identity_session(move st: ApiState) -> (ApiState, str) {
+    let cookies = parse_request_cookies(st.req)
+    if cookies.get_view(SESSION_COOKIE_NAME) is .Some(raw_sess) {
+        if raw_sess.len() >= 32u64 {
+            let token_str = raw_sess.to_owned()
+            return emit_io(move st, RoutePhase.IdentitySessionHash, IoRequest.Sha256 { input: token_str })
+        }
+    }
+    let next = st.next_after_identity
+    dispatch_phase(move st, next)
+}
+
+priv fn begin_sliding_window(
+    move st: ApiState,
+    bucket: str,
+    raw_key: str,
+    window_ms: i64,
+    max_count: i64,
+    err_msg: str,
+    next: RoutePhase
+) -> (ApiState, str) {
+    let hash_input = "$bucket:$raw_key"
+    let st2 = ApiState {
+        next_after_sw: next,
+        sw_bucket: bucket.clone(),
+        sw_window_ms: window_ms,
+        sw_max_count: max_count,
+        sw_error: err_msg.clone(),
+        ..move st
+    }
+    emit_io(move st2, RoutePhase.SlidingWindowHash, IoRequest.Sha256 { input: hash_input })
+}
+
+priv fn begin_record_event(move st: ApiState, bucket: str, raw_key: str, next: RoutePhase) -> (ApiState, str) {
+    let hash_input = "$bucket:$raw_key"
+    let st2 = ApiState {
+        next_after_event: next,
+        ev_bucket: bucket.clone(),
+        ..move st
+    }
+    emit_io(move st2, RoutePhase.RecordEventHash, IoRequest.Sha256 { input: hash_input })
+}
+
+priv fn begin_turnstile(move st: ApiState, token_opt: Option<str>, next: RoutePhase) -> (ApiState, str) {
+    if !is_turnstile_enabled(st.req.env) {
+        return dispatch_phase(move st, next)
+    }
+    let token = match token_opt {
+        .Some(t) => t,
+        .None => return done_resp(move st, error_response(403u64, "Complete the verification check before continuing.", [])),
+    }
+    let trimmed = token.trim()
+    if trimmed.len() < 10u64 || token.len() > 4096u64 {
+        return done_resp(move st, error_response(403u64, "Complete the verification check before continuing.", []))
+    }
+    let params: Vec<HeaderPair> = [
+        HeaderPair { name: "secret", value: st.req.env.turnstile_secret_key.clone() },
+        HeaderPair { name: "response", value: trimmed },
+    ]
+    if req_header(st.req, "cf-connecting-ip") is .Some(ip) {
+        if !ip.is_empty() {
+            params.push(HeaderPair { name: "remoteip", value: ip })
+        }
+    }
+    let form_body = encode_form_body(params)
+    let verify_url = if st.req.env.turnstile_verify_url.is_empty() {
+        DEFAULT_TURNSTILE_VERIFY_URL
+    } else {
+        st.req.env.turnstile_verify_url.clone()
+    }
+    let st2 = ApiState { next_after_turnstile: next, ..move st }
+    emit_io(
+        move st2,
+        RoutePhase.TurnstileFetch,
+        IoRequest.HttpFetch {
+            url: verify_url,
+            method: "POST",
+            headers: [HeaderPair { name: "Content-Type", value: "application/x-www-form-urlencoded" }],
+            body: form_body,
+        }
+    )
+}
+
+priv fn begin_create_session(move st: ApiState, account_id: str, next: RoutePhase) -> (ApiState, str) {
+    let st2 = ApiState {
+        next_after_session: next,
+        sess_account_id: account_id.clone(),
+        ..move st
+    }
+    emit_io(move st2, RoutePhase.CreateSessionRand, IoRequest.RandomHex { byte_count: 32u64 })
+}
+
+priv fn parse_json_body_obj(body: str) -> Option<std.json.Value> {
+    if body.is_empty() || body.len() > MAX_JSON_BODY_BYTES {
+        return .None
+    }
+    let root = try { std.json.Value.parse(body)? } catch { std.json.Bad { .. } => return .None }
+    if !root.is_object() {
+        return .None
+    }
+    .Some(root)
+}
+
+priv fn dispatch_phase(move st: ApiState, phase: RoutePhase) -> (ApiState, str) {
+    match phase {
+        .LeaderboardStart => {
+            let sql = leaderboard_query_sql(st.lb_sort, st.lb_scope)
+            let limit = st.lb_limit
+            emit_io(
+                move st,
+                RoutePhase.LeaderboardEntries,
+                IoRequest.DbQuery { sql, params: [SqlParam.Int(limit)] }
+            )
+        },
+        .RunStartAfterIdentity => begin_hash_ip(move st, RoutePhase.RunStartRateLimit),
+        .RunStartRateLimit => {
+            let since = st.req.now_ms - 600000i64
+            let ip_hash = st.ip_hash.clone()
+            emit_io(
+                move st,
+                RoutePhase.RunStartRateLimit,
+                IoRequest.DbQuery {
+                    sql: rate_limit_sql("run_sessions"),
+                    params: [SqlParam.Text(ip_hash), SqlParam.Int(since)],
+                }
+            )
+        },
+        .RunSubmitAfterIdentity => begin_hash_ip(move st, RoutePhase.RunSubmitRateLimit),
+        .RunSubmitRateLimit => {
+            let since = st.req.now_ms - 600000i64
+            let ip_hash = st.ip_hash.clone()
+            emit_io(
+                move st,
+                RoutePhase.RunSubmitRateLimit,
+                IoRequest.DbQuery {
+                    sql: rate_limit_sql("runs"),
+                    params: [SqlParam.Text(ip_hash), SqlParam.Int(since)],
+                }
+            )
+        },
+        .AuthMeStart => {
+            let account_id_opt: Option<str> = match st.identity.account {
+                .Some(a) => .Some(a.id.clone()),
+                .None => .None,
+            }
+            let guest_id = st.identity.guest_id.clone()
+            let next_phase = if account_id_opt.is_some() {
+                RoutePhase.AuthMeAccountCareer
+            } else {
+                RoutePhase.AuthMeGuestCareer
+            }
+            emit_io(move st, next_phase, career_query_io(account_id_opt, guest_id))
+        },
+        .RegisterAfterLimit => {
+            let body_opt = parse_json_body_obj(st.req.body)
+            let token_opt: Option<str> = match body_opt {
+                .Some(b) => json_field_str(b, "turnstileToken"),
+                .None => .None,
+            }
+            begin_turnstile(move st, token_opt, RoutePhase.RegisterAfterTurnstile)
+        },
+        .RegisterAfterTurnstile => {
+            let body_opt = parse_json_body_obj(st.req.body)
+            let raw_user_opt: Option<str> = match body_opt {
+                .Some(b) => json_field_str(b, "username"),
+                .None => .None,
+            }
+            let username = match normalize_username(raw_user_opt) {
+                .Some(u) => u,
+                .None => return done_resp(
+                    move st,
+                    error_response(400u64, "Username must be 3\u{2013}20 characters using letters, numbers, _, ., or -.", [])
+                ),
+            }
+            let password = match body_opt {
+                .Some(b) => json_field_str_or(b, "password", ""),
+                .None => "",
+            }
+            let pw_len = utf16_len(password)
+            if pw_len < 6u64 || pw_len > 128u64 {
+                return done_resp(
+                    move st,
+                    error_response(400u64, "Password must be between 6 and 128 characters.", [])
+                )
+            }
+            let raw_display_opt: Option<str> = match body_opt {
+                .Some(b) => json_field_str(b, "displayName"),
+                .None => .None,
+            }
+            let stripped_display = match raw_display_opt {
+                .Some(d) => strip_guest_tag(d),
+                .None => "",
+            }
+            let custom_display: Option<str> = if !stripped_display.is_empty() && ascii_lower(stripped_display) != "heavy" {
+                sanitize_display_name(.Some(stripped_display))
+            } else {
+                .None
+            }
+            let fallback_from_user = match raw_user_opt {
+                .Some(ru) => slice_utf16_prefix(ru.trim(), 20u64),
+                .None => "",
+            }
+            let display_name = match custom_display {
+                .Some(cd) => cd,
+                .None => if !fallback_from_user.is_empty() { fallback_from_user } else { username.clone() },
+            }
+            let st2 = ApiState {
+                auth_username: username.clone(),
+                auth_password: password,
+                auth_display_name: display_name,
+                ..move st
+            }
+            emit_io(
+                move st2,
+                RoutePhase.RegisterCheckExisting,
+                IoRequest.DbQuery {
+                    sql: "SELECT id FROM accounts WHERE username = ? LIMIT 1",
+                    params: [SqlParam.Text(username)],
+                }
+            )
+        },
+        .RegisterAfterIdentity => {
+            emit_io(move st, RoutePhase.RegisterRandUuid, IoRequest.RandomHex { byte_count: 16u64 })
+        },
+        .RegisterAfterRecord => {
+            let gid = st.identity.guest_id.clone()
+            let aid = st.auth_account_id.clone()
+            let dname = st.auth_display_name.clone()
+            emit_io(move st, RoutePhase.RegisterClaimRuns, claim_guest_runs_io(gid, aid, dname))
+        },
+        .RegisterAfterSession => {
+            let aid = st.auth_account_id.clone()
+            let gid = st.identity.guest_id.clone()
+            emit_io(move st, RoutePhase.RegisterCareer, career_query_io(.Some(aid), gid))
+        },
+        .LoginAfterIpLimit => {
+            let body_opt = parse_json_body_obj(st.req.body)
+            let token_opt: Option<str> = match body_opt {
+                .Some(b) => json_field_str(b, "turnstileToken"),
+                .None => .None,
+            }
+            begin_turnstile(move st, token_opt, RoutePhase.LoginAfterTurnstile)
+        },
+        .LoginAfterTurnstile => {
+            let body_opt = parse_json_body_obj(st.req.body)
+            let raw_user_opt: Option<str> = match body_opt {
+                .Some(b) => json_field_str(b, "username"),
+                .None => .None,
+            }
+            let username_opt = normalize_username(raw_user_opt)
+            let password = match body_opt {
+                .Some(b) => json_field_str_or(b, "password", ""),
+                .None => "",
+            }
+            let claim_guest = match body_opt {
+                .Some(b) => match json_field_bool(b, "claimGuestRuns") {
+                    .Some(v) => v,
+                    .None => true,
+                },
+                .None => true,
+            }
+            let username = match username_opt {
+                .Some(u) if !password.is_empty() => u,
+                _ => return done_resp(move st, error_response(400u64, "Enter both username and password.", [])),
+            }
+            let st2 = ApiState {
+                auth_username: username.clone(),
+                auth_password: password,
+                auth_claim_guest_runs: claim_guest,
+                ..move st
+            }
+            begin_sliding_window(
+                move st2,
+                "auth_login_user",
+                username,
+                900000i64,
+                8i64,
+                "Too many failed attempts for this account. Try again in 15 minutes.",
+                RoutePhase.LoginAfterUserLimit
+            )
+        },
+        .LoginAfterUserLimit => {
+            let ip_hash = st.ip_hash.clone()
+            begin_record_event(move st, "auth_login_ip", ip_hash, RoutePhase.LoginAfterRecordIp)
+        },
+        .LoginAfterRecordIp => {
+            let username = st.auth_username.clone()
+            emit_io(
+                move st,
+                RoutePhase.LoginLoadAccount,
+                IoRequest.DbQuery {
+                    sql: "SELECT id, username, display_name, password_hash, created_at FROM accounts WHERE username = ? LIMIT 1",
+                    params: [SqlParam.Text(username)],
+                }
+            )
+        },
+        .LoginAfterRecordFail => {
+            done_resp(move st, error_response(401u64, "Invalid username or password.", []))
+        },
+        .LoginAfterIdentity => {
+            let now = st.req.now_ms
+            let aid = st.auth_account_id.clone()
+            emit_io(
+                move st,
+                RoutePhase.LoginUpdateLastSeen,
+                IoRequest.DbExec {
+                    sql: "UPDATE accounts SET last_seen_at = ? WHERE id = ?",
+                    params: [SqlParam.Int(now), SqlParam.Text(aid)],
+                }
+            )
+        },
+        .LoginAfterSession => {
+            let aid = st.auth_account_id.clone()
+            let gid = st.identity.guest_id.clone()
+            emit_io(move st, RoutePhase.LoginCareer, career_query_io(.Some(aid), gid))
+        },
+        .GoogleStartAfterIdentity => {
+            emit_io(move st, RoutePhase.GoogleStartRandState, IoRequest.RandomHex { byte_count: 24u64 })
+        },
+        .GoogleCbAfterIdentity => {
+            let sub = st.oauth_google_sub.clone()
+            emit_io(
+                move st,
+                RoutePhase.GoogleCbFindBySub,
+                IoRequest.DbQuery {
+                    sql: "SELECT id, username, display_name FROM accounts WHERE google_sub = ? LIMIT 1",
+                    params: [SqlParam.Text(sub)],
+                }
+            )
+        },
+        .GoogleCbAfterSession => {
+            let cookies: Vec<str> = [st.oauth_clear_cookie.clone(), st.sess_cookie.clone()]
+            if st.identity.set_guest_cookie is .Some(gc) {
+                cookies.push(gc.clone())
+            }
+            let target = build_redirect_target(
+                st.req.origin,
+                st.oauth_return_to,
+                [HeaderPair { name: "auth", value: "google" }]
+            )
+            done_resp(move st, redirect_response(target, cookies))
+        },
+        .ProfileAfterLimit => {
+            let ip_hash = st.ip_hash.clone()
+            begin_record_event(move st, "profile_rename", ip_hash, RoutePhase.ProfileAfterRecord)
+        },
+        .ProfileAfterRecord => {
+            let raw_name: Option<str> = match parse_json_body_obj(st.req.body) {
+                .Some(b) => json_field_str(b, "displayName"),
+                .None => .None,
+            }
+            let st2 = ApiState { profile_raw_name: raw_name, ..move st }
+            begin_resolve_identity(move st2, RoutePhase.ProfileAfterIdentity)
+        },
+        .ProfileAfterIdentity => {
+            match st.identity.account {
+                .Some(acct) => {
+                    let clean = match sanitize_display_name(st.profile_raw_name) {
+                        .Some(c) => c,
+                        .None => return done_resp(
+                            move st,
+                            error_response(400u64, "Display name must be 2\u{2013}20 characters without control characters or < >.", [])
+                        ),
+                    }
+                    let aid = acct.id.clone()
+                    let now = st.req.now_ms
+                    let st2 = ApiState { profile_final_name: clean.clone(), ..move st }
+                    emit_io(
+                        move st2,
+                        RoutePhase.ProfileUpdateAccount,
+                        IoRequest.DbExec {
+                            sql: "UPDATE accounts SET display_name = ?, last_seen_at = ? WHERE id = ?",
+                            params: [SqlParam.Text(clean), SqlParam.Int(now), SqlParam.Text(aid)],
+                        }
+                    )
+                },
+                .None => {
+                    let base = match sanitize_guest_base_name(st.profile_raw_name) {
+                        .Some(b) => b,
+                        .None => return done_resp(
+                            move st,
+                            error_response(400u64, "Guest display name must be 2\u{2013}15 characters without control characters or < >.", [])
+                        ),
+                    }
+                    let tag = guest_tag_for_id(st.identity.guest_id)
+                    let final_name = "$base#$tag"
+                    let gid = st.identity.guest_id.clone()
+                    let st2 = ApiState { profile_final_name: final_name.clone(), ..move st }
+                    emit_io(
+                        move st2,
+                        RoutePhase.ProfileUpdateGuestRuns,
+                        IoRequest.DbExec {
+                            sql: "UPDATE runs SET player_name = ? WHERE guest_id = ? AND account_id IS NULL",
+                            params: [SqlParam.Text(final_name), SqlParam.Text(gid)],
+                        }
+                    )
+                },
+            }
+        },
+        _ => done_resp(move st, error_response(500u64, "Invalid route state.", [])),
+    }
+}
+
+priv fn route_after_verdict(move st: ApiState, expected_digest: Option<str>) -> (ApiState, str) {
+    let sub = match st.run_sub {
+        .Some(s) => s.clone(),
+        .None => return done_resp(move st, error_response(500u64, "Missing run submission state.", [])),
+    }
+    let elapsed_ms = st.req.now_ms - st.run_session_created_at
+    let server_elapsed_sec = if elapsed_ms > 0i64 { elapsed_ms.to_f64() / 1000.0 } else { 0.0 }
+    let verdict = evaluate_run_anticheat(sub, server_elapsed_sec, expected_digest)
+    let eff_guest_id = if !st.identity.guest_id.is_empty() {
+        st.identity.guest_id.clone()
+    } else {
+        st.run_session_guest_id.clone()
+    }
+    let (player_name, is_account, account_id_opt): (str, bool, Option<str>) = match st.identity.account {
+        .Some(a) => (a.display_name.clone(), true, .Some(a.id.clone())),
+        .None => (format_guest_display_name(sub.player_name, eff_guest_id), false, .None),
+    }
+    let is_verified = verdict.trust_status == "verified"
+    let st2 = ApiState {
+        run_verdict: .Some(verdict),
+        run_player_name: player_name,
+        run_is_account: is_account,
+        run_session_guest_id: eff_guest_id.clone(),
+        ..move st
+    }
+    if is_verified {
+        match account_id_opt {
+            .Some(aid) => emit_io(
+                move st2,
+                RoutePhase.RunSubmitPrevBest,
+                IoRequest.DbQuery {
+                    sql: "SELECT COALESCE(MAX(wave), 0) AS best_wave, COALESCE(MAX(score), 0) AS best_score FROM runs WHERE account_id = ? AND trust_status = 'verified'",
+                    params: [SqlParam.Text(aid)],
+                }
+            ),
+            .None => emit_io(
+                move st2,
+                RoutePhase.RunSubmitPrevBest,
+                IoRequest.DbQuery {
+                    sql: "SELECT COALESCE(MAX(wave), 0) AS best_wave, COALESCE(MAX(score), 0) AS best_score FROM runs WHERE guest_id = ? AND account_id IS NULL AND trust_status = 'verified'",
+                    params: [SqlParam.Text(eff_guest_id)],
+                }
+            ),
+        }
+    } else {
+        emit_io(move st2, RoutePhase.RunSubmitRandUuid, IoRequest.RandomHex { byte_count: 16u64 })
+    }
+}
+
+priv fn build_run_submit_response(
+    st: ApiState,
+    rank_opt: Option<i64>,
+    total_verified_players: i64,
+    is_personal_best: bool
+) -> HttpResponse {
+    let verdict = match st.run_verdict {
+        .Some(v) => v,
+        .None => return error_response(500u64, "Missing verdict.", []),
+    }
+    let norm = verdict.normalized
+    let w = std.json.Writer.new()
+    w.object { mut w =>
+        w.field_str("runId", st.run_id)
+        w.field_str("trustStatus", verdict.trust_status)
+        w.field_array("flagReasons") { mut w =>
+            for r in verdict.flag_reasons {
+                w.str(r)
+            }
+        }
+        match rank_opt {
+            .Some(rk) => w.field_i64("rank", rk),
+            .None => w.field_null("rank"),
+        }
+        w.field_i64("totalVerifiedPlayers", total_verified_players)
+        w.field_bool("isPersonalBest", is_personal_best)
+        w.field_str("playerName", st.run_player_name)
+        w.field_bool("isAccount", st.run_is_account)
+        w.field_object("run") { mut w =>
+            w.field_str("id", st.run_id)
+            w.field_i64("wave", norm.wave)
+            w.field_i64("kills", norm.kills)
+            w.field_i64("score", norm.score)
+            w.field_i64("totalDamage", norm.total_damage)
+            w.field_i64("shotsFired", norm.shots_fired)
+            w.field_i64("shotsHit", norm.shots_hit)
+            w.field_f64("accuracyPct", norm.accuracy_pct)
+            w.field_i64("bestStreak", norm.best_streak)
+            w.field_f64("durationSec", norm.duration_sec)
+            w.field_f64("avgDps", norm.avg_dps)
+            w.field_i64("createdAt", st.req.now_ms)
+        }
+    }
+    json_response(200u64, w.finish(), guest_cookie_headers(st.identity))
+}
+
+priv fn google_cb_err_redirect(move st: ApiState, return_to: str, code: str) -> (ApiState, str) {
+    let target = build_redirect_target(
+        st.req.origin,
+        return_to,
+        [HeaderPair { name: "auth_error", value: code.clone() }]
+    )
+    let cookies: Vec<str> = [st.oauth_clear_cookie.clone()]
+    done_resp(move st, redirect_response(target, cookies))
+}
+
+pub fn start_request(req_json: str) -> (ApiState, str) {
+    let req = match parse_http_request(req_json) {
+        .Some(r) => r,
+        .None => return (
+            new_state(dummy_request()),
+            encode_http_response(error_response(400u64, "Invalid request envelope.", []))
+        ),
+    }
+
+    if !req.path.starts_with("/api/") {
+        let passthrough = encode_next_passthrough(security_headers_list())
+        return (new_state(move req), passthrough)
+    }
+
+    if check_mutation_security(req) is .Some(block) {
+        let resp = error_response(block.status, block.error, [])
+        return (new_state(move req), encode_http_response(resp))
+    }
+
+    let method = req.method.clone()
+    let path = req.path.clone()
+    let query = req.query.clone()
+    let st = new_state(move req)
+
+    if path == "/api/health" {
+        if method != "GET" && method != "HEAD" {
+            return done_resp(move st, error_response(405u64, "Method not allowed.", []))
+        }
+        let w = std.json.Writer.new()
+        w.object { mut w =>
+            w.field_bool("ok", true)
+            w.field_str("engine", "blood-wasm")
+        }
+        return done_resp(move st, json_response(200u64, w.finish(), []))
+    }
+
+    if path == "/api/leaderboard" {
+        if method != "GET" {
+            return done_resp(move st, error_response(405u64, "Method not allowed.", []))
+        }
+        let sort = match query_param_opt(query, "sort") {
+            .Some(s) if !s.is_empty() => s,
+            _ => "wave",
+        }
+        let scope = match query_param_opt(query, "scope") {
+            .Some(s) if s == "all" => "all",
+            _ => "best",
+        }
+        let raw_limit_str = match query_param_opt(query, "limit") {
+            .Some(s) if !s.is_empty() => s,
+            _ => "25",
+        }
+        let parsed_limit = try { std.num.parse_f64(raw_limit_str.trim())? } catch { std.Malformed { .. } => 25.0 }
+        let limit = if std.f64.is_finite(parsed_limit) {
+            std.num.clamp(js_round(parsed_limit), 5i64, 50i64)
+        } else {
+            25i64
+        }
+        let st2 = ApiState { lb_sort: sort, lb_scope: scope, lb_limit: limit, ..move st }
+        return begin_resolve_identity(move st2, RoutePhase.LeaderboardStart)
+    }
+
+    if path == "/api/runs/detail" {
+        if method != "GET" {
+            return done_resp(move st, error_response(405u64, "Method not allowed.", []))
+        }
+        let run_id = match query_param_opt(query, "id") {
+            .Some(id) => id.trim(),
+            .None => "",
+        }
+        if run_id.is_empty() || run_id.len() > 64u64 {
+            return done_resp(move st, error_response(400u64, "Missing run id.", []))
+        }
+        return emit_io(
+            move st,
+            RoutePhase.RunDetailQuery,
+            IoRequest.DbQuery {
+                sql: "SELECT r.id, r.player_name, r.is_account, r.wave, r.kills, r.score, r.total_damage, r.shots_fired, r.shots_hit, r.accuracy_pct, r.best_streak, r.duration_sec, r.avg_dps, r.checkpoints_json, r.created_at FROM runs r WHERE r.id = ? AND r.trust_status = 'verified' LIMIT 1",
+                params: [SqlParam.Text(run_id)],
+            }
+        )
+    }
+
+    if path == "/api/runs/start" {
+        if method != "POST" {
+            return done_resp(move st, error_response(405u64, "Method not allowed.", []))
+        }
+        return begin_resolve_identity(move st, RoutePhase.RunStartAfterIdentity)
+    }
+
+    if path == "/api/runs/submit" {
+        if method != "POST" {
+            return done_resp(move st, error_response(405u64, "Method not allowed.", []))
+        }
+        let sub = match parse_run_submission(st.req.body) {
+            .Some(s) => s,
+            .None => return done_resp(move st, error_response(400u64, "Invalid or missing run session token.", [])),
+        }
+        let st2 = ApiState { run_sub: .Some(sub), ..move st }
+        return begin_resolve_identity(move st2, RoutePhase.RunSubmitAfterIdentity)
+    }
+
+    if path == "/api/auth/me" {
+        if method != "GET" {
+            return done_resp(move st, error_response(405u64, "Method not allowed.", []))
+        }
+        return begin_resolve_identity(move st, RoutePhase.AuthMeStart)
+    }
+
+    if path == "/api/auth/register" {
+        if method != "POST" {
+            return done_resp(move st, error_response(405u64, "Method not allowed.", []))
+        }
+        return begin_hash_ip(move st, RoutePhase.RegisterAfterLimit)
+    }
+
+    if path == "/api/auth/login" {
+        if method != "POST" {
+            return done_resp(move st, error_response(405u64, "Method not allowed.", []))
+        }
+        return begin_hash_ip(move st, RoutePhase.LoginAfterIpLimit)
+    }
+
+    if path == "/api/auth/logout" {
+        if method != "POST" {
+            return done_resp(move st, error_response(405u64, "Method not allowed.", []))
+        }
+        let cookies = parse_request_cookies(st.req)
+        if cookies.get_view(SESSION_COOKIE_NAME) is .Some(raw_sess) {
+            if !raw_sess.is_empty() {
+                let sess_str = raw_sess.to_owned()
+                return emit_io(move st, RoutePhase.LogoutHashToken, IoRequest.Sha256 { input: sess_str })
+            }
+        }
+        let clear_cookie = build_cookie_header(
+            CookieSpec { name: SESSION_COOKIE_NAME, value: "", max_age_sec: 0u64, http_only: true },
+            st.req.scheme,
+            st.req.host
+        )
+        return done_resp(
+            move st,
+            json_response(200u64, "{\"authenticated\":false}", [HeaderPair { name: "Set-Cookie", value: clear_cookie }])
+        )
+    }
+
+    if path == "/api/auth/google/start" {
+        if method != "GET" {
+            return done_resp(move st, error_response(405u64, "Method not allowed.", []))
+        }
+        let return_to = sanitize_return_path(query_param_opt(query, "returnTo"))
+        if !is_google_enabled(st.req.env) {
+            let target = build_redirect_target(
+                st.req.origin,
+                return_to,
+                [HeaderPair { name: "auth_error", value: "google_not_configured" }]
+            )
+            return done_resp(move st, redirect_response(target, []))
+        }
+        let st2 = ApiState { oauth_return_to: return_to, ..move st }
+        return begin_resolve_identity(move st2, RoutePhase.GoogleStartAfterIdentity)
+    }
+
+    if path == "/api/auth/google/callback" {
+        if method != "GET" {
+            return done_resp(move st, error_response(405u64, "Method not allowed.", []))
+        }
+        let clear_cookie = build_cookie_header(
+            CookieSpec { name: OAUTH_STATE_COOKIE_NAME, value: "", max_age_sec: 0u64, http_only: true },
+            st.req.scheme,
+            st.req.host
+        )
+        let st2 = ApiState { oauth_clear_cookie: clear_cookie, ..move st }
+        if !is_google_enabled(st2.req.env) {
+            return google_cb_err_redirect(move st2, "/#leaderboard", "google_not_configured")
+        }
+        if query_param_opt(query, "error") is .Some(err_str) {
+            if !err_str.is_empty() {
+                return google_cb_err_redirect(move st2, "/#leaderboard", "google_cancelled")
+            }
+        }
+        let code = query_param_opt(query, "code") ?? ""
+        let state_tok = query_param_opt(query, "state") ?? ""
+        let cookies = parse_request_cookies(st2.req)
+        let cookie_state = match cookies.get_view(OAUTH_STATE_COOKIE_NAME) {
+            .Some(v) => v.to_owned(),
+            .None => "",
+        }
+        if code.is_empty() || state_tok.is_empty() || cookie_state.is_empty() || state_tok != cookie_state {
+            return google_cb_err_redirect(move st2, "/#leaderboard", "invalid_state")
+        }
+        let st3 = ApiState { oauth_code: code, oauth_state_tok: state_tok.clone(), ..move st2 }
+        return emit_io(move st3, RoutePhase.GoogleCbHashState, IoRequest.Sha256 { input: state_tok })
+    }
+
+    if path == "/api/profile/name" {
+        if method != "POST" {
+            return done_resp(move st, error_response(405u64, "Method not allowed.", []))
+        }
+        return begin_hash_ip(move st, RoutePhase.ProfileAfterLimit)
+    }
+
+    done_resp(move st, error_response(404u64, "Not found.", []))
+}
+
+pub fn resume_step(move st: ApiState, io_json: str) -> (ApiState, str) {
+    let io_root = try { std.json.Value.parse(io_json)? } catch {
+        std.json.Bad { .. } => return done_resp(move st, error_response(500u64, "Invalid host I/O response.", []))
+    }
+    let io_ok = json_field_bool(io_root, "ok") ?? true
+    let phase = st.phase
+
+    if !io_ok && phase != RoutePhase.TurnstileFetch && phase != RoutePhase.GoogleCbTokenFetch && phase != RoutePhase.GoogleCbUserinfoFetch {
+        return done_resp(move st, error_response(500u64, "Internal server error.", []))
+    }
+
+    match phase {
+        .HashClientIp => {
+            let ip_hash = json_field_str_or(io_root, "hex", "")
+            let next = st.next_after_ip
+            let st2 = ApiState { ip_hash: ip_hash.clone(), ..move st }
+            if next == RoutePhase.RegisterAfterLimit {
+                return begin_sliding_window(
+                    move st2,
+                    "auth_register",
+                    ip_hash,
+                    3600000i64,
+                    6i64,
+                    "Too many account sign-ups. Please try again later.",
+                    RoutePhase.RegisterAfterLimit
+                )
+            }
+            if next == RoutePhase.LoginAfterIpLimit {
+                return begin_sliding_window(
+                    move st2,
+                    "auth_login_ip",
+                    ip_hash,
+                    900000i64,
+                    15i64,
+                    "Too many sign-in attempts. Wait 15 minutes and try again.",
+                    RoutePhase.LoginAfterIpLimit
+                )
+            }
+            if next == RoutePhase.ProfileAfterLimit {
+                return begin_sliding_window(
+                    move st2,
+                    "profile_rename",
+                    ip_hash,
+                    600000i64,
+                    20i64,
+                    "Too many name changes. Wait a moment and try again.",
+                    RoutePhase.ProfileAfterLimit
+                )
+            }
+            dispatch_phase(move st2, next)
+        },
+        .IdentityGuestRand => {
+            let gid = json_field_str_or(io_root, "hex", "")
+            let cookie = build_cookie_header(
+                CookieSpec { name: GUEST_COOKIE_NAME, value: gid.clone(), max_age_sec: GUEST_MAX_AGE_SEC, http_only: false },
+                st.req.scheme,
+                st.req.host
+            )
+            let st2 = ApiState {
+                identity: CallerIdentity { account: .None, guest_id: gid, set_guest_cookie: .Some(cookie) },
+                ..move st
+            }
+            continue_identity_session(move st2)
+        },
+        .IdentitySessionHash => {
+            let token_hash = json_field_str_or(io_root, "hex", "")
+            let now = st.req.now_ms
+            emit_io(
+                move st,
+                RoutePhase.IdentitySessionQuery,
+                IoRequest.DbQuery {
+                    sql: "SELECT a.id, a.username, a.display_name, a.google_sub, a.email, a.avatar_url, a.created_at, a.last_seen_at FROM sessions s INNER JOIN accounts a ON a.id = s.account_id WHERE s.token_hash = ? AND s.expires_at > ? LIMIT 1",
+                    params: [SqlParam.Text(token_hash), SqlParam.Int(now)],
+                }
+            )
+        },
+        .IdentitySessionQuery => {
+            let account_opt: Option<AccountRecord> = match io_first_row(io_root) {
+                .Some(row) => {
+                    let has_google = match json_field_str(row, "google_sub") {
+                        .Some(g) => !g.is_empty(),
+                        .None => false,
+                    }
+                    .Some(AccountRecord {
+                        id: json_field_str_or(row, "id", ""),
+                        username: json_field_str_or(row, "username", ""),
+                        display_name: json_field_str_or(row, "display_name", ""),
+                        has_google,
+                        created_at: json_field_i64_or(row, "created_at", 0i64),
+                        last_seen_at: json_field_i64_or(row, "last_seen_at", 0i64),
+                    })
+                },
+                .None => .None,
+            }
+            let gid = st.identity.guest_id.clone()
+            let set_gc = st.identity.set_guest_cookie.clone()
+            let next = st.next_after_identity
+            let st2 = ApiState {
+                identity: CallerIdentity { account: account_opt, guest_id: gid, set_guest_cookie: set_gc },
+                ..move st
+            }
+            dispatch_phase(move st2, next)
+        },
+        .SlidingWindowHash => {
+            let key_hash = json_field_str_or(io_root, "hex", "")
+            let since = st.req.now_ms - st.sw_window_ms
+            let bucket = st.sw_bucket.clone()
+            emit_io(
+                move st,
+                RoutePhase.SlidingWindowQuery,
+                IoRequest.DbQuery {
+                    sql: sliding_window_select_sql(),
+                    params: [SqlParam.Text(bucket), SqlParam.Text(key_hash), SqlParam.Int(since)],
+                }
+            )
+        },
+        .SlidingWindowQuery => {
+            let cnt = match io_first_row(io_root) {
+                .Some(r) => json_field_i64_or(r, "cnt", 0i64),
+                .None => 0i64,
+            }
+            if cnt >= st.sw_max_count {
+                let err_msg = st.sw_error.clone()
+                return done_resp(move st, error_response(429u64, err_msg, []))
+            }
+            let next = st.next_after_sw
+            dispatch_phase(move st, next)
+        },
+        .RecordEventHash => {
+            let key_hash = json_field_str_or(io_root, "hex", "")
+            let bucket = st.ev_bucket.clone()
+            let now = st.req.now_ms
+            emit_io(
+                move st,
+                RoutePhase.RecordEventInsert,
+                IoRequest.DbExec {
+                    sql: security_event_insert_sql(),
+                    params: [SqlParam.Text(bucket), SqlParam.Text(key_hash), SqlParam.Int(now)],
+                }
+            )
+        },
+        .RecordEventInsert => {
+            if st.req.now_ms > 0i64 && (st.req.now_ms % 20i64) == 0i64 {
+                let cutoff = st.req.now_ms - 86400000i64
+                return emit_io(
+                    move st,
+                    RoutePhase.RecordEventCleanSec,
+                    IoRequest.DbExec {
+                        sql: "DELETE FROM security_events WHERE created_at < ?",
+                        params: [SqlParam.Int(cutoff)],
+                    }
+                )
+            }
+            let next = st.next_after_event
+            dispatch_phase(move st, next)
+        },
+        .RecordEventCleanSec => {
+            let now = st.req.now_ms
+            emit_io(
+                move st,
+                RoutePhase.RecordEventCleanSess,
+                IoRequest.DbExec {
+                    sql: "DELETE FROM sessions WHERE expires_at < ?",
+                    params: [SqlParam.Int(now)],
+                }
+            )
+        },
+        .RecordEventCleanSess => {
+            let next = st.next_after_event
+            dispatch_phase(move st, next)
+        },
+        .TurnstileFetch => {
+            if !io_ok {
+                return done_resp(move st, error_response(403u64, "Could not verify challenge. Please retry.", []))
+            }
+            let status = json_field_i64_or(io_root, "status", 0i64)
+            if status < 200i64 || status >= 300i64 {
+                return done_resp(move st, error_response(403u64, "Verification service error. Please try again.", []))
+            }
+            let body_str = json_field_str_or(io_root, "body", "")
+            let data = try { std.json.Value.parse(body_str)? } catch {
+                std.json.Bad { .. } => return done_resp(move st, error_response(403u64, "Could not verify challenge. Please retry.", []))
+            }
+            let success = json_field_bool(data, "success") ?? false
+            if !success {
+                return done_resp(move st, error_response(403u64, "Verification check failed. Please retry.", []))
+            }
+            if json_field_str(data, "hostname") is .Some(hostname) {
+                if !hostname.is_empty() && !is_allowed_turnstile_host(hostname) {
+                    return done_resp(move st, error_response(403u64, "Verification hostname mismatch.", []))
+                }
+            }
+            let next = st.next_after_turnstile
+            dispatch_phase(move st, next)
+        },
+        .CreateSessionRand => {
+            let raw_token = json_field_str_or(io_root, "hex", "")
+            let st2 = ApiState { sess_raw_token: raw_token.clone(), ..move st }
+            emit_io(move st2, RoutePhase.CreateSessionHash, IoRequest.Sha256 { input: raw_token })
+        },
+        .CreateSessionHash => {
+            let token_hash = json_field_str_or(io_root, "hex", "")
+            let now = st.req.now_ms
+            let expires_at = now + (SESSION_MAX_AGE_SEC.to_i64() * 1000i64)
+            let aid = st.sess_account_id.clone()
+            let cookie = build_cookie_header(
+                CookieSpec { name: SESSION_COOKIE_NAME, value: st.sess_raw_token.clone(), max_age_sec: SESSION_MAX_AGE_SEC, http_only: true },
+                st.req.scheme,
+                st.req.host
+            )
+            let st2 = ApiState { sess_cookie: cookie, ..move st }
+            emit_io(
+                move st2,
+                RoutePhase.CreateSessionInsert,
+                IoRequest.DbExec {
+                    sql: "INSERT INTO sessions (token_hash, account_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+                    params: [SqlParam.Text(token_hash), SqlParam.Text(aid), SqlParam.Int(now), SqlParam.Int(expires_at)],
+                }
+            )
+        },
+        .CreateSessionInsert => {
+            let next = st.next_after_session
+            dispatch_phase(move st, next)
+        },
+        .LeaderboardEntries => {
+            let entries: Vec<LeaderboardEntry> = []
+            if io_root.get_view("rows") is .Some(rows) {
+                if rows.is_array() {
+                    for i in 0u64..rows.len() {
+                        if rows.at_view(i) is .Some(row) {
+                            if row.is_object() {
+                                let row_acct = json_field_str(row, "account_id")
+                                let row_guest = json_field_str_or(row, "guest_id", "")
+                                let is_self = match st.identity.account {
+                                    .Some(acct) => match row_acct {
+                                        .Some(ra) => ra == acct.id,
+                                        .None => false,
+                                    },
+                                    .None => row_acct.is_none() && row_guest == st.identity.guest_id,
+                                }
+                                entries.push(LeaderboardEntry {
+                                    id: json_field_str_or(row, "id", ""),
+                                    rank: i.to_i64() + 1i64,
+                                    player_name: json_field_str_or(row, "player_name", ""),
+                                    is_account: json_field_i64_or(row, "is_account", 0i64) == 1i64,
+                                    is_self,
+                                    wave: json_field_i64_or(row, "wave", 0i64),
+                                    kills: json_field_i64_or(row, "kills", 0i64),
+                                    score: json_field_i64_or(row, "score", 0i64),
+                                    total_damage: json_field_i64_or(row, "total_damage", 0i64),
+                                    shots_fired: json_field_i64_or(row, "shots_fired", 0i64),
+                                    shots_hit: json_field_i64_or(row, "shots_hit", 0i64),
+                                    accuracy_pct: json_field_f64_or(row, "accuracy_pct", 0.0),
+                                    best_streak: json_field_i64_or(row, "best_streak", 0i64),
+                                    duration_sec: json_field_f64_or(row, "duration_sec", 0.0),
+                                    avg_dps: json_field_f64_or(row, "avg_dps", 0.0),
+                                    created_at: json_field_i64_or(row, "created_at", 0i64),
+                                })
+                            }
+                        }
+                    }
+                }
+            }
+            let st2 = ApiState { lb_entries: entries, ..move st }
+            emit_io(
+                move st2,
+                RoutePhase.LeaderboardTotals,
+                IoRequest.DbQuery {
+                    sql: "SELECT COUNT(*) AS total_runs, COUNT(DISTINCT COALESCE('acct:' || account_id, 'guest:' || guest_id)) AS total_players, COALESCE(MAX(wave), 0) AS highest_wave, COALESCE(SUM(kills), 0) AS total_kills FROM runs WHERE trust_status = 'verified'",
+                    params: [],
+                }
+            )
+        },
+        .LeaderboardTotals => {
+            let totals_row = io_first_row(io_root)
+            let total_runs = match totals_row { .Some(r) => json_field_i64_or(r, "total_runs", 0i64), .None => 0i64 }
+            let total_players = match totals_row { .Some(r) => json_field_i64_or(r, "total_players", 0i64), .None => 0i64 }
+            let highest_wave = match totals_row { .Some(r) => json_field_i64_or(r, "highest_wave", 0i64), .None => 0i64 }
+            let total_kills = match totals_row { .Some(r) => json_field_i64_or(r, "total_kills", 0i64), .None => 0i64 }
+            let w = std.json.Writer.new()
+            w.object { mut w =>
+                w.field_str("sort", st.lb_sort)
+                w.field_str("scope", st.lb_scope)
+                w.field_array("entries") { mut w =>
+                    for e in st.lb_entries {
+                        w.object { mut w =>
+                            w.field_str("id", e.id)
+                            w.field_i64("rank", e.rank)
+                            w.field_str("playerName", e.player_name)
+                            w.field_bool("isAccount", e.is_account)
+                            w.field_bool("isSelf", e.is_self)
+                            w.field_i64("wave", e.wave)
+                            w.field_i64("kills", e.kills)
+                            w.field_i64("score", e.score)
+                            w.field_i64("totalDamage", e.total_damage)
+                            w.field_i64("shotsFired", e.shots_fired)
+                            w.field_i64("shotsHit", e.shots_hit)
+                            w.field_f64("accuracyPct", e.accuracy_pct)
+                            w.field_i64("bestStreak", e.best_streak)
+                            w.field_f64("durationSec", e.duration_sec)
+                            w.field_f64("avgDps", e.avg_dps)
+                            w.field_i64("createdAt", e.created_at)
+                        }
+                    }
+                }
+                w.field_object("totals") { mut w =>
+                    w.field_i64("totalRuns", total_runs)
+                    w.field_i64("totalPlayers", total_players)
+                    w.field_i64("highestWave", highest_wave)
+                    w.field_i64("totalKills", total_kills)
+                }
+            }
+            let resp = json_response(200u64, w.finish(), guest_cookie_headers(st.identity))
+            done_resp(move st, resp)
+        },
+        .RunDetailQuery => {
+            let row = match io_first_row(io_root) {
+                .Some(r) => r,
+                .None => return done_resp(move st, error_response(404u64, "Run not found.", [])),
+            }
+            let raw_cp = json_field_str_or(row, "checkpoints_json", "[]")
+            let cp_json = try {
+                let parsed = std.json.Value.parse(raw_cp)?
+                if parsed.is_array() { parsed.encode() } else { "[]" }
+            } catch {
+                std.json.Bad { .. } => "[]"
+            }
+            let w = std.json.Writer.new()
+            w.object { mut w =>
+                w.field_object("run") { mut w =>
+                    w.field_str("id", json_field_str_or(row, "id", ""))
+                    w.field_str("playerName", json_field_str_or(row, "player_name", ""))
+                    w.field_bool("isAccount", json_field_i64_or(row, "is_account", 0i64) == 1i64)
+                    w.field_i64("wave", json_field_i64_or(row, "wave", 0i64))
+                    w.field_i64("kills", json_field_i64_or(row, "kills", 0i64))
+                    w.field_i64("score", json_field_i64_or(row, "score", 0i64))
+                    w.field_i64("totalDamage", json_field_i64_or(row, "total_damage", 0i64))
+                    w.field_i64("shotsFired", json_field_i64_or(row, "shots_fired", 0i64))
+                    w.field_i64("shotsHit", json_field_i64_or(row, "shots_hit", 0i64))
+                    w.field_f64("accuracyPct", json_field_f64_or(row, "accuracy_pct", 0.0))
+                    w.field_i64("bestStreak", json_field_i64_or(row, "best_streak", 0i64))
+                    w.field_f64("durationSec", json_field_f64_or(row, "duration_sec", 0.0))
+                    w.field_f64("avgDps", json_field_f64_or(row, "avg_dps", 0.0))
+                    try { w.field_raw("checkpoints", cp_json)? } catch { std.json.Bad { .. } => w.field_array("checkpoints") { mut _w => () } }
+                    w.field_i64("createdAt", json_field_i64_or(row, "created_at", 0i64))
+                }
+            }
+            done_resp(move st, json_response(200u64, w.finish(), []))
+        },
+        .RunStartRateLimit => {
+            let cnt = match io_first_row(io_root) {
+                .Some(r) => json_field_i64_or(r, "cnt", 0i64),
+                .None => 0i64,
+            }
+            if cnt >= 40i64 {
+                return done_resp(move st, error_response(429u64, "Too many run starts. Wait a moment and try again.", []))
+            }
+            emit_io(move st, RoutePhase.RunStartRandToken, IoRequest.RandomHex { byte_count: 24u64 })
+        },
+        .RunStartRandToken => {
+            let run_token = json_field_str_or(io_root, "hex", "")
+            let st2 = ApiState { run_token, ..move st }
+            emit_io(move st2, RoutePhase.RunStartRandNonce, IoRequest.RandomHex { byte_count: 16u64 })
+        },
+        .RunStartRandNonce => {
+            let nonce = json_field_str_or(io_root, "hex", "")
+            let tok = st.run_token.clone()
+            let st2 = ApiState { run_nonce: nonce, ..move st }
+            emit_io(move st2, RoutePhase.RunStartHashToken, IoRequest.Sha256 { input: tok })
+        },
+        .RunStartHashToken => {
+            let token_hash = json_field_str_or(io_root, "hex", "")
+            let acct_param = match st.identity.account {
+                .Some(a) => SqlParam.Text(a.id.clone()),
+                .None => SqlParam.Null,
+            }
+            let nonce = st.run_nonce.clone()
+            let gid = st.identity.guest_id.clone()
+            let ip_hash = st.ip_hash.clone()
+            let now = st.req.now_ms
+            emit_io(
+                move st,
+                RoutePhase.RunStartInsert,
+                IoRequest.DbExec {
+                    sql: "INSERT INTO run_sessions (token_hash, nonce, account_id, guest_id, ip_hash, created_at, used_at) VALUES (?, ?, ?, ?, ?, ?, NULL)",
+                    params: [
+                        SqlParam.Text(token_hash),
+                        SqlParam.Text(nonce),
+                        acct_param,
+                        SqlParam.Text(gid),
+                        SqlParam.Text(ip_hash),
+                        SqlParam.Int(now),
+                    ],
+                }
+            )
+        },
+        .RunStartInsert => {
+            let w = std.json.Writer.new()
+            w.object { mut w =>
+                w.field_str("runToken", st.run_token)
+                w.field_str("nonce", st.run_nonce)
+                w.field_i64("startedAt", st.req.now_ms)
+            }
+            let resp = json_response(200u64, w.finish(), guest_cookie_headers(st.identity))
+            done_resp(move st, resp)
+        },
+        .RunSubmitRateLimit => {
+            let cnt = match io_first_row(io_root) {
+                .Some(r) => json_field_i64_or(r, "cnt", 0i64),
+                .None => 0i64,
+            }
+            if cnt >= 25i64 {
+                return done_resp(move st, error_response(429u64, "Submission rate limit reached. Try again shortly.", []))
+            }
+            let tok = match st.run_sub {
+                .Some(s) => s.run_token.clone(),
+                .None => "",
+            }
+            emit_io(move st, RoutePhase.RunSubmitHashToken, IoRequest.Sha256 { input: tok })
+        },
+        .RunSubmitHashToken => {
+            let token_hash = json_field_str_or(io_root, "hex", "")
+            let st2 = ApiState { run_token: token_hash.clone(), ..move st }
+            emit_io(
+                move st2,
+                RoutePhase.RunSubmitLoadSession,
+                IoRequest.DbQuery {
+                    sql: "SELECT token_hash, nonce, account_id, guest_id, created_at, used_at FROM run_sessions WHERE token_hash = ? LIMIT 1",
+                    params: [SqlParam.Text(token_hash)],
+                }
+            )
+        },
+        .RunSubmitLoadSession => {
+            let row = match io_first_row(io_root) {
+                .Some(r) => r,
+                .None => return done_resp(move st, error_response(409u64, "Run token is expired or already submitted.", [])),
+            }
+            let used_is_null = match row.get_view("used_at") {
+                .Some(v) => v.is_null(),
+                .None => true,
+            }
+            if !used_is_null {
+                return done_resp(move st, error_response(409u64, "Run token is expired or already submitted.", []))
+            }
+            let nonce = json_field_str_or(row, "nonce", "")
+            let created_at = json_field_i64_or(row, "created_at", 0i64)
+            let sess_guest = json_field_str_or(row, "guest_id", "")
+            let token_hash = st.run_token.clone()
+            let now = st.req.now_ms
+            let st2 = ApiState {
+                run_session_nonce: nonce,
+                run_session_created_at: created_at,
+                run_session_guest_id: sess_guest,
+                ..move st
+            }
+            emit_io(
+                move st2,
+                RoutePhase.RunSubmitClaimSession,
+                IoRequest.DbExec {
+                    sql: "UPDATE run_sessions SET used_at = ? WHERE token_hash = ? AND used_at IS NULL",
+                    params: [SqlParam.Int(now), SqlParam.Text(token_hash)],
+                }
+            )
+        },
+        .RunSubmitClaimSession => {
+            if io_changes(io_root) != 1i64 {
+                return done_resp(move st, error_response(409u64, "Run token already consumed.", []))
+            }
+            let has_digest = match st.run_sub {
+                .Some(s) => s.digest.is_some(),
+                .None => false,
+            }
+            if has_digest {
+                let canonical = match st.run_sub {
+                    .Some(s) => canonical_run_digest_input(st.run_session_nonce, s.normalized),
+                    .None => "",
+                }
+                return emit_io(move st, RoutePhase.RunSubmitDigestHash, IoRequest.Sha256 { input: canonical })
+            }
+            route_after_verdict(move st, .None)
+        },
+        .RunSubmitDigestHash => {
+            let expected_hex = json_field_str_or(io_root, "hex", "")
+            route_after_verdict(move st, .Some(expected_hex))
+        },
+        .RunSubmitPrevBest => {
+            let (bw, bs) = match io_first_row(io_root) {
+                .Some(r) => (json_field_i64_or(r, "best_wave", 0i64), json_field_i64_or(r, "best_score", 0i64)),
+                .None => (0i64, 0i64),
+            }
+            let st2 = ApiState { run_prev_best_wave: bw, run_prev_best_score: bs, ..move st }
+            emit_io(move st2, RoutePhase.RunSubmitRandUuid, IoRequest.RandomHex { byte_count: 16u64 })
+        },
+        .RunSubmitRandUuid => {
+            let hex = json_field_str_or(io_root, "hex", "")
+            let run_id = format_uuid_v4_from_hex(hex)
+            let verdict = match st.run_verdict {
+                .Some(v) => v.clone(),
+                .None => return done_resp(move st, error_response(500u64, "Missing verdict.", [])),
+            }
+            let norm = verdict.normalized
+            let acct_param = match st.identity.account {
+                .Some(a) => SqlParam.Text(a.id.clone()),
+                .None => SqlParam.Null,
+            }
+            let eff_guest = st.run_session_guest_id.clone()
+            let pname = st.run_player_name.clone()
+            let is_acct_int = if st.run_is_account { 1i64 } else { 0i64 }
+            let flags_json = encode_str_array_json(verdict.flag_reasons)
+            let cps_json = encode_checkpoints_json(norm.checkpoints)
+            let ip_hash = st.ip_hash.clone()
+            let now = st.req.now_ms
+            let st2 = ApiState { run_id: run_id.clone(), ..move st }
+            emit_io(
+                move st2,
+                RoutePhase.RunSubmitInsert,
+                IoRequest.DbExec {
+                    sql: "INSERT INTO runs (id, account_id, guest_id, player_name, is_account, wave, kills, score, total_damage, shots_fired, shots_hit, accuracy_pct, best_streak, duration_sec, avg_dps, trust_status, flag_reasons, checkpoints_json, ip_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    params: [
+                        SqlParam.Text(run_id),
+                        acct_param,
+                        SqlParam.Text(eff_guest),
+                        SqlParam.Text(pname),
+                        SqlParam.Int(is_acct_int),
+                        SqlParam.Int(norm.wave),
+                        SqlParam.Int(norm.kills),
+                        SqlParam.Int(norm.score),
+                        SqlParam.Int(norm.total_damage),
+                        SqlParam.Int(norm.shots_fired),
+                        SqlParam.Int(norm.shots_hit),
+                        SqlParam.Float(norm.accuracy_pct),
+                        SqlParam.Int(norm.best_streak),
+                        SqlParam.Float(norm.duration_sec),
+                        SqlParam.Float(norm.avg_dps),
+                        SqlParam.Text(verdict.trust_status),
+                        SqlParam.Text(flags_json),
+                        SqlParam.Text(cps_json),
+                        SqlParam.Text(ip_hash),
+                        SqlParam.Int(now),
+                    ],
+                }
+            )
+        },
+        .RunSubmitInsert => {
+            let is_verified = match st.run_verdict {
+                .Some(v) => v.trust_status == "verified",
+                .None => false,
+            }
+            if !is_verified {
+                let resp = build_run_submit_response(st, .None, 0i64, false)
+                return done_resp(move st, resp)
+            }
+            let norm = match st.run_verdict {
+                .Some(v) => v.normalized.clone(),
+                .None => return done_resp(move st, error_response(500u64, "Missing verdict.", [])),
+            }
+            emit_io(
+                move st,
+                RoutePhase.RunSubmitRank,
+                IoRequest.DbQuery {
+                    sql: "WITH best_per_player AS (SELECT COALESCE('acct:' || account_id, 'guest:' || guest_id) AS player_key, wave, score, kills, accuracy_pct, created_at, ROW_NUMBER() OVER (PARTITION BY COALESCE('acct:' || account_id, 'guest:' || guest_id) ORDER BY wave DESC, score DESC, kills DESC, accuracy_pct DESC, created_at ASC) AS rn FROM runs WHERE trust_status = 'verified'), leaders AS (SELECT player_key, wave, score, kills, accuracy_pct, created_at FROM best_per_player WHERE rn = 1) SELECT (SELECT COUNT(*) + 1 FROM leaders WHERE wave > ? OR (wave = ? AND score > ?) OR (wave = ? AND score = ? AND kills > ?) OR (wave = ? AND score = ? AND kills = ? AND accuracy_pct > ?)) AS rank_pos, (SELECT COUNT(*) FROM leaders) AS total_players",
+                    params: [
+                        SqlParam.Int(norm.wave),
+                        SqlParam.Int(norm.wave),
+                        SqlParam.Int(norm.score),
+                        SqlParam.Int(norm.wave),
+                        SqlParam.Int(norm.score),
+                        SqlParam.Int(norm.kills),
+                        SqlParam.Int(norm.wave),
+                        SqlParam.Int(norm.score),
+                        SqlParam.Int(norm.kills),
+                        SqlParam.Float(norm.accuracy_pct),
+                    ],
+                }
+            )
+        },
+        .RunSubmitRank => {
+            let (rank_pos, total_players) = match io_first_row(io_root) {
+                .Some(r) => (json_field_i64_or(r, "rank_pos", 1i64), json_field_i64_or(r, "total_players", 1i64)),
+                .None => (1i64, 1i64),
+            }
+            let is_pb = match st.run_verdict {
+                .Some(v) => v.normalized.wave > st.run_prev_best_wave ||
+                    (v.normalized.wave == st.run_prev_best_wave && v.normalized.score > st.run_prev_best_score),
+                .None => false,
+            }
+            let resp = build_run_submit_response(st, .Some(rank_pos), total_players, is_pb)
+            done_resp(move st, resp)
+        },
+        .AuthMeAccountCareer => {
+            let career = parse_career_row(io_first_row(io_root))
+            let aid = match st.identity.account {
+                .Some(a) => a.id.clone(),
+                .None => "",
+            }
+            let st2 = ApiState { career, ..move st }
+            emit_io(
+                move st2,
+                RoutePhase.AuthMeRecentRuns,
+                IoRequest.DbQuery {
+                    sql: "SELECT id, wave, kills, score, total_damage, accuracy_pct, best_streak, duration_sec, created_at FROM runs WHERE account_id = ? AND trust_status = 'verified' ORDER BY created_at DESC LIMIT 8",
+                    params: [SqlParam.Text(aid)],
+                }
+            )
+        },
+        .AuthMeRecentRuns => {
+            let recent: Vec<RecentRun> = []
+            if io_root.get_view("rows") is .Some(rows) {
+                if rows.is_array() {
+                    for i in 0u64..rows.len() {
+                        if rows.at_view(i) is .Some(r) {
+                            if r.is_object() {
+                                recent.push(RecentRun {
+                                    id: json_field_str_or(r, "id", ""),
+                                    wave: json_field_i64_or(r, "wave", 0i64),
+                                    kills: json_field_i64_or(r, "kills", 0i64),
+                                    score: json_field_i64_or(r, "score", 0i64),
+                                    total_damage: json_field_i64_or(r, "total_damage", 0i64),
+                                    accuracy_pct: json_field_f64_or(r, "accuracy_pct", 0.0),
+                                    best_streak: json_field_i64_or(r, "best_streak", 0i64),
+                                    duration_sec: json_field_f64_or(r, "duration_sec", 0.0),
+                                    created_at: json_field_i64_or(r, "created_at", 0i64),
+                                })
+                            }
+                        }
+                    }
+                }
+            }
+            let acct = match st.identity.account {
+                .Some(a) => a.clone(),
+                .None => return done_resp(move st, error_response(500u64, "Missing account.", [])),
+            }
+            let google_enabled = is_google_enabled(st.req.env)
+            let turnstile_on = is_turnstile_enabled(st.req.env)
+            let w = std.json.Writer.new()
+            w.object { mut w =>
+                w.field_bool("authenticated", true)
+                w.field_bool("googleEnabled", google_enabled)
+                if turnstile_on {
+                    w.field_str("turnstileSiteKey", st.req.env.turnstile_site_key)
+                } else {
+                    w.field_null("turnstileSiteKey")
+                }
+                w.field_object("account") { mut w =>
+                    w.field_str("id", acct.id)
+                    w.field_str("username", acct.username)
+                    w.field_str("displayName", acct.display_name)
+                    w.field_bool("hasGoogle", acct.has_google)
+                    w.field_i64("createdAt", acct.created_at)
+                }
+                write_career_fields(mut w, st.career)
+                w.field_array("recentRuns") { mut w =>
+                    for r in recent {
+                        w.object { mut w =>
+                            w.field_str("id", r.id)
+                            w.field_i64("wave", r.wave)
+                            w.field_i64("kills", r.kills)
+                            w.field_i64("score", r.score)
+                            w.field_i64("totalDamage", r.total_damage)
+                            w.field_f64("accuracyPct", r.accuracy_pct)
+                            w.field_i64("bestStreak", r.best_streak)
+                            w.field_f64("durationSec", r.duration_sec)
+                            w.field_i64("createdAt", r.created_at)
+                        }
+                    }
+                }
+            }
+            let resp = json_response(200u64, w.finish(), guest_cookie_headers(st.identity))
+            done_resp(move st, resp)
+        },
+        .AuthMeGuestCareer => {
+            let career = parse_career_row(io_first_row(io_root))
+            let gid = st.identity.guest_id.clone()
+            let st2 = ApiState { career, ..move st }
+            emit_io(
+                move st2,
+                RoutePhase.AuthMeGuestLastRun,
+                IoRequest.DbQuery {
+                    sql: "SELECT player_name FROM runs WHERE guest_id = ? AND account_id IS NULL ORDER BY created_at DESC LIMIT 1",
+                    params: [SqlParam.Text(gid)],
+                }
+            )
+        },
+        .AuthMeGuestLastRun => {
+            let last_name: Option<str> = match io_first_row(io_root) {
+                .Some(r) => json_field_str(r, "player_name"),
+                .None => .None,
+            }
+            let display_name = format_guest_display_name(last_name, st.identity.guest_id)
+            let google_enabled = is_google_enabled(st.req.env)
+            let turnstile_on = is_turnstile_enabled(st.req.env)
+            let w = std.json.Writer.new()
+            w.object { mut w =>
+                w.field_bool("authenticated", false)
+                w.field_bool("googleEnabled", google_enabled)
+                if turnstile_on {
+                    w.field_str("turnstileSiteKey", st.req.env.turnstile_site_key)
+                } else {
+                    w.field_null("turnstileSiteKey")
+                }
+                w.field_object("guest") { mut w =>
+                    w.field_str("guestId", st.identity.guest_id)
+                    w.field_str("displayName", display_name)
+                }
+                write_career_fields(mut w, st.career)
+                w.field_array("recentRuns") { mut _w => () }
+            }
+            let resp = json_response(200u64, w.finish(), guest_cookie_headers(st.identity))
+            done_resp(move st, resp)
+        },
+        .RegisterCheckExisting => {
+            if io_first_row(io_root).is_some() {
+                return done_resp(move st, error_response(409u64, "That username is already taken.", []))
+            }
+            begin_resolve_identity(move st, RoutePhase.RegisterAfterIdentity)
+        },
+        .RegisterRandUuid => {
+            let hex = json_field_str_or(io_root, "hex", "")
+            let aid = format_uuid_v4_from_hex(hex)
+            let pw = st.auth_password.clone()
+            let st2 = ApiState { auth_account_id: aid, ..move st }
+            emit_io(move st2, RoutePhase.RegisterHashPassword, IoRequest.Pbkdf2Hash { password: pw })
+        },
+        .RegisterHashPassword => {
+            let pw_hash = json_field_str_or(io_root, "hash", "")
+            let aid = st.auth_account_id.clone()
+            let username = st.auth_username.clone()
+            let dname = st.auth_display_name.clone()
+            let now = st.req.now_ms
+            let st2 = ApiState { auth_password_hash: pw_hash.clone(), ..move st }
+            emit_io(
+                move st2,
+                RoutePhase.RegisterInsertAccount,
+                IoRequest.DbExec {
+                    sql: "INSERT INTO accounts (id, username, display_name, password_hash, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    params: [
+                        SqlParam.Text(aid),
+                        SqlParam.Text(username),
+                        SqlParam.Text(dname),
+                        SqlParam.Text(pw_hash),
+                        SqlParam.Int(now),
+                        SqlParam.Int(now),
+                    ],
+                }
+            )
+        },
+        .RegisterInsertAccount => {
+            let ip_hash = st.ip_hash.clone()
+            begin_record_event(move st, "auth_register", ip_hash, RoutePhase.RegisterAfterRecord)
+        },
+        .RegisterClaimRuns => {
+            let claimed = io_changes(io_root)
+            let aid = st.auth_account_id.clone()
+            let st2 = ApiState { auth_claimed_runs: claimed, ..move st }
+            begin_create_session(move st2, aid, RoutePhase.RegisterAfterSession)
+        },
+        .RegisterCareer => {
+            let career = parse_career_row(io_first_row(io_root))
+            let w = std.json.Writer.new()
+            w.object { mut w =>
+                w.field_bool("authenticated", true)
+                w.field_i64("claimedRuns", st.auth_claimed_runs)
+                w.field_object("account") { mut w =>
+                    w.field_str("id", st.auth_account_id)
+                    w.field_str("username", st.auth_username)
+                    w.field_str("displayName", st.auth_display_name)
+                    w.field_i64("createdAt", st.req.now_ms)
+                }
+                write_career_fields(mut w, career)
+            }
+            let resp = json_response(201u64, w.finish(), session_and_guest_headers(st.sess_cookie, st.identity))
+            done_resp(move st, resp)
+        },
+        .LoginLoadAccount => {
+            let pw = st.auth_password.clone()
+            match io_first_row(io_root) {
+                .Some(row) => {
+                    let stored_hash = json_field_str_or(row, "password_hash", "")
+                    let candidate = if stored_hash.is_empty() { DUMMY_PASSWORD_HASH } else { stored_hash }
+                    let st2 = ApiState {
+                        auth_account_exists: true,
+                        auth_account_id: json_field_str_or(row, "id", ""),
+                        auth_username: json_field_str_or(row, "username", st.auth_username),
+                        auth_display_name: json_field_str_or(row, "display_name", ""),
+                        auth_account_created_at: json_field_i64_or(row, "created_at", 0i64),
+                        ..move st
+                    }
+                    emit_io(
+                        move st2,
+                        RoutePhase.LoginVerifyPassword,
+                        IoRequest.Pbkdf2Verify { password: pw, stored: candidate }
+                    )
+                },
+                .None => {
+                    let st2 = ApiState { auth_account_exists: false, ..move st }
+                    emit_io(
+                        move st2,
+                        RoutePhase.LoginVerifyPassword,
+                        IoRequest.Pbkdf2Verify { password: pw, stored: DUMMY_PASSWORD_HASH }
+                    )
+                },
+            }
+        },
+        .LoginVerifyPassword => {
+            let valid = json_field_bool(io_root, "valid") ?? false
+            if !st.auth_account_exists || !valid {
+                let username = st.auth_username.clone()
+                return begin_record_event(move st, "auth_login_user", username, RoutePhase.LoginAfterRecordFail)
+            }
+            begin_resolve_identity(move st, RoutePhase.LoginAfterIdentity)
+        },
+        .LoginUpdateLastSeen => {
+            if st.auth_claim_guest_runs {
+                let gid = st.identity.guest_id.clone()
+                let aid = st.auth_account_id.clone()
+                let dname = st.auth_display_name.clone()
+                return emit_io(move st, RoutePhase.LoginClaimRuns, claim_guest_runs_io(gid, aid, dname))
+            }
+            let aid = st.auth_account_id.clone()
+            let st2 = ApiState { auth_claimed_runs: 0i64, ..move st }
+            begin_create_session(move st2, aid, RoutePhase.LoginAfterSession)
+        },
+        .LoginClaimRuns => {
+            let claimed = io_changes(io_root)
+            let aid = st.auth_account_id.clone()
+            let st2 = ApiState { auth_claimed_runs: claimed, ..move st }
+            begin_create_session(move st2, aid, RoutePhase.LoginAfterSession)
+        },
+        .LoginCareer => {
+            let career = parse_career_row(io_first_row(io_root))
+            let w = std.json.Writer.new()
+            w.object { mut w =>
+                w.field_bool("authenticated", true)
+                w.field_i64("claimedRuns", st.auth_claimed_runs)
+                w.field_object("account") { mut w =>
+                    w.field_str("id", st.auth_account_id)
+                    w.field_str("username", st.auth_username)
+                    w.field_str("displayName", st.auth_display_name)
+                    w.field_i64("createdAt", st.auth_account_created_at)
+                }
+                write_career_fields(mut w, career)
+            }
+            let resp = json_response(200u64, w.finish(), session_and_guest_headers(st.sess_cookie, st.identity))
+            done_resp(move st, resp)
+        },
+        .LogoutHashToken => {
+            let token_hash = json_field_str_or(io_root, "hex", "")
+            emit_io(
+                move st,
+                RoutePhase.LogoutDeleteSession,
+                IoRequest.DbExec {
+                    sql: "DELETE FROM sessions WHERE token_hash = ?",
+                    params: [SqlParam.Text(token_hash)],
+                }
+            )
+        },
+        .LogoutDeleteSession => {
+            let clear_cookie = build_cookie_header(
+            CookieSpec { name: SESSION_COOKIE_NAME, value: "", max_age_sec: 0u64, http_only: true },
+            st.req.scheme,
+            st.req.host
+        )
+            done_resp(
+                move st,
+                json_response(200u64, "{\"authenticated\":false}", [HeaderPair { name: "Set-Cookie", value: clear_cookie }])
+            )
+        },
+        .GoogleStartRandState => {
+            let state_tok = json_field_str_or(io_root, "hex", "")
+            let st2 = ApiState { oauth_state_tok: state_tok.clone(), ..move st }
+            emit_io(move st2, RoutePhase.GoogleStartHashState, IoRequest.Sha256 { input: state_tok })
+        },
+        .GoogleStartHashState => {
+            let state_hash = json_field_str_or(io_root, "hex", "")
+            let st2 = ApiState { oauth_state_hash: state_hash, ..move st }
+            emit_io(move st2, RoutePhase.GoogleStartRandVerifier, IoRequest.RandomHex { byte_count: 32u64 })
+        },
+        .GoogleStartRandVerifier => {
+            let rand_hex = json_field_str_or(io_root, "hex", "")
+            let verifier = hex_to_base64url(rand_hex)
+            let st2 = ApiState { oauth_code_verifier: verifier.clone(), ..move st }
+            emit_io(move st2, RoutePhase.GoogleStartHashVerifier, IoRequest.Sha256 { input: verifier })
+        },
+        .GoogleStartHashVerifier => {
+            let challenge_hex = json_field_str_or(io_root, "hex", "")
+            let challenge = hex_to_base64url(challenge_hex)
+            let now = st.req.now_ms
+            let st2 = ApiState { oauth_access_token: challenge, ..move st }
+            emit_io(
+                move st2,
+                RoutePhase.GoogleStartDeleteExpired,
+                IoRequest.DbExec {
+                    sql: "DELETE FROM oauth_states WHERE expires_at < ?",
+                    params: [SqlParam.Int(now)],
+                }
+            )
+        },
+        .GoogleStartDeleteExpired => {
+            let now = st.req.now_ms
+            let expires_at = now + (OAUTH_STATE_MAX_AGE_SEC.to_i64() * 1000i64)
+            let sh = st.oauth_state_hash.clone()
+            let cv = st.oauth_code_verifier.clone()
+            let gid = st.identity.guest_id.clone()
+            let rt = st.oauth_return_to.clone()
+            emit_io(
+                move st,
+                RoutePhase.GoogleStartInsertState,
+                IoRequest.DbExec {
+                    sql: "INSERT INTO oauth_states (state_hash, code_verifier, guest_id, return_to, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    params: [
+                        SqlParam.Text(sh),
+                        SqlParam.Text(cv),
+                        SqlParam.Text(gid),
+                        SqlParam.Text(rt),
+                        SqlParam.Int(now),
+                        SqlParam.Int(expires_at),
+                    ],
+                }
+            )
+        },
+        .GoogleStartInsertState => {
+            let redirect_uri = "${st.req.origin}/api/auth/google/callback"
+            let auth_query = encode_form_body([
+                HeaderPair { name: "client_id", value: st.req.env.google_client_id.clone() },
+                HeaderPair { name: "redirect_uri", value: redirect_uri },
+                HeaderPair { name: "response_type", value: "code" },
+                HeaderPair { name: "scope", value: "openid email profile" },
+                HeaderPair { name: "state", value: st.oauth_state_tok.clone() },
+                HeaderPair { name: "code_challenge", value: st.oauth_access_token.clone() },
+                HeaderPair { name: "code_challenge_method", value: "S256" },
+                HeaderPair { name: "prompt", value: "select_account" },
+            ])
+            let auth_url = "https://accounts.google.com/o/oauth2/v2/auth?$auth_query"
+            let state_cookie = build_cookie_header(
+                CookieSpec { name: OAUTH_STATE_COOKIE_NAME, value: st.oauth_state_tok.clone(), max_age_sec: OAUTH_STATE_MAX_AGE_SEC, http_only: true },
+                st.req.scheme,
+                st.req.host
+            )
+            let cookies: Vec<str> = [state_cookie]
+            if st.identity.set_guest_cookie is .Some(gc) {
+                cookies.push(gc.clone())
+            }
+            done_resp(move st, redirect_response(auth_url, cookies))
+        },
+        .GoogleCbHashState => {
+            let state_hash = json_field_str_or(io_root, "hex", "")
+            let st2 = ApiState { oauth_state_hash: state_hash.clone(), ..move st }
+            emit_io(
+                move st2,
+                RoutePhase.GoogleCbLoadState,
+                IoRequest.DbQuery {
+                    sql: "SELECT state_hash, code_verifier, guest_id, return_to, expires_at FROM oauth_states WHERE state_hash = ? LIMIT 1",
+                    params: [SqlParam.Text(state_hash)],
+                }
+            )
+        },
+        .GoogleCbLoadState => {
+            let now = st.req.now_ms
+            let sh = st.oauth_state_hash.clone()
+            match io_first_row(io_root) {
+                .Some(row) => {
+                    let expires_at = json_field_i64_or(row, "expires_at", 0i64)
+                    if expires_at < now {
+                        return emit_io(
+                            move st,
+                            RoutePhase.GoogleCbDeleteExpired,
+                            IoRequest.DbExec {
+                                sql: "DELETE FROM oauth_states WHERE state_hash = ?",
+                                params: [SqlParam.Text(sh)],
+                            }
+                        )
+                    }
+                    let st2 = ApiState {
+                        oauth_code_verifier: json_field_str_or(row, "code_verifier", ""),
+                        oauth_state_guest_id: json_field_str_or(row, "guest_id", ""),
+                        oauth_return_to: sanitize_return_path(json_field_str(row, "return_to")),
+                        ..move st
+                    }
+                    emit_io(
+                        move st2,
+                        RoutePhase.GoogleCbDeleteState,
+                        IoRequest.DbExec {
+                            sql: "DELETE FROM oauth_states WHERE state_hash = ?",
+                            params: [SqlParam.Text(sh)],
+                        }
+                    )
+                },
+                .None => emit_io(
+                    move st,
+                    RoutePhase.GoogleCbDeleteExpired,
+                    IoRequest.DbExec {
+                        sql: "DELETE FROM oauth_states WHERE state_hash = ?",
+                        params: [SqlParam.Text(sh)],
+                    }
+                ),
+            }
+        },
+        .GoogleCbDeleteExpired => google_cb_err_redirect(move st, "/#leaderboard", "expired_state"),
+        .GoogleCbDeleteState => {
+            if io_changes(io_root) != 1i64 {
+                return google_cb_err_redirect(move st, "/#leaderboard", "expired_state")
+            }
+            let redirect_uri = "${st.req.origin}/api/auth/google/callback"
+            let form_body = encode_form_body([
+                HeaderPair { name: "client_id", value: st.req.env.google_client_id.clone() },
+                HeaderPair { name: "client_secret", value: st.req.env.google_client_secret.clone() },
+                HeaderPair { name: "code", value: st.oauth_code.clone() },
+                HeaderPair { name: "code_verifier", value: st.oauth_code_verifier.clone() },
+                HeaderPair { name: "grant_type", value: "authorization_code" },
+                HeaderPair { name: "redirect_uri", value: redirect_uri },
+            ])
+            let token_url = if st.req.env.google_token_url.is_empty() {
+                DEFAULT_GOOGLE_TOKEN_URL
+            } else {
+                st.req.env.google_token_url.clone()
+            }
+            emit_io(
+                move st,
+                RoutePhase.GoogleCbTokenFetch,
+                IoRequest.HttpFetch {
+                    url: token_url,
+                    method: "POST",
+                    headers: [HeaderPair { name: "Content-Type", value: "application/x-www-form-urlencoded" }],
+                    body: form_body,
+                }
+            )
+        },
+        .GoogleCbTokenFetch => {
+            let rt = st.oauth_return_to.clone()
+            if !io_ok {
+                return google_cb_err_redirect(move st, rt, "token_exchange_failed")
+            }
+            let status = json_field_i64_or(io_root, "status", 0i64)
+            if status < 200i64 || status >= 300i64 {
+                return google_cb_err_redirect(move st, rt, "token_exchange_failed")
+            }
+            let body_str = json_field_str_or(io_root, "body", "")
+            let data = try { std.json.Value.parse(body_str)? } catch {
+                std.json.Bad { .. } => return google_cb_err_redirect(move st, rt, "token_exchange_failed")
+            }
+            let access_token = json_field_str_or(data, "access_token", "")
+            if access_token.is_empty() {
+                return google_cb_err_redirect(move st, rt, "token_exchange_failed")
+            }
+            let userinfo_url = if st.req.env.google_userinfo_url.is_empty() {
+                DEFAULT_GOOGLE_USERINFO_URL
+            } else {
+                st.req.env.google_userinfo_url.clone()
+            }
+            let st2 = ApiState { oauth_access_token: access_token.clone(), ..move st }
+            emit_io(
+                move st2,
+                RoutePhase.GoogleCbUserinfoFetch,
+                IoRequest.HttpFetch {
+                    url: userinfo_url,
+                    method: "GET",
+                    headers: [HeaderPair { name: "Authorization", value: "Bearer $access_token" }],
+                    body: "",
+                }
+            )
+        },
+        .GoogleCbUserinfoFetch => {
+            let rt = st.oauth_return_to.clone()
+            if !io_ok {
+                return google_cb_err_redirect(move st, rt, "profile_fetch_failed")
+            }
+            let status = json_field_i64_or(io_root, "status", 0i64)
+            if status < 200i64 || status >= 300i64 {
+                return google_cb_err_redirect(move st, rt, "profile_fetch_failed")
+            }
+            let body_str = json_field_str_or(io_root, "body", "")
+            let profile = try { std.json.Value.parse(body_str)? } catch {
+                std.json.Bad { .. } => return google_cb_err_redirect(move st, rt, "profile_fetch_failed")
+            }
+            let sub = json_field_str_or(profile, "sub", "").trim()
+            let email = ascii_lower(json_field_str_or(profile, "email", "").trim())
+            let email_verified = json_field_bool(profile, "email_verified") ?? false
+            if sub.is_empty() || email.is_empty() || !email_verified {
+                return google_cb_err_redirect(move st, rt, "unverified_email")
+            }
+            let avatar_url: Option<str> = match json_field_str(profile, "picture") {
+                .Some(p) if p.starts_with("https://") => .Some(slice_utf16_prefix(p, 500u64)),
+                _ => .None,
+            }
+            let st2 = ApiState { oauth_google_sub: sub, oauth_avatar_url: avatar_url, ..move st }
+            begin_resolve_identity(move st2, RoutePhase.GoogleCbAfterIdentity)
+        },
+        .GoogleCbFindBySub => {
+            let now = st.req.now_ms
+            let avatar_param = match st.oauth_avatar_url {
+                .Some(u) => SqlParam.Text(u.clone()),
+                .None => SqlParam.Null,
+            }
+            match io_first_row(io_root) {
+                .Some(row) => {
+                    let aid = json_field_str_or(row, "id", "")
+                    let dname = json_field_str_or(row, "display_name", "")
+                    let st2 = ApiState { auth_account_id: aid.clone(), auth_display_name: dname, ..move st }
+                    emit_io(
+                        move st2,
+                        RoutePhase.GoogleCbUpdateExisting,
+                        IoRequest.DbExec {
+                            sql: "UPDATE accounts SET email = NULL, avatar_url = ?, last_seen_at = ? WHERE id = ?",
+                            params: [avatar_param, SqlParam.Int(now), SqlParam.Text(aid)],
+                        }
+                    )
+                },
+                .None => match st.identity.account {
+                    .Some(acct) => {
+                        let aid = acct.id.clone()
+                        let dname = acct.display_name.clone()
+                        let sub = st.oauth_google_sub.clone()
+                        let st2 = ApiState { auth_account_id: aid.clone(), auth_display_name: dname, ..move st }
+                        emit_io(
+                            move st2,
+                            RoutePhase.GoogleCbLinkAccount,
+                            IoRequest.DbExec {
+                                sql: "UPDATE accounts SET google_sub = ?, email = NULL, avatar_url = ?, last_seen_at = ? WHERE id = ?",
+                                params: [SqlParam.Text(sub), avatar_param, SqlParam.Int(now), SqlParam.Text(aid)],
+                            }
+                        )
+                    },
+                    .None => emit_io(move st, RoutePhase.GoogleCbNewUuid, IoRequest.RandomHex { byte_count: 16u64 }),
+                },
+            }
+        },
+        .GoogleCbUpdateExisting | .GoogleCbLinkAccount | .GoogleCbInsertAccount => {
+            let eff_guest = if !st.oauth_state_guest_id.is_empty() {
+                st.oauth_state_guest_id.clone()
+            } else {
+                st.identity.guest_id.clone()
+            }
+            let aid = st.auth_account_id.clone()
+            let dname = st.auth_display_name.clone()
+            emit_io(move st, RoutePhase.GoogleCbClaimRuns, claim_guest_runs_io(eff_guest, aid, dname))
+        },
+        .GoogleCbNewUuid => {
+            let hex = json_field_str_or(io_root, "hex", "")
+            let aid = format_uuid_v4_from_hex(hex)
+            let st2 = ApiState { auth_account_id: aid, oauth_anon_tries: 0i64, ..move st }
+            emit_io(move st2, RoutePhase.GoogleCbAnonRand, IoRequest.RandomHex { byte_count: 4u64 })
+        },
+        .GoogleCbAnonRand => {
+            let hex = json_field_str_or(io_root, "hex", "")
+            let candidate = "heavy_$hex"
+            let st2 = ApiState {
+                oauth_anon_candidate: candidate.clone(),
+                oauth_anon_tries: st.oauth_anon_tries + 1i64,
+                ..move st
+            }
+            emit_io(
+                move st2,
+                RoutePhase.GoogleCbAnonCheck,
+                IoRequest.DbQuery {
+                    sql: "SELECT id FROM accounts WHERE username = ? LIMIT 1",
+                    params: [SqlParam.Text(candidate)],
+                }
+            )
+        },
+        .GoogleCbAnonCheck => {
+            if io_first_row(io_root).is_none() {
+                let uname = st.oauth_anon_candidate.clone()
+                let eff_guest = if !st.oauth_state_guest_id.is_empty() {
+                    st.oauth_state_guest_id.clone()
+                } else {
+                    st.identity.guest_id.clone()
+                }
+                let st2 = ApiState { auth_username: uname, ..move st }
+                return emit_io(
+                    move st2,
+                    RoutePhase.GoogleCbGuestLastRun,
+                    IoRequest.DbQuery {
+                        sql: "SELECT player_name FROM runs WHERE guest_id = ? AND account_id IS NULL ORDER BY created_at DESC LIMIT 1",
+                        params: [SqlParam.Text(eff_guest)],
+                    }
+                )
+            }
+            if st.oauth_anon_tries < 12i64 {
+                return emit_io(move st, RoutePhase.GoogleCbAnonRand, IoRequest.RandomHex { byte_count: 4u64 })
+            }
+            emit_io(move st, RoutePhase.GoogleCbAnonFallbackRand, IoRequest.RandomHex { byte_count: 6u64 })
+        },
+        .GoogleCbAnonFallbackRand => {
+            let hex = json_field_str_or(io_root, "hex", "")
+            let uname = slice_utf16_prefix("heavy_$hex", 20u64)
+            let eff_guest = if !st.oauth_state_guest_id.is_empty() {
+                st.oauth_state_guest_id.clone()
+            } else {
+                st.identity.guest_id.clone()
+            }
+            let st2 = ApiState { auth_username: uname, ..move st }
+            emit_io(
+                move st2,
+                RoutePhase.GoogleCbGuestLastRun,
+                IoRequest.DbQuery {
+                    sql: "SELECT player_name FROM runs WHERE guest_id = ? AND account_id IS NULL ORDER BY created_at DESC LIMIT 1",
+                    params: [SqlParam.Text(eff_guest)],
+                }
+            )
+        },
+        .GoogleCbGuestLastRun => {
+            let eff_guest = if !st.oauth_state_guest_id.is_empty() {
+                st.oauth_state_guest_id.clone()
+            } else {
+                st.identity.guest_id.clone()
+            }
+            let saved_name: Option<str> = match io_first_row(io_root) {
+                .Some(r) => json_field_str(r, "player_name"),
+                .None => .None,
+            }
+            let stripped = match saved_name {
+                .Some(n) => strip_guest_tag(n),
+                .None => "",
+            }
+            let custom: Option<str> = if !stripped.is_empty() && ascii_lower(stripped) != "heavy" {
+                sanitize_display_name(.Some(stripped))
+            } else {
+                .None
+            }
+            let dname = custom ?? default_guest_name(eff_guest)
+            let aid = st.auth_account_id.clone()
+            let uname = st.auth_username.clone()
+            let sub = st.oauth_google_sub.clone()
+            let avatar_param = match st.oauth_avatar_url {
+                .Some(u) => SqlParam.Text(u.clone()),
+                .None => SqlParam.Null,
+            }
+            let now = st.req.now_ms
+            let st2 = ApiState { auth_display_name: dname.clone(), ..move st }
+            emit_io(
+                move st2,
+                RoutePhase.GoogleCbInsertAccount,
+                IoRequest.DbExec {
+                    sql: "INSERT INTO accounts (id, username, display_name, password_hash, google_sub, email, avatar_url, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?)",
+                    params: [
+                        SqlParam.Text(aid),
+                        SqlParam.Text(uname),
+                        SqlParam.Text(dname),
+                        SqlParam.Text("google_oauth_only"),
+                        SqlParam.Text(sub),
+                        avatar_param,
+                        SqlParam.Int(now),
+                        SqlParam.Int(now),
+                    ],
+                }
+            )
+        },
+        .GoogleCbClaimRuns => {
+            let aid = st.auth_account_id.clone()
+            begin_create_session(move st, aid, RoutePhase.GoogleCbAfterSession)
+        },
+        .ProfileUpdateAccount => {
+            let aid = match st.identity.account {
+                .Some(a) => a.id.clone(),
+                .None => "",
+            }
+            let final_name = st.profile_final_name.clone()
+            emit_io(
+                move st,
+                RoutePhase.ProfileUpdateAccountRuns,
+                IoRequest.DbExec {
+                    sql: "UPDATE runs SET player_name = ? WHERE account_id = ?",
+                    params: [SqlParam.Text(final_name), SqlParam.Text(aid)],
+                }
+            )
+        },
+        .ProfileUpdateAccountRuns => {
+            let updated = io_changes(io_root)
+            let w = std.json.Writer.new()
+            w.object { mut w =>
+                w.field_str("displayName", st.profile_final_name)
+                w.field_bool("isAccount", true)
+                w.field_i64("updatedRuns", updated)
+            }
+            let resp = json_response(200u64, w.finish(), guest_cookie_headers(st.identity))
+            done_resp(move st, resp)
+        },
+        .ProfileUpdateGuestRuns => {
+            let updated = io_changes(io_root)
+            let w = std.json.Writer.new()
+            w.object { mut w =>
+                w.field_str("displayName", st.profile_final_name)
+                w.field_bool("isAccount", false)
+                w.field_i64("updatedRuns", updated)
+            }
+            let resp = json_response(200u64, w.finish(), guest_cookie_headers(st.identity))
+            done_resp(move st, resp)
+        },
+        _ => done_resp(move st, error_response(500u64, "Unexpected resume phase.", [])),
+    }
+}

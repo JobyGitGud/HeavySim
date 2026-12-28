@@ -1,0 +1,833 @@
+namespace hs_sim.physics
+
+priv const EPS: f64 = 0.01
+priv const MAX_SUBSTEP_DT: f64 = 1.0 / 120.0
+priv const MAX_FRAME_DT: f64 = 0.05
+priv const GROUND_PROBE_DIST: f64 = 0.5
+priv const EYE_INTERP_RATE: f64 = 18.0
+priv const COYOTE_TIME_SEC: f64 = 0.08
+priv const JUMP_BUFFER_SEC: f64 = 0.1
+
+@derive(Copy)
+pub struct PlayerMoveInput {
+    pub forward: f64
+    pub right: f64
+    pub jump_held: bool
+    pub jump_pressed: bool
+    pub crouch: bool
+    pub walk: bool
+}
+
+pub fn PlayerMoveInput.still() -> PlayerMoveInput {
+    PlayerMoveInput {
+        forward: 0.0,
+        right: 0.0,
+        jump_held: false,
+        jump_pressed: false,
+        crouch: false,
+        walk: false,
+    }
+}
+
+@derive(Copy)
+pub struct PhysicsStepEvents {
+    pub jumped: bool
+    pub landed: bool
+    pub land_speed: f64
+}
+
+@derive(Copy)
+pub struct RevState {
+    pub is_revved: bool
+    pub can_jump: bool
+}
+
+pub struct PlayerPhysics {
+    pub pos: hs_sim.math3d.Vec3
+    pub vel: hs_sim.math3d.Vec3
+    pub is_grounded: bool
+    pub is_crouching: bool
+    pub eye_height: f64
+    priv coyote_timer: f64
+    priv jump_buffer_timer: f64
+}
+
+pub fn PlayerPhysics.new() -> PlayerPhysics {
+    PlayerPhysics {
+        pos: hs_sim.math3d.Vec3.zero(),
+        vel: hs_sim.math3d.Vec3.zero(),
+        is_grounded: false,
+        is_crouching: false,
+        eye_height: hs_sim.tf2.PLAYER_EYE_STAND,
+        coyote_timer: 0.0,
+        jump_buffer_timer: 0.0,
+    }
+}
+
+pub fn PlayerPhysics.reset(mut p: PlayerPhysics, spawn: hs_sim.arena.SpawnPoint) {
+    p.pos = hs_sim.math3d.Vec3 { x: spawn.x, y: spawn.y, z: spawn.z }
+    p.vel = hs_sim.math3d.Vec3.zero()
+    p.is_grounded = false
+    p.is_crouching = false
+    p.eye_height = hs_sim.tf2.PLAYER_EYE_STAND
+    p.coyote_timer = 0.0
+    p.jump_buffer_timer = 0.0
+}
+
+pub fn PlayerPhysics.get_eye_position(p: PlayerPhysics) -> hs_sim.math3d.Vec3 {
+    hs_sim.math3d.Vec3 { x: p.pos.x, y: p.pos.y + p.eye_height, z: p.pos.z }
+}
+
+pub fn PlayerPhysics.get_horizontal_speed(p: PlayerPhysics) -> f64 {
+    std.f64.hypot(p.vel.x, p.vel.z)
+}
+
+pub fn PlayerPhysics.hull_height(p: PlayerPhysics) -> f64 {
+    if p.is_crouching { hs_sim.tf2.PLAYER_CROUCH_HEIGHT } else { hs_sim.tf2.PLAYER_STAND_HEIGHT }
+}
+
+pub fn PlayerPhysics.apply_impulse(mut p: PlayerPhysics, v: hs_sim.math3d.Vec3) {
+    p.vel = p.vel.add(v)
+    if v.y > 10.0 {
+        p.is_grounded = false
+    }
+}
+
+pub fn PlayerPhysics.update(
+    mut p: PlayerPhysics,
+    dt: f64,
+    move_in: PlayerMoveInput,
+    yaw: f64,
+    rev: RevState,
+    boxes: [hs_sim.arena.BoxCollider],
+    ramps: [hs_sim.arena.RampCollider]
+) -> PhysicsStepEvents {
+    let clamped_dt = hs_sim.math3d.min_f64(hs_sim.math3d.max_f64(dt, 0.0), MAX_FRAME_DT)
+    let events = PhysicsStepEvents { jumped: false, landed: false, land_speed: 0.0 }
+    if clamped_dt <= 0.0 {
+        return events
+    }
+
+    let raw_sub = std.f64.ceil(clamped_dt / MAX_SUBSTEP_DT).to_u64()
+    let substeps = if raw_sub < 1u64 { 1u64 } else { raw_sub }
+    let step_dt = clamped_dt / substeps.to_f64()
+
+    if !rev.can_jump {
+        p.jump_buffer_timer = 0.0
+    } else if move_in.jump_pressed {
+        p.jump_buffer_timer = JUMP_BUFFER_SEC
+    }
+
+    for _i in 0..substeps {
+        step_once(mut p, step_dt, move_in, yaw, rev.is_revved, rev.can_jump, boxes, ramps, mut events)
+    }
+
+    let target_eye = if p.is_crouching { hs_sim.tf2.PLAYER_EYE_CROUCH } else { hs_sim.tf2.PLAYER_EYE_STAND }
+    let eye_alpha = 1.0 - std.f64.exp(-EYE_INTERP_RATE * clamped_dt)
+    p.eye_height = p.eye_height + (target_eye - p.eye_height) * eye_alpha
+    if std.f64.abs(target_eye - p.eye_height) < 0.02 {
+        p.eye_height = target_eye
+    }
+
+    events
+}
+
+priv fn step_once(
+    mut p: PlayerPhysics,
+    dt: f64,
+    move_in: PlayerMoveInput,
+    yaw: f64,
+    is_revved: bool,
+    can_jump: bool,
+    boxes: [hs_sim.arena.BoxCollider],
+    ramps: [hs_sim.arena.RampCollider],
+    mut events: PhysicsStepEvents
+) {
+    let hw = hs_sim.tf2.PLAYER_HALF_WIDTH
+    let crouch_height_delta = hs_sim.tf2.PLAYER_STAND_HEIGHT - hs_sim.tf2.PLAYER_CROUCH_HEIGHT
+
+    if p.is_grounded {
+        p.coyote_timer = COYOTE_TIME_SEC
+    } else if p.coyote_timer > 0.0 {
+        p.coyote_timer = hs_sim.math3d.max_f64(0.0, p.coyote_timer - dt)
+    }
+
+    let jumped_this_step = false
+    if can_jump && p.jump_buffer_timer > 0.0 && (p.is_grounded || p.coyote_timer > 0.0) {
+        p.vel.y = hs_sim.tf2.JUMP_SPEED
+        p.is_grounded = false
+        p.coyote_timer = 0.0
+        p.jump_buffer_timer = 0.0
+        jumped_this_step = true
+        events.jumped = true
+    } else if p.jump_buffer_timer > 0.0 {
+        p.jump_buffer_timer = hs_sim.math3d.max_f64(0.0, p.jump_buffer_timer - dt)
+    }
+
+    if move_in.crouch {
+        if !p.is_crouching {
+            if !p.is_grounded {
+                p.pos.y = p.pos.y + crouch_height_delta
+                p.eye_height = hs_sim.tf2.PLAYER_EYE_CROUCH
+            }
+            p.is_crouching = true
+        }
+    } else if p.is_crouching {
+        if !p.is_grounded {
+            let floor_below = find_highest_floor_below(
+                p.pos.x,
+                p.pos.y + 0.1,
+                p.pos.y - crouch_height_delta,
+                p.pos.z,
+                hw,
+                boxes,
+                ramps
+            )
+            let drop = match floor_below {
+                .Some(fy) => hs_sim.math3d.max_f64(0.0, p.pos.y - fy),
+                .None => crouch_height_delta,
+            }
+            let next_y = p.pos.y - drop
+            if can_stand_at(p.pos.x, next_y, p.pos.z, hw, boxes, ramps) {
+                p.pos.y = next_y
+                p.eye_height = hs_sim.math3d.min_f64(hs_sim.tf2.PLAYER_EYE_STAND, p.eye_height + drop)
+                p.is_crouching = false
+            }
+        } else if can_stand_at(p.pos.x, p.pos.y, p.pos.z, hw, boxes, ramps) {
+            p.is_crouching = false
+        }
+    }
+
+    let hull_height = if p.is_crouching { hs_sim.tf2.PLAYER_CROUCH_HEIGHT } else { hs_sim.tf2.PLAYER_STAND_HEIGHT }
+
+    let sin_y = std.f64.sin(yaw)
+    let cos_y = std.f64.cos(yaw)
+    let fwd_x = -sin_y
+    let fwd_z = -cos_y
+    let right_x = cos_y
+    let right_z = -sin_y
+
+    let wish_x = fwd_x * move_in.forward + right_x * move_in.right
+    let wish_z = fwd_z * move_in.forward + right_z * move_in.right
+    let wish_len = std.f64.hypot(wish_x, wish_z)
+    if wish_len > 1e-5 {
+        wish_x = wish_x / wish_len
+        wish_z = wish_z / wish_len
+    } else {
+        wish_x = 0.0
+        wish_z = 0.0
+    }
+
+    let max_speed = if p.is_crouching {
+        hs_sim.tf2.SPEED_CROUCH
+    } else if is_revved && !can_jump {
+        if move_in.walk { hs_sim.tf2.SPEED_REVVED * 0.65 } else { hs_sim.tf2.SPEED_REVVED }
+    } else if move_in.walk {
+        hs_sim.tf2.SPEED_SLOW_WALK
+    } else {
+        hs_sim.tf2.SPEED_WALK
+    }
+
+    if move_in.forward < 0.0 {
+        max_speed = max_speed * hs_sim.tf2.BACKWARD_MULTIPLIER
+    }
+
+    let wish_speed = if wish_len > 1e-5 { max_speed } else { 0.0 }
+    let air_wish_speed = if wish_len > 1e-5 { hs_sim.tf2.SPEED_WALK } else { 0.0 }
+
+    let was_grounded = p.is_grounded
+    if p.is_grounded {
+        apply_friction(mut p, dt)
+        accelerate(mut p, wish_x, wish_z, wish_speed, hs_sim.tf2.ACCELERATE, dt)
+        p.vel.y = 0.0
+    } else {
+        air_accelerate(mut p, wish_x, wish_z, air_wish_speed, hs_sim.tf2.AIR_ACCELERATE, dt)
+        p.vel.y = p.vel.y - 0.5 * hs_sim.tf2.GRAVITY * dt
+    }
+
+    move_horizontal_with_step(mut p, dt, hw, hull_height, was_grounded, boxes, ramps)
+
+    let prev_y = p.pos.y
+    let pre_land_vel_y = p.vel.y
+    p.pos.y = p.pos.y + p.vel.y * dt
+
+    let hit_floor = false
+    if p.vel.y <= 0.0 {
+        if resolve_floor_collision(p.pos.x, prev_y, p.pos.y, p.pos.z, hw, hull_height, boxes, ramps) is .Some(floor_y) {
+            p.pos.y = floor_y
+            p.vel.y = 0.0
+            hit_floor = true
+        }
+    } else {
+        if resolve_ceiling_collision(p.pos.x, prev_y, p.pos.y, p.pos.z, hw, hull_height, boxes, ramps) is .Some(ceil_y) {
+            p.pos.y = ceil_y - hull_height
+            p.vel.y = 0.0
+        }
+    }
+
+    if !hit_floor && !jumped_this_step && p.vel.y <= 0.0 {
+        let probe_dist = if was_grounded { hs_sim.tf2.STEP_HEIGHT } else { GROUND_PROBE_DIST }
+        if find_highest_floor_below(p.pos.x, p.pos.y + 0.1, p.pos.y - probe_dist, p.pos.z, hw, boxes, ramps) is .Some(support_y) {
+            p.pos.y = support_y
+            p.vel.y = 0.0
+            hit_floor = true
+        }
+    }
+
+    if hit_floor {
+        if !was_grounded && pre_land_vel_y < -120.0 {
+            events.landed = true
+            events.land_speed = hs_sim.math3d.max_f64(events.land_speed, std.f64.abs(pre_land_vel_y))
+        }
+        p.is_grounded = true
+    } else {
+        p.is_grounded = false
+        p.vel.y = p.vel.y - 0.5 * hs_sim.tf2.GRAVITY * dt
+    }
+
+    if p.pos.y < -512.0 {
+        p.pos.y = 0.0
+        p.vel.y = 0.0
+        p.is_grounded = true
+    }
+}
+
+priv fn apply_friction(mut p: PlayerPhysics, dt: f64) {
+    let speed = std.f64.hypot(p.vel.x, p.vel.z)
+    if speed < 0.1 {
+        p.vel.x = 0.0
+        p.vel.z = 0.0
+        return
+    }
+    let control = if speed < hs_sim.tf2.STOP_SPEED { hs_sim.tf2.STOP_SPEED } else { speed }
+    let drop = control * hs_sim.tf2.FRICTION * dt
+    let new_speed = speed - drop
+    if new_speed < 0.0 { new_speed = 0.0 }
+    let scale = new_speed / speed
+    p.vel.x = p.vel.x * scale
+    p.vel.z = p.vel.z * scale
+}
+
+priv fn accelerate(mut p: PlayerPhysics, wish_dir_x: f64, wish_dir_z: f64, wish_speed: f64, accel: f64, dt: f64) {
+    if wish_speed <= 0.0 { return }
+    let current_speed = p.vel.x * wish_dir_x + p.vel.z * wish_dir_z
+    let add_speed = wish_speed - current_speed
+    if add_speed <= 0.0 { return }
+    let accel_speed = accel * wish_speed * dt
+    if accel_speed > add_speed { accel_speed = add_speed }
+    p.vel.x = p.vel.x + accel_speed * wish_dir_x
+    p.vel.z = p.vel.z + accel_speed * wish_dir_z
+}
+
+priv fn air_accelerate(mut p: PlayerPhysics, wish_dir_x: f64, wish_dir_z: f64, wish_speed: f64, accel: f64, dt: f64) {
+    if wish_speed <= 0.0 { return }
+    let capped_wish = hs_sim.math3d.min_f64(wish_speed, hs_sim.tf2.AIR_WISH_CAP)
+    let current_speed = p.vel.x * wish_dir_x + p.vel.z * wish_dir_z
+    let add_speed = capped_wish - current_speed
+    if add_speed <= 0.0 { return }
+    let accel_speed = accel * wish_speed * dt
+    if accel_speed > add_speed { accel_speed = add_speed }
+    p.vel.x = p.vel.x + accel_speed * wish_dir_x
+    p.vel.z = p.vel.z + accel_speed * wish_dir_z
+}
+
+@derive(Copy)
+priv struct SlideResult {
+    pub x: f64
+    pub z: f64
+    pub vx: f64
+    pub vz: f64
+    pub blocked: bool
+}
+
+@derive(Copy)
+priv struct AxisResult {
+    pub pos: f64
+    pub vel: f64
+    pub blocked: bool
+}
+
+priv fn move_horizontal_with_step(
+    mut p: PlayerPhysics,
+    dt: f64,
+    hw: f64,
+    hull_height: f64,
+    was_grounded: bool,
+    boxes: [hs_sim.arena.BoxCollider],
+    ramps: [hs_sim.arena.RampCollider]
+) {
+    let start_x = p.pos.x
+    let start_y = p.pos.y
+    let start_z = p.pos.z
+    let dx = p.vel.x * dt
+    let dz = p.vel.z * dt
+
+    if std.f64.abs(dx) < 1e-6 && std.f64.abs(dz) < 1e-6 {
+        return
+    }
+
+    let normal = slide_horizontal(start_x, start_y, start_z, dx, dz, p.vel.x, p.vel.z, hw, hull_height, boxes, ramps)
+
+    let allow_step = was_grounded || p.vel.y <= 0.0
+    if allow_step && normal.blocked {
+        let max_step = if was_grounded { hs_sim.tf2.STEP_HEIGHT } else { 8.0 }
+        let stepped_y = start_y + max_step
+        if resolve_ceiling_collision(start_x, start_y, stepped_y, start_z, hw, hull_height, boxes, ramps) is .Some(ceil_y) {
+            stepped_y = hs_sim.math3d.max_f64(start_y, ceil_y - hull_height - EPS)
+        }
+
+        if stepped_y > start_y + 0.05 {
+            let stepped = slide_horizontal(start_x, stepped_y, start_z, dx, dz, p.vel.x, p.vel.z, hw, hull_height, boxes, ramps)
+            let normal_progress = (normal.x - start_x) * dx + (normal.z - start_z) * dz
+            let stepped_progress = (stepped.x - start_x) * dx + (stepped.z - start_z) * dz
+            let stepped_improves =
+                stepped_progress > normal_progress + 1e-9 ||
+                (!stepped.blocked && normal.blocked && stepped_progress >= normal_progress)
+
+            if stepped_improves {
+                let floor_y = find_highest_floor_below(stepped.x, stepped_y + 0.05, start_y - 0.1, stepped.z, hw, boxes, ramps)
+                let landed_y = match floor_y {
+                    .Some(fy) => fy,
+                    .None => start_y,
+                }
+                if landed_y <= start_y + max_step + 0.05 && !overlaps_any(stepped.x, landed_y, stepped.z, hw, hull_height, boxes, ramps) {
+                    p.pos.x = stepped.x
+                    p.pos.y = landed_y
+                    p.pos.z = stepped.z
+                    p.vel.x = stepped.vx
+                    p.vel.z = stepped.vz
+                    return
+                }
+            }
+        }
+    }
+
+    p.pos.x = normal.x
+    p.pos.z = normal.z
+    p.vel.x = normal.vx
+    p.vel.z = normal.vz
+}
+
+priv fn slide_horizontal(
+    x: f64,
+    y: f64,
+    z: f64,
+    dx: f64,
+    dz: f64,
+    vx: f64,
+    vz: f64,
+    hw: f64,
+    hull_height: f64,
+    boxes: [hs_sim.arena.BoxCollider],
+    ramps: [hs_sim.arena.RampCollider]
+) -> SlideResult {
+    if std.f64.abs(dx) >= std.f64.abs(dz) {
+        let rx = resolve_axis_x(x, y, z, dx, vx, hw, hull_height, boxes, ramps)
+        let rz = resolve_axis_z(rx.pos, y, z, dz, vz, hw, hull_height, boxes, ramps)
+        SlideResult { x: rx.pos, z: rz.pos, vx: rx.vel, vz: rz.vel, blocked: rx.blocked || rz.blocked }
+    } else {
+        let rz = resolve_axis_z(x, y, z, dz, vz, hw, hull_height, boxes, ramps)
+        let rx = resolve_axis_x(x, y, rz.pos, dx, vx, hw, hull_height, boxes, ramps)
+        SlideResult { x: rx.pos, z: rz.pos, vx: rx.vel, vz: rz.vel, blocked: rx.blocked || rz.blocked }
+    }
+}
+
+priv fn resolve_axis_x(
+    x: f64,
+    y: f64,
+    z: f64,
+    dx: f64,
+    vx: f64,
+    hw: f64,
+    hull_height: f64,
+    boxes: [hs_sim.arena.BoxCollider],
+    ramps: [hs_sim.arena.RampCollider]
+) -> AxisResult {
+    let next_x = x + dx
+    let next_vx = vx
+    let blocked = false
+    if std.f64.abs(dx) < 1e-7 {
+        return AxisResult { pos: next_x, vel: next_vx, blocked: false }
+    }
+
+    for i in 0..boxes.len() {
+        let c = boxes[i]
+        if z + hw <= c.min_z + EPS || z - hw >= c.max_z - EPS || y + hull_height <= c.min_y + EPS || y >= c.max_y - EPS {
+            continue
+        }
+        if next_x + hw > c.min_x && next_x - hw < c.max_x {
+            if dx > 0.0 && x + hw <= c.min_x + 1.0 {
+                next_x = c.min_x - hw
+                if next_vx > 0.0 { next_vx = 0.0 }
+                blocked = true
+            } else if dx < 0.0 && x - hw >= c.max_x - 1.0 {
+                next_x = c.max_x + hw
+                if next_vx < 0.0 { next_vx = 0.0 }
+                blocked = true
+            } else {
+                let push_left = c.min_x - hw
+                let push_right = c.max_x + hw
+                if std.f64.abs(x - push_left) < std.f64.abs(x - push_right) {
+                    next_x = hs_sim.math3d.min_f64(next_x, push_left)
+                    if next_vx > 0.0 { next_vx = 0.0 }
+                } else {
+                    next_x = hs_sim.math3d.max_f64(next_x, push_right)
+                    if next_vx < 0.0 { next_vx = 0.0 }
+                }
+                blocked = true
+            }
+        }
+    }
+
+    for i in 0..ramps.len() {
+        let c = ramps[i]
+        if z + hw <= c.min_z + EPS || z - hw >= c.max_z - EPS || y + hull_height <= c.base_y + EPS || y >= c.high_y - EPS {
+            continue
+        }
+        let bounds = ramp_effective_x_bounds(c, y, z, hw)
+        if bounds.0 >= bounds.1 - EPS {
+            continue
+        }
+        if next_x + hw > bounds.0 && next_x - hw < bounds.1 {
+            if dx > 0.0 && x + hw <= bounds.0 + 2.0 {
+                next_x = bounds.0 - hw
+                if next_vx > 0.0 { next_vx = 0.0 }
+                blocked = true
+            } else if dx < 0.0 && x - hw >= bounds.1 - 2.0 {
+                next_x = bounds.1 + hw
+                if next_vx < 0.0 { next_vx = 0.0 }
+                blocked = true
+            }
+        }
+    }
+
+    AxisResult { pos: next_x, vel: next_vx, blocked }
+}
+
+priv fn resolve_axis_z(
+    x: f64,
+    y: f64,
+    z: f64,
+    dz: f64,
+    vz: f64,
+    hw: f64,
+    hull_height: f64,
+    boxes: [hs_sim.arena.BoxCollider],
+    ramps: [hs_sim.arena.RampCollider]
+) -> AxisResult {
+    let next_z = z + dz
+    let next_vz = vz
+    let blocked = false
+    if std.f64.abs(dz) < 1e-7 {
+        return AxisResult { pos: next_z, vel: next_vz, blocked: false }
+    }
+
+    for i in 0..boxes.len() {
+        let c = boxes[i]
+        if x + hw <= c.min_x + EPS || x - hw >= c.max_x - EPS || y + hull_height <= c.min_y + EPS || y >= c.max_y - EPS {
+            continue
+        }
+        if next_z + hw > c.min_z && next_z - hw < c.max_z {
+            if dz > 0.0 && z + hw <= c.min_z + 1.0 {
+                next_z = c.min_z - hw
+                if next_vz > 0.0 { next_vz = 0.0 }
+                blocked = true
+            } else if dz < 0.0 && z - hw >= c.max_z - 1.0 {
+                next_z = c.max_z + hw
+                if next_vz < 0.0 { next_vz = 0.0 }
+                blocked = true
+            } else {
+                let push_back = c.min_z - hw
+                let push_front = c.max_z + hw
+                if std.f64.abs(z - push_back) < std.f64.abs(z - push_front) {
+                    next_z = hs_sim.math3d.min_f64(next_z, push_back)
+                    if next_vz > 0.0 { next_vz = 0.0 }
+                } else {
+                    next_z = hs_sim.math3d.max_f64(next_z, push_front)
+                    if next_vz < 0.0 { next_vz = 0.0 }
+                }
+                blocked = true
+            }
+        }
+    }
+
+    for i in 0..ramps.len() {
+        let c = ramps[i]
+        if x + hw <= c.min_x + EPS || x - hw >= c.max_x - EPS || y + hull_height <= c.base_y + EPS || y >= c.high_y - EPS {
+            continue
+        }
+        let bounds = ramp_effective_z_bounds(c, y, x, hw)
+        if bounds.0 >= bounds.1 - EPS {
+            continue
+        }
+        if next_z + hw > bounds.0 && next_z - hw < bounds.1 {
+            if dz > 0.0 && z + hw <= bounds.0 + 2.0 {
+                next_z = bounds.0 - hw
+                if next_vz > 0.0 { next_vz = 0.0 }
+                blocked = true
+            } else if dz < 0.0 && z - hw >= bounds.1 - 2.0 {
+                next_z = bounds.1 + hw
+                if next_vz < 0.0 { next_vz = 0.0 }
+                blocked = true
+            }
+        }
+    }
+
+    AxisResult { pos: next_z, vel: next_vz, blocked }
+}
+
+priv fn overlaps_xz_box(c: hs_sim.arena.BoxCollider, x: f64, z: f64, hw: f64) -> bool {
+    x + hw > c.min_x + EPS && x - hw < c.max_x - EPS && z + hw > c.min_z + EPS && z - hw < c.max_z - EPS
+}
+
+priv fn overlaps_xz_ramp(c: hs_sim.arena.RampCollider, x: f64, z: f64, hw: f64) -> bool {
+    x + hw > c.min_x + EPS && x - hw < c.max_x - EPS && z + hw > c.min_z + EPS && z - hw < c.max_z - EPS
+}
+
+priv fn resolve_floor_collision(
+    x: f64,
+    prev_y: f64,
+    next_y: f64,
+    z: f64,
+    hw: f64,
+    hull_height: f64,
+    boxes: [hs_sim.arena.BoxCollider],
+    ramps: [hs_sim.arena.RampCollider]
+) -> Option<f64> {
+    let best: Option<f64> = .None
+    for i in 0..boxes.len() {
+        let c = boxes[i]
+        if !overlaps_xz_box(c, x, z, hw) { continue }
+        if next_y + hull_height <= c.min_y + EPS { continue }
+        if next_y <= c.max_y && prev_y >= c.max_y - 4.0 {
+            best = match best {
+                .Some(b) => if c.max_y > b { .Some(c.max_y) } else { .Some(b) },
+                .None => .Some(c.max_y),
+            }
+        }
+    }
+    for i in 0..ramps.len() {
+        let c = ramps[i]
+        if !overlaps_xz_ramp(c, x, z, hw) { continue }
+        let top_y = ramp_surface_y_at_overlap(c, x, z, hw)
+        if next_y + hull_height <= c.base_y + EPS { continue }
+        if next_y <= top_y && prev_y >= top_y - 4.0 {
+            best = match best {
+                .Some(b) => if top_y > b { .Some(top_y) } else { .Some(b) },
+                .None => .Some(top_y),
+            }
+        }
+    }
+    best
+}
+
+priv fn resolve_ceiling_collision(
+    x: f64,
+    prev_y: f64,
+    next_y: f64,
+    z: f64,
+    hw: f64,
+    hull_height: f64,
+    boxes: [hs_sim.arena.BoxCollider],
+    ramps: [hs_sim.arena.RampCollider]
+) -> Option<f64> {
+    let lowest: Option<f64> = .None
+    let prev_top = prev_y + hull_height
+    let next_top = next_y + hull_height
+    for i in 0..boxes.len() {
+        let c = boxes[i]
+        if !overlaps_xz_box(c, x, z, hw) { continue }
+        if next_y >= c.max_y - EPS { continue }
+        if next_top > c.min_y && prev_top <= c.min_y + 4.0 {
+            lowest = match lowest {
+                .Some(b) => if c.min_y < b { .Some(c.min_y) } else { .Some(b) },
+                .None => .Some(c.min_y),
+            }
+        }
+    }
+    for i in 0..ramps.len() {
+        let c = ramps[i]
+        if !overlaps_xz_ramp(c, x, z, hw) { continue }
+        let top_y = ramp_surface_y_at_overlap(c, x, z, hw)
+        if next_y >= top_y - EPS { continue }
+        if next_top > c.base_y && prev_top <= c.base_y + 4.0 {
+            lowest = match lowest {
+                .Some(b) => if c.base_y < b { .Some(c.base_y) } else { .Some(b) },
+                .None => .Some(c.base_y),
+            }
+        }
+    }
+    lowest
+}
+
+priv fn find_highest_floor_below(
+    x: f64,
+    max_y: f64,
+    min_y: f64,
+    z: f64,
+    hw: f64,
+    boxes: [hs_sim.arena.BoxCollider],
+    ramps: [hs_sim.arena.RampCollider]
+) -> Option<f64> {
+    let best: Option<f64> = .None
+    for i in 0..boxes.len() {
+        let c = boxes[i]
+        if !overlaps_xz_box(c, x, z, hw) { continue }
+        let top_y = c.max_y
+        if top_y <= max_y && top_y >= min_y {
+            best = match best {
+                .Some(b) => if top_y > b { .Some(top_y) } else { .Some(b) },
+                .None => .Some(top_y),
+            }
+        }
+    }
+    for i in 0..ramps.len() {
+        let c = ramps[i]
+        if !overlaps_xz_ramp(c, x, z, hw) { continue }
+        let top_y = ramp_surface_y_at_overlap(c, x, z, hw)
+        if top_y <= max_y && top_y >= min_y {
+            best = match best {
+                .Some(b) => if top_y > b { .Some(top_y) } else { .Some(b) },
+                .None => .Some(top_y),
+            }
+        }
+    }
+    best
+}
+
+priv fn can_stand_at(
+    x: f64,
+    y: f64,
+    z: f64,
+    hw: f64,
+    boxes: [hs_sim.arena.BoxCollider],
+    ramps: [hs_sim.arena.RampCollider]
+) -> bool {
+    let stand_top = y + hs_sim.tf2.PLAYER_STAND_HEIGHT
+    let crouch_top = y + hs_sim.tf2.PLAYER_CROUCH_HEIGHT
+    for i in 0..boxes.len() {
+        let c = boxes[i]
+        if !overlaps_xz_box(c, x, z, hw) { continue }
+        if c.max_y <= y + 0.5 { continue }
+        if c.min_y < stand_top - EPS && c.max_y > crouch_top - 1.0 {
+            return false
+        }
+    }
+    for i in 0..ramps.len() {
+        let c = ramps[i]
+        if !overlaps_xz_ramp(c, x, z, hw) { continue }
+        let top_y = ramp_surface_y_at_overlap(c, x, z, hw)
+        if top_y <= y + 0.5 { continue }
+        if c.base_y < stand_top - EPS && top_y > crouch_top - 1.0 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn overlaps_any(
+    x: f64,
+    y: f64,
+    z: f64,
+    hw: f64,
+    hull_height: f64,
+    boxes: [hs_sim.arena.BoxCollider],
+    ramps: [hs_sim.arena.RampCollider]
+) -> bool {
+    for i in 0..boxes.len() {
+        let c = boxes[i]
+        if !overlaps_xz_box(c, x, z, hw) { continue }
+        if y + hull_height > c.min_y + EPS && y < c.max_y - EPS {
+            return true
+        }
+    }
+    for i in 0..ramps.len() {
+        let c = ramps[i]
+        if !overlaps_xz_ramp(c, x, z, hw) { continue }
+        let surf_y = ramp_surface_y_at_overlap(c, x, z, hw)
+        if y + hull_height > c.base_y + EPS && y < surf_y - EPS {
+            return true
+        }
+    }
+    false
+}
+
+pub fn ramp_surface_y_at_overlap(
+    r: hs_sim.arena.RampCollider,
+    x: f64,
+    z: f64,
+    hw: f64
+) -> f64 {
+    let t = match r.uphill_dir {
+        hs_sim.arena.RampDir.PosX => {
+            let sample_x = hs_sim.math3d.min_f64(x + hw, r.max_x)
+            (sample_x - r.min_x) / hs_sim.math3d.max_f64(1e-5, r.max_x - r.min_x)
+        }
+        hs_sim.arena.RampDir.NegX => {
+            let sample_x = hs_sim.math3d.max_f64(x - hw, r.min_x)
+            (r.max_x - sample_x) / hs_sim.math3d.max_f64(1e-5, r.max_x - r.min_x)
+        }
+        hs_sim.arena.RampDir.PosZ => {
+            let sample_z = hs_sim.math3d.min_f64(z + hw, r.max_z)
+            (sample_z - r.min_z) / hs_sim.math3d.max_f64(1e-5, r.max_z - r.min_z)
+        }
+        hs_sim.arena.RampDir.NegZ => {
+            let sample_z = hs_sim.math3d.max_f64(z - hw, r.min_z)
+            (r.max_z - sample_z) / hs_sim.math3d.max_f64(1e-5, r.max_z - r.min_z)
+        }
+    }
+    let clamped_t = hs_sim.math3d.clamp_f64(t, 0.0, 1.0)
+    r.low_y + (r.high_y - r.low_y) * clamped_t
+}
+
+priv fn ramp_effective_x_bounds(
+    r: hs_sim.arena.RampCollider,
+    y: f64,
+    z: f64,
+    hw: f64
+) -> (f64, f64) {
+    match r.uphill_dir {
+        hs_sim.arena.RampDir.PosX => {
+            let span_y = hs_sim.math3d.max_f64(1e-5, r.high_y - r.low_y)
+            let t = hs_sim.math3d.clamp_f64((y - r.low_y) / span_y, 0.0, 1.0)
+            let slope_x = r.min_x + t * (r.max_x - r.min_x)
+            (slope_x, r.max_x)
+        }
+        hs_sim.arena.RampDir.NegX => {
+            let span_y = hs_sim.math3d.max_f64(1e-5, r.high_y - r.low_y)
+            let t = hs_sim.math3d.clamp_f64((y - r.low_y) / span_y, 0.0, 1.0)
+            let slope_x = r.max_x - t * (r.max_x - r.min_x)
+            (r.min_x, slope_x)
+        }
+        _ => {
+            let surf_y = ramp_surface_y_at_overlap(r, (r.min_x + r.max_x) * 0.5, z, hw)
+            if y >= surf_y - EPS { (0.0, 0.0) } else { (r.min_x, r.max_x) }
+        }
+    }
+}
+
+priv fn ramp_effective_z_bounds(
+    r: hs_sim.arena.RampCollider,
+    y: f64,
+    x: f64,
+    hw: f64
+) -> (f64, f64) {
+    match r.uphill_dir {
+        hs_sim.arena.RampDir.PosZ => {
+            let span_y = hs_sim.math3d.max_f64(1e-5, r.high_y - r.low_y)
+            let t = hs_sim.math3d.clamp_f64((y - r.low_y) / span_y, 0.0, 1.0)
+            let slope_z = r.min_z + t * (r.max_z - r.min_z)
+            (slope_z, r.max_z)
+        }
+        hs_sim.arena.RampDir.NegZ => {
+            let span_y = hs_sim.math3d.max_f64(1e-5, r.high_y - r.low_y)
+            let t = hs_sim.math3d.clamp_f64((y - r.low_y) / span_y, 0.0, 1.0)
+            let slope_z = r.max_z - t * (r.max_z - r.min_z)
+            (r.min_z, slope_z)
+        }
+        _ => {
+            let surf_y = ramp_surface_y_at_overlap(r, x, (r.min_z + r.max_z) * 0.5, hw)
+            if y >= surf_y - EPS { (0.0, 0.0) } else { (r.min_z, r.max_z) }
+        }
+    }
+}

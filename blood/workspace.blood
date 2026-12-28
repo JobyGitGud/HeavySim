@@ -1,0 +1,3 @@
+Workspace {
+    members: ["sim", "render", "client", "api", "tools/hs_pack", "tools/hs_build"]
+}

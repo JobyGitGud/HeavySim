@@ -1,0 +1,49 @@
+Package {
+    name: "hs_client"
+    deps: [
+        Dep { name: "hs_sim", source: .Path { path: "../sim" }, allow_ffi: true }
+        Dep { name: "hs_render", source: .Path { path: "../render" }, allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "blood_alloc",
+            "blood_free",
+            "client_alloc",
+            "client_free",
+            "client_init",
+            "client_destroy",
+            "client_load_asset",
+            "client_set_viewport",
+            "client_set_input",
+            "client_mouse_delta",
+            "client_set_settings_json",
+            "client_start_run",
+            "client_pause",
+            "client_resume",
+            "client_return_menu",
+            "client_step_frame",
+            "client_camera_f32_ptr",
+            "client_camera_f32_len",
+            "client_draw_cmds_ptr",
+            "client_draw_cmds_u32_len",
+            "client_instance_mats_ptr",
+            "client_instance_mats_f32_len",
+            "client_instance_params_ptr",
+            "client_instance_params_f32_len",
+            "client_skin_mats_ptr",
+            "client_skin_mats_f32_len",
+            "client_billboard_verts_ptr",
+            "client_billboard_verts_f32_len",
+            "client_billboard_indices_ptr",
+            "client_billboard_indices_u32_len",
+            "client_hud_json_ptr",
+            "client_hud_json_len",
+            "client_audio_json_ptr",
+            "client_audio_json_len",
+            "client_run_submit_json_ptr",
+            "client_run_submit_json_len",
+            "client_debug_json_ptr",
+            "client_debug_json_len",
+        ]
+    }
+}

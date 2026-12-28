@@ -1,0 +1,274 @@
+namespace hs_api
+
+pub const SESSION_COOKIE_NAME: str = "hs_session"
+pub const GUEST_COOKIE_NAME: str = "hs_guest"
+pub const OAUTH_STATE_COOKIE_NAME: str = "hs_oauth_state"
+
+pub const SESSION_MAX_AGE_SEC: u64 = 2592000u64
+pub const GUEST_MAX_AGE_SEC: u64 = 31536000u64
+pub const OAUTH_STATE_MAX_AGE_SEC: u64 = 600u64
+
+pub const MAX_API_BODY_BYTES: i64 = 32768i64
+pub const MAX_JSON_BODY_BYTES: u64 = 65536u64
+
+pub const DUMMY_PASSWORD_HASH: str = r#"pbkdf2_sha256$100000$0102030405060708090a0b0c0d0e0f10$0000000000000000000000000000000000000000000000000000000000000000"#
+
+pub struct CookieSpec {
+    pub name: str
+    pub value: str
+    pub max_age_sec: u64
+    pub http_only: bool
+}
+
+pub struct MutationBlock {
+    pub status: u64
+    pub error: str
+}
+
+pub fn security_headers_list() -> Vec<HeaderPair> {
+    [
+        HeaderPair { name: "Strict-Transport-Security", value: "max-age=31536000; includeSubDomains" },
+        HeaderPair { name: "X-Content-Type-Options", value: "nosniff" },
+        HeaderPair { name: "X-Frame-Options", value: "DENY" },
+        HeaderPair { name: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+        HeaderPair { name: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=(), payment=(), usb=()" },
+        HeaderPair { name: "Cross-Origin-Opener-Policy", value: "same-origin-allow-popups" },
+    ]
+}
+
+pub fn apply_security_headers(move headers: Vec<HeaderPair>) -> Vec<HeaderPair> {
+    let out = move headers
+    let sec = security_headers_list()
+    for item in sec {
+        let want_lower = ascii_lower(item.name)
+        let exists = for existing in out {
+            if ascii_lower(existing.name) == want_lower {
+                break true
+            }
+        } else {
+            false
+        }
+        if !exists {
+            out.push(HeaderPair { name: item.name.clone(), value: item.value.clone() })
+        }
+    }
+    out
+}
+
+pub fn is_allowed_origin(origin: str, request_origin: str) -> bool {
+    if origin == request_origin {
+        return true
+    }
+    let parsed = try { std.url.parse(origin)? } catch { std.Malformed { .. } => return false }
+    let host = ascii_lower(parsed.host)
+    if parsed.scheme == "https" {
+        if host == "playheavysim.com" || host == "www.playheavysim.com" {
+            return true
+        }
+        if host == "heavysim.pages.dev" || host.ends_with(".heavysim.pages.dev") {
+            return true
+        }
+    }
+    if parsed.scheme == "http" && (host == "127.0.0.1" || host == "localhost") {
+        return true
+    }
+    false
+}
+
+pub fn check_mutation_security(req: HttpRequest) -> Option<MutationBlock> {
+    if req.method == "GET" || req.method == "HEAD" || req.method == "OPTIONS" {
+        return .None
+    }
+    if req_header(req, "content-length") is .Some(cl_str) {
+        let trimmed = cl_str.trim()
+        let parsed = try { std.num.parse_f64(trimmed)? } catch { std.Malformed { .. } => -1.0 }
+        if std.f64.is_finite(parsed) && parsed > MAX_API_BODY_BYTES.to_f64() {
+            return .Some(MutationBlock { status: 413u64, error: "Request payload too large." })
+        }
+    }
+    if req_header(req, "sec-fetch-site") is .Some(site) {
+        if ascii_lower(site) == "cross-site" {
+            return .Some(MutationBlock { status: 403u64, error: "Cross-site requests are not allowed." })
+        }
+    }
+    if req_header(req, "origin") is .Some(origin_hdr) {
+        if !origin_hdr.is_empty() {
+            if !is_allowed_origin(origin_hdr, req.origin) {
+                return .Some(MutationBlock { status: 403u64, error: "Invalid request origin." })
+            }
+            return .None
+        }
+    }
+    if req_header(req, "referer") is .Some(ref_hdr) {
+        if !ref_hdr.is_empty() {
+            let ref_url = try { std.url.parse(ref_hdr)? } catch {
+                std.Malformed { .. } => return .Some(MutationBlock { status: 403u64, error: "Invalid request referer." })
+            }
+            if !is_allowed_origin(ref_url.origin(), req.origin) {
+                return .Some(MutationBlock { status: 403u64, error: "Invalid request referer." })
+            }
+        }
+    }
+    .None
+}
+
+pub fn parse_cookies_header(header: str) -> Map<str, str> {
+    let result: Map<str, str> = Map.new()
+    if header.is_empty() {
+        return result
+    }
+    let parts = header.split(";")
+    for piece in parts {
+        let trimmed = piece.trim()
+        let eq = try { trimmed.find("=")? } catch { NotFound => 0u64 }
+        if eq == 0u64 {
+            continue
+        }
+        let key = trimmed[0u64..eq].trim()
+        if key.is_empty() {
+            continue
+        }
+        let raw_val = trimmed[eq + 1u64..trimmed.len()].trim()
+        let decoded = ""
+        let ok = try {
+            std.url.decode_component(raw_val, mut decoded)?
+            true
+        } catch {
+            std.Malformed { .. } => false
+        }
+        if ok {
+            result.insert(move key, move decoded)
+        } else {
+            result.insert(move key, move raw_val)
+        }
+    }
+    result
+}
+
+pub fn parse_request_cookies(req: HttpRequest) -> Map<str, str> {
+    match req_header(req, "cookie") {
+        .Some(h) => parse_cookies_header(h),
+        .None => Map.new(),
+    }
+}
+
+pub fn build_cookie_header(spec: CookieSpec, scheme: str, host: str) -> str {
+    let host_lower = ascii_lower(host)
+    let domain_part = if host_lower == "playheavysim.com" || host_lower.ends_with(".playheavysim.com") {
+        "; Domain=.playheavysim.com"
+    } else {
+        ""
+    }
+    let secure_part = if scheme == "https" { "; Secure" } else { "" }
+    let http_only_part = if spec.http_only { "; HttpOnly" } else { "" }
+    let encoded = ""
+    std.url.encode_component(mut encoded, spec.value)
+    "${spec.name}=$encoded; Path=/; Max-Age=${spec.max_age_sec}; SameSite=Lax$domain_part$secure_part$http_only_part"
+}
+
+pub fn client_ip_hash_input(req: HttpRequest) -> str {
+    let raw_ip = ""
+    if req_header(req, "cf-connecting-ip") is .Some(ip) {
+        if !ip.is_empty() {
+            raw_ip = ip
+        }
+    }
+    if raw_ip.is_empty() {
+        if req_header(req, "x-forwarded-for") is .Some(xff) {
+            let parts = xff.split(",")
+            if parts.len() > 0u64 {
+                let first = parts[0u64].trim()
+                if !first.is_empty() {
+                    raw_ip = first
+                }
+            }
+        }
+    }
+    if raw_ip.is_empty() {
+        raw_ip = "local-dev"
+    }
+    let salt = if req.env.ip_hash_salt.is_empty() { "heavysim_ip_v1" } else { req.env.ip_hash_salt.clone() }
+    "$salt:$raw_ip"
+}
+
+pub fn json_response(status: u64, body_json: str, extra_headers: Vec<HeaderPair>) -> HttpResponse {
+    let headers: Vec<HeaderPair> = []
+    for h in extra_headers {
+        headers.push(HeaderPair { name: h.name.clone(), value: h.value.clone() })
+    }
+    headers.push(HeaderPair { name: "Content-Type", value: "application/json; charset=utf-8" })
+    headers.push(HeaderPair { name: "Cache-Control", value: "no-store" })
+    let secured = apply_security_headers(move headers)
+    HttpResponse { status, headers: secured, body: body_json.clone(), has_body: true }
+}
+
+pub fn error_response(status: u64, message: str, extra_headers: Vec<HeaderPair>) -> HttpResponse {
+    let w = std.json.Writer.new()
+    w.object { mut w =>
+        w.field_str("error", message)
+    }
+    json_response(status, w.finish(), extra_headers)
+}
+
+pub fn redirect_response(location: str, cookies: Vec<str>) -> HttpResponse {
+    let headers: Vec<HeaderPair> = [
+        HeaderPair { name: "Location", value: location.clone() },
+        HeaderPair { name: "Cache-Control", value: "no-store" },
+    ]
+    for c in cookies {
+        headers.push(HeaderPair { name: "Set-Cookie", value: c.clone() })
+    }
+    let secured = apply_security_headers(move headers)
+    HttpResponse { status: 302u64, headers: secured, body: "", has_body: false }
+}
+
+pub fn build_redirect_target(origin: str, return_to: str, params: Vec<HeaderPair>) -> str {
+    let base_url = try { std.url.resolve(origin, return_to)? } catch {
+        std.Malformed { .. } => {
+            let fallback = "$origin/#leaderboard"
+            try { std.url.parse(fallback)? } catch { std.Malformed { .. } => return "$origin/#leaderboard" }
+        }
+    }
+    let query_str = match base_url.query {
+        .Some(q) => q.clone(),
+        .None => "",
+    }
+    for p in params {
+        if !query_str.is_empty() {
+            query_str.push("&")
+        }
+        std.url.push_query(mut query_str, p.name, p.value)
+    }
+    let frag = match base_url.fragment {
+        .Some(f) => "#$f",
+        .None => "",
+    }
+    let q_part = if query_str.is_empty() { "" } else { "?$query_str" }
+    "${base_url.origin()}${base_url.path}$q_part$frag"
+}
+
+pub fn encode_form_body(params: Vec<HeaderPair>) -> str {
+    let out = ""
+    for p in params {
+        if !out.is_empty() {
+            out.push("&")
+        }
+        std.url.push_query(mut out, p.name, p.value)
+    }
+    out
+}
+
+pub fn rate_limit_sql(table: str) -> str {
+    if table == "run_sessions" {
+        return "SELECT COUNT(*) AS cnt FROM run_sessions WHERE ip_hash = ? AND created_at > ?"
+    }
+    "SELECT COUNT(*) AS cnt FROM runs WHERE ip_hash = ? AND created_at > ?"
+}
+
+pub fn sliding_window_select_sql() -> str {
+    "SELECT COUNT(*) AS cnt FROM security_events WHERE bucket = ? AND key_hash = ? AND created_at > ?"
+}
+
+pub fn security_event_insert_sql() -> str {
+    "INSERT INTO security_events (bucket, key_hash, created_at) VALUES (?, ?, ?)"
+}

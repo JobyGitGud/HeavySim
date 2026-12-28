@@ -1,0 +1,158 @@
+namespace hs_pack
+
+@derive(std.Json)
+pub struct ManifestEntry {
+    pub name: str
+    pub hsbin: str
+    pub bytes: u64
+    pub meshes: u32
+    pub materials: u32
+    pub textures: u32
+    pub joints: u32
+    pub clips: u32
+    pub nodes: u32
+    pub flags: u32
+    pub texture_paths: Vec<str>
+}
+
+@derive(std.Json)
+pub struct PackManifest {
+    pub version: u32
+    pub asset_count: u64
+    pub assets: Vec<ManifestEntry>
+}
+
+priv fn push_f32_le(mut out: std.bytes.Bytes, v: f32) {
+    out.push_u32_le(f32_to_bits(v))
+}
+
+priv fn push_i32_le(mut out: std.bytes.Bytes, v: i32) {
+    out.push_u32_le(v.to_u32())
+}
+
+priv fn push_pad4(mut out: std.bytes.Bytes) {
+    let rem = out.len() % 4u64
+    if rem != 0u64 {
+        let pad = 4u64 - rem
+        for _ in 0u64..pad {
+            out.push_byte(0u8)
+        }
+    }
+}
+
+priv fn push_str_padded(mut out: std.bytes.Bytes, text: str) {
+    out.push_u32_le(text.len().to_u32())
+    out.push_str(text)
+    push_pad4(mut out)
+}
+
+pub fn encode_hsbin(asset: PackedAsset) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(4096u64)
+
+    out.push_u32_le(HSBN_MAGIC)
+    out.push_u32_le(HSBN_VERSION)
+    out.push_u32_le(asset.meshes.len().to_u32())
+    out.push_u32_le(asset.materials.len().to_u32())
+    out.push_u32_le(asset.textures.len().to_u32())
+    out.push_u32_le(asset.joint_count)
+    out.push_u32_le(asset.clips.len().to_u32())
+    out.push_u32_le(asset.nodes.len().to_u32())
+    out.push_u32_le(asset.flags)
+    out.push_u32_le(0u32)
+    out.push_u32_le(0u32)
+    out.push_u32_le(0u32)
+
+    for tex in asset.textures {
+        push_str_padded(mut out, tex.path)
+    }
+
+    for mat in asset.materials {
+        push_f32_le(mut out, mat.base_color[0u64])
+        push_f32_le(mut out, mat.base_color[1u64])
+        push_f32_le(mut out, mat.base_color[2u64])
+        push_f32_le(mut out, mat.base_color[3u64])
+        push_f32_le(mut out, mat.emissive[0u64])
+        push_f32_le(mut out, mat.emissive[1u64])
+        push_f32_le(mut out, mat.emissive[2u64])
+        push_f32_le(mut out, mat.metallic)
+        push_f32_le(mut out, mat.roughness)
+        push_i32_le(mut out, mat.albedo_tex)
+        push_i32_le(mut out, mat.normal_tex)
+        push_i32_le(mut out, mat.mr_tex)
+        out.push_u32_le(mat.flags)
+        push_f32_le(mut out, mat.uv_scale[0u64])
+        push_f32_le(mut out, mat.uv_scale[1u64])
+        push_f32_le(mut out, mat.uv_offset[0u64])
+        push_f32_le(mut out, mat.uv_offset[1u64])
+        out.push_u32_le(0u32)
+    }
+
+    for mesh in asset.meshes {
+        out.push_u32_le(mesh.material_idx)
+        out.push_u32_le(mesh.node_idx)
+        out.push_u32_le(mesh.vertex_count)
+        out.push_u32_le(mesh.index_count)
+        out.push_u32_le(mesh.vertex_stride_f32)
+        push_f32_le(mut out, mesh.bounds_min[0u64])
+        push_f32_le(mut out, mesh.bounds_min[1u64])
+        push_f32_le(mut out, mesh.bounds_min[2u64])
+        push_f32_le(mut out, mesh.bounds_max[0u64])
+        push_f32_le(mut out, mesh.bounds_max[1u64])
+        push_f32_le(mut out, mesh.bounds_max[2u64])
+        for v in mesh.vertices {
+            push_f32_le(mut out, v)
+        }
+        for idx in mesh.indices {
+            out.push_u32_le(idx)
+        }
+    }
+
+    for node in asset.nodes {
+        push_i32_le(mut out, node.parent_idx)
+        push_i32_le(mut out, node.joint_idx)
+        out.push_u32_le(node.name_hash)
+        out.push_u32_le(node.flags)
+        push_f32_le(mut out, node.rest_pos[0u64])
+        push_f32_le(mut out, node.rest_pos[1u64])
+        push_f32_le(mut out, node.rest_pos[2u64])
+        push_f32_le(mut out, node.rest_rot[0u64])
+        push_f32_le(mut out, node.rest_rot[1u64])
+        push_f32_le(mut out, node.rest_rot[2u64])
+        push_f32_le(mut out, node.rest_rot[3u64])
+        push_f32_le(mut out, node.rest_scale[0u64])
+        push_f32_le(mut out, node.rest_scale[1u64])
+        push_f32_le(mut out, node.rest_scale[2u64])
+        for m in node.inv_bind {
+            push_f32_le(mut out, m)
+        }
+    }
+
+    for clip in asset.clips {
+        push_str_padded(mut out, clip.name)
+        push_f32_le(mut out, clip.duration_sec)
+        out.push_u32_le(clip.channels.len().to_u32())
+        for ch in clip.channels {
+            out.push_u32_le(ch.node_idx)
+            out.push_u32_le(ch.target_path)
+            out.push_u32_le(ch.times.len().to_u32())
+            for t in ch.times {
+                push_f32_le(mut out, t)
+            }
+            for fv in ch.values {
+                push_f32_le(mut out, fv)
+            }
+        }
+    }
+
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn encode_manifest_json(move entries: Vec<ManifestEntry>) -> str {
+    let manifest = PackManifest {
+        version: HSBN_VERSION,
+        asset_count: entries.len(),
+        assets: move entries,
+    }
+    let raw = std.json.encode(manifest)
+    std.json.format_pretty(raw) ?? raw
+}

@@ -1,0 +1,264 @@
+namespace hs_pack
+
+priv fn assert_near_f32(a: f32, b: f32, eps: f32) {
+    let d = if a > b { a - b } else { b - a }
+    assert d <= eps
+}
+
+test "fnv1a_32 deterministic hash" {
+    assert fnv1a_32("BarrelCluster") == fnv1a_32("BarrelCluster")
+    assert fnv1a_32("BarrelCluster") != fnv1a_32("MatHeatTip")
+    assert fnv1a_32("pelvis") != fnv1a_32("chest")
+}
+
+test "meshopt filters produce valid unit vectors and floats" {
+    let oct = Vec.filled<u8>(4u64, 0u8)
+    oct[0u64] = 0u8
+    oct[1u64] = 0u8
+    oct[2u64] = 127u8
+    oct[3u64] = 0u8
+    apply_filter_octahedral(mut oct, 1u64, 4u64)?
+    assert oct[0u64].to_i8() == 0i8
+    assert oct[1u64].to_i8() == 0i8
+    assert oct[2u64].to_i8() == 127i8
+
+    let quat = Vec.filled<u8>(8u64, 0u8)
+    quat[6u64] = 0xffu8
+    quat[7u64] = 0x7fu8
+    apply_filter_quaternion(mut quat, 1u64, 8u64)?
+    let w_lo = quat[6u64].to_u16()
+    let w_hi = quat[7u64].to_u16()
+    let qw = (w_lo | (w_hi << 8u16)).to_i16()
+    assert qw == 32767i16
+
+    let exp_buf = Vec.filled<u8>(4u64, 0u8)
+    let raw_word: u32 = (254u32 << 24u32) | 4u32
+    exp_buf[0u64] = (raw_word & 255u32).to_u8()
+    exp_buf[1u64] = ((raw_word >> 8u32) & 255u32).to_u8()
+    exp_buf[2u64] = ((raw_word >> 16u32) & 255u32).to_u8()
+    exp_buf[3u64] = ((raw_word >> 24u32) & 255u32).to_u8()
+    apply_filter_exponential(mut exp_buf, 1u64, 4u64)?
+    let out_bits = exp_buf[0u64].to_u32()
+        | (exp_buf[1u64].to_u32() << 8u32)
+        | (exp_buf[2u64].to_u32() << 16u32)
+        | (exp_buf[3u64].to_u32() << 24u32)
+    assert_near_f32(f32_from_bits(out_bits), 1.0f32, 1e-5f32)
+}
+
+test "meshopt rejects invalid headers" {
+    let bad = Vec.filled<u8>(40u64, 0u8)
+    let v_failed = try {
+        let _ = decode_vertex_buffer(bad.view_of(), 1u64, 4u64)?
+        false
+    } catch {
+        PackError.MeshoptFailed { .. } => true
+        PackError.InvalidGlb { .. } | PackError.UnsupportedFormat { .. } => false
+    }
+    assert v_failed
+
+    let i_failed = try {
+        let _ = decode_index_buffer(bad.view_of(), 3u64)?
+        false
+    } catch {
+        PackError.MeshoptFailed { .. } => true
+        PackError.InvalidGlb { .. } | PackError.UnsupportedFormat { .. } => false
+    }
+    assert i_failed
+}
+
+test "pack and validate all shipped GLB assets" {
+    provide { std.sys.Host } {
+        let models_dir = if std.sys.Fs.exists("../../../public/models")? {
+            "../../../public/models"
+        } else {
+            "../public/models"
+        }
+        let dir_entries = std.sys.Fs.list(models_dir)?
+        let glb_count: u64 = 0u64
+        let blu_classes_seen: u64 = 0u64
+        let checked_pov = false
+        let checked_arena = false
+        let checked_crate = false
+        let checked_cabinet = false
+
+        for entry in dir_entries {
+            if !entry.name.ends_with(".glb") {
+                continue
+            }
+            glb_count = glb_count + 1u64
+            let stem = strip_glb_ext(entry.name)
+            let full_path = std.path.join(models_dir, entry.name)
+            let bytes = std.sys.Fs.read(full_path)?
+            let asset = parse_glb(bytes.view_of(), stem)?
+
+            assert asset.meshes.len() > 0u64
+            for mesh in asset.meshes {
+                assert mesh.vertex_count > 0u32
+                assert mesh.index_count > 0u32
+                assert (mesh.index_count % 3u32) == 0u32
+                assert mesh.vertex_stride_f32 == 8u32 || mesh.vertex_stride_f32 == 10u32 || mesh.vertex_stride_f32 == 16u32
+                let stride = mesh.vertex_stride_f32.to_u64()
+                assert mesh.vertices.len() == mesh.vertex_count.to_u64() * stride
+                assert mesh.indices.len() == mesh.index_count.to_u64()
+
+                for vi in 0u64..mesh.vertex_count.to_u64() {
+                    let base = vi * stride
+                    let px = mesh.vertices[base]
+                    let py = mesh.vertices[base + 1u64]
+                    let pz = mesh.vertices[base + 2u64]
+                    let nx = mesh.vertices[base + 3u64]
+                    let ny = mesh.vertices[base + 4u64]
+                    let nz = mesh.vertices[base + 5u64]
+                    let u = mesh.vertices[base + 6u64]
+                    let v = mesh.vertices[base + 7u64]
+                    assert std.f32.is_finite(px) && std.f32.is_finite(py) && std.f32.is_finite(pz)
+                    assert std.f32.is_finite(u) && std.f32.is_finite(v)
+                    let n2 = nx * nx + ny * ny + nz * nz
+                    assert n2 > 0.98f32 && n2 < 1.02f32
+                    if stride == 10u64 {
+                        let u1 = mesh.vertices[base + 8u64]
+                        let v1 = mesh.vertices[base + 9u64]
+                        assert std.f32.is_finite(u1) && std.f32.is_finite(v1)
+                    }
+                    if stride == 16u64 {
+                        let wsum = mesh.vertices[base + 12u64]
+                            + mesh.vertices[base + 13u64]
+                            + mesh.vertices[base + 14u64]
+                            + mesh.vertices[base + 15u64]
+                        assert_near_f32(wsum, 1.0f32, 0.01f32)
+                    }
+                }
+
+                for idx in mesh.indices {
+                    assert idx < mesh.vertex_count
+                }
+            }
+
+            for tex in asset.textures {
+                if !tex.data.is_empty() {
+                    assert tex.data.len() >= 12u64
+                    assert tex.data[0u64] == 82u8
+                    assert tex.data[1u64] == 73u8
+                    assert tex.data[2u64] == 70u8
+                    assert tex.data[3u64] == 70u8
+                    assert tex.data[8u64] == 87u8
+                    assert tex.data[9u64] == 69u8
+                    assert tex.data[10u64] == 66u8
+                    assert tex.data[11u64] == 80u8
+                } else {
+                    assert tex.path.ends_with(".webp")
+                }
+            }
+
+            if stem == "scout"
+                || stem == "rocket_trooper"
+                || stem == "pyro"
+                || stem == "demoman"
+                || stem == "heavy"
+                || stem == "medic"
+            {
+                blu_classes_seen = blu_classes_seen + 1u64
+                assert (asset.flags & HEADER_FLAG_SKINNED) != 0u32
+                assert asset.joint_count >= 40u32 && asset.joint_count < 64u32
+                assert asset.clips.len() == 14u64
+                for clip in asset.clips {
+                    assert std.f32.is_finite(clip.duration_sec)
+                    assert clip.channels.len() > 0u64
+                }
+                let has_upper = false
+                let has_lower = false
+                for nd in asset.nodes {
+                    if (nd.flags & NODE_FLAG_UPPER_BODY) != 0u32 { has_upper = true }
+                    if (nd.flags & NODE_FLAG_LOWER_BODY) != 0u32 { has_lower = true }
+                }
+                assert has_upper && has_lower
+            }
+
+            if stem == "minigun_pov" {
+                checked_pov = true
+                assert asset.meshes.len() == 11u64
+                assert (asset.flags & HEADER_FLAG_HAS_BARREL_CLUSTER) != 0u32
+                assert (asset.flags & HEADER_FLAG_HAS_HEAT_TIP) != 0u32
+                let barrel_nodes: u64 = 0u64
+                for nd in asset.nodes {
+                    if (nd.flags & NODE_FLAG_BARREL_CLUSTER) != 0u32 {
+                        barrel_nodes = barrel_nodes + 1u64
+                    }
+                }
+                assert barrel_nodes == 1u64
+                let heat_mats: u64 = 0u64
+                for mat in asset.materials {
+                    if (mat.flags & MAT_FLAG_HEAT_TIP) != 0u32 {
+                        heat_mats = heat_mats + 1u64
+                    }
+                }
+                assert heat_mats == 1u64
+            }
+
+            if stem == "arena_static" {
+                checked_arena = true
+                assert (asset.flags & HEADER_FLAG_HAS_LIGHTMAP_UV1) != 0u32
+                assert asset.materials.len() >= 14u64
+                assert asset.textures.len() == 2u64
+                for mesh in asset.meshes {
+                    assert mesh.vertex_stride_f32 == 10u32
+                    assert mesh.material_idx.to_u64() < asset.materials.len()
+                    assert mesh.bounds_min[0u64] >= -1024.0f32 && mesh.bounds_max[0u64] <= 1024.0f32
+                    assert mesh.bounds_min[1u64] >= -1024.0f32 && mesh.bounds_max[1u64] <= 1024.0f32
+                    assert mesh.bounds_min[2u64] >= -1024.0f32 && mesh.bounds_max[2u64] <= 1024.0f32
+                }
+            }
+
+            if stem == "heavy_ammo_crate_v2" {
+                checked_crate = true
+                assert asset.textures.len() == 6u64
+                let found_olive = false
+                let found_plate = false
+                for mat in asset.materials {
+                    if mat.name == "tf2_olive_steel" {
+                        found_olive = true
+                        assert mat.albedo_tex >= 0i32 && mat.normal_tex >= 0i32 && mat.mr_tex >= 0i32
+                    }
+                    if mat.name == "crate_stencil_plate" {
+                        found_plate = true
+                        assert mat.albedo_tex >= 0i32 && mat.normal_tex >= 0i32 && mat.mr_tex >= 0i32
+                    }
+                }
+                assert found_olive && found_plate
+            }
+
+            if stem == "field_med_cabinet" {
+                checked_cabinet = true
+                assert asset.textures.len() == 6u64
+                let found_enamel = false
+                let found_placard = false
+                for mat in asset.materials {
+                    if mat.name == "med_cabinet_enamel" {
+                        found_enamel = true
+                        assert mat.albedo_tex >= 0i32 && mat.normal_tex >= 0i32 && mat.mr_tex >= 0i32
+                    }
+                    if mat.name == "med_placard_plate" {
+                        found_placard = true
+                        assert mat.albedo_tex >= 0i32 && mat.normal_tex >= 0i32 && mat.mr_tex >= 0i32
+                    }
+                }
+                assert found_enamel && found_placard
+            }
+
+            let bin = encode_hsbin(asset)
+            assert bin.len() >= 48u64
+            assert (bin.len() % 4u64) == 0u64
+            assert bin[0u64] == 72u8
+            assert bin[1u64] == 83u8
+            assert bin[2u64] == 66u8
+            assert bin[3u64] == 78u8
+        }
+
+        assert glb_count == 16u64
+        assert blu_classes_seen == 6u64
+        assert checked_pov
+        assert checked_arena
+        assert checked_crate
+        assert checked_cabinet
+    }
+}

@@ -1,0 +1,306 @@
+namespace hs_render
+
+pub const SHELL_POOL_SIZE: u64 = 24u64
+pub const SHELL_GRAVITY: f32 = 6.8f32
+
+pub const VM_REST_X: f32 = 0.135f32
+pub const VM_REST_Y: f32 = -0.292f32
+pub const VM_REST_Z: f32 = -0.44f32
+pub const VM_REST_PITCH: f32 = 0.012f32
+pub const VM_REST_YAW: f32 = 0.145f32
+pub const VM_REST_ROLL: f32 = -0.015f32
+
+@derive(Copy, Eq, Show)
+pub enum MinigunPhase {
+    Idle
+    SpinningUp
+    SpunUp
+    Firing
+    SpinningDown
+}
+
+@derive(Copy)
+pub struct CameraState {
+    pub prev_eye: Vec3
+    pub curr_eye: Vec3
+    pub pitch: f32
+    pub yaw: f32
+    pub trauma: f32
+    pub elapsed_sec: f32
+    pub screen_shake: bool
+    pub fov_desired_deg: f32
+    pub aspect: f32
+    pub near: f32
+    pub far: f32
+}
+
+pub struct CameraMatrices {
+    pub eye: Vec3
+    pub view: Mat4
+    pub proj: Mat4
+    pub view_proj: Mat4
+    pub vfov_deg: f32
+    pub shake_pitch: f32
+    pub shake_yaw: f32
+    pub shake_roll: f32
+}
+
+@derive(Copy)
+pub struct ShellCasing {
+    pub pos: Vec3
+    pub vel: Vec3
+    pub rot: Vec3
+    pub rot_vel: Vec3
+    pub age: f32
+    pub max_age: f32
+    pub active: bool
+}
+
+pub struct PovMinigunState {
+    pub bob_phase: f32
+    pub bob_strength: f32
+    pub fire_heat: f32
+    pub kick_offset_z: f32
+    pub kick_pitch: f32
+    pub rumble_time: f32
+    pub rumble_amt: f32
+    pub idle_time: f32
+    pub rng_state: u32
+    pub shell_cursor: u64
+    pub shells: Vec<ShellCasing>
+}
+
+@derive(Copy)
+pub struct PovMinigunInput {
+    pub dt: f32
+    pub phase: MinigunPhase
+    pub spin_progress: f32
+    pub barrel_angle: f32
+    pub muzzle_flash_alpha: f32
+    pub move_speed_ratio: f32
+    pub is_grounded: bool
+    pub did_fire_volley: bool
+    pub viewmodel_fov_deg: f32
+    pub aspect: f32
+}
+
+pub struct PovMinigunTransform {
+    pub root_matrix: Mat4
+    pub barrel_angle: f32
+    pub heat_tip_emissive: f32
+    pub muzzle_flash_alpha: f32
+    pub viewmodel_proj: Mat4
+    pub active_shells: u32
+}
+
+@overflow(wrap)
+pub fn hash_1d(n: i32) -> f32 {
+    let x = n * 374761393i32
+    let x2 = (x ^ (x >> 13i32)) * 1274126177i32
+    let u = (x2 ^ (x2 >> 16i32)).to_u32()
+    (u.to_f64() / 2147483648.0f64 - 1.0f64).to_f32()
+}
+
+pub fn smooth_noise_1d(t: f32, seed: i32) -> f32 {
+    let fl = std.f32.floor(t)
+    let i = fl.to_i32()
+    let f = t - fl
+    let u = f * f * (3.0f32 - 2.0f32 * f)
+    let a = hash_1d(i + seed * 1013i32)
+    let b = hash_1d(i + 1i32 + seed * 1013i32)
+    a + (b - a) * u
+}
+
+pub fn evaluate_camera(cam: CameraState, alpha: f32) -> CameraMatrices {
+    let a = clamp_f32(alpha, 0.0f32, 1.0f32)
+    let eye = cam.prev_eye.lerp(cam.curr_eye, a)
+    let shake_pitch: f32 = 0.0f32
+    let shake_yaw: f32 = 0.0f32
+    let shake_roll: f32 = 0.0f32
+    if cam.screen_shake && cam.trauma > 0.001f32 {
+        let clamped_trauma = clamp_f32(cam.trauma, 0.0f32, 1.0f32)
+        let shake = clamped_trauma * clamped_trauma
+        let t = cam.elapsed_sec * 24.0f32
+        shake_pitch = smooth_noise_1d(t, 1i32) * 0.026f32 * shake
+        shake_yaw = smooth_noise_1d(t, 2i32) * 0.018f32 * shake
+        shake_roll = smooth_noise_1d(t, 3i32) * 0.03f32 * shake
+    }
+    let vfov_deg = source_hor_plus_vfov_deg(clamp_f32(cam.fov_desired_deg, 50.0f32, 130.0f32))
+    let vfov_rad = (vfov_deg * std.f32.PI) / 180.0f32
+    let proj = Mat4.perspective_rh(vfov_rad, cam.aspect, cam.near, cam.far)
+    let cam_rot = Quat.from_euler_yxz(cam.pitch + shake_pitch, cam.yaw + shake_yaw, shake_roll)
+    let view = Mat4.view_from_eye_quat(eye, cam_rot)
+    let view_proj = proj.mul(view)
+    CameraMatrices {
+        eye,
+        view,
+        proj,
+        view_proj,
+        vfov_deg,
+        shake_pitch,
+        shake_yaw,
+        shake_roll,
+    }
+}
+
+@overflow(wrap)
+priv fn next_rand_unit(mut rng: u32) -> f32 {
+    rng = rng * 1664525u32 + 1013904223u32
+    ((rng >> 8u32).to_f32()) / 16777216.0f32
+}
+
+pub fn PovMinigunState.new() -> PovMinigunState {
+    let empty_shell = ShellCasing {
+        pos: Vec3.zero(),
+        vel: Vec3.zero(),
+        rot: Vec3.zero(),
+        rot_vel: Vec3.zero(),
+        age: 0.0f32,
+        max_age: 0.5f32,
+        active: false,
+    }
+    PovMinigunState {
+        bob_phase: 0.0f32,
+        bob_strength: 0.0f32,
+        fire_heat: 0.0f32,
+        kick_offset_z: 0.0f32,
+        kick_pitch: 0.0f32,
+        rumble_time: 0.0f32,
+        rumble_amt: 0.0f32,
+        idle_time: 0.0f32,
+        rng_state: 0x51A7C0DEu32,
+        shell_cursor: 0u64,
+        shells: Vec.filled<ShellCasing>(SHELL_POOL_SIZE, empty_shell),
+    }
+}
+
+priv fn spawn_shell_casing(mut vm: PovMinigunState, root_mat: Mat4) {
+    let idx = vm.shell_cursor
+    vm.shell_cursor = (vm.shell_cursor + 1u64) % SHELL_POOL_SIZE
+    let eject_world = root_mat.transform_point(Vec3.new(0.13f32, -0.01f32, -0.02f32))
+    let r0 = next_rand_unit(mut vm.rng_state)
+    let r1 = next_rand_unit(mut vm.rng_state)
+    let r2 = next_rand_unit(mut vm.rng_state)
+    let r3 = next_rand_unit(mut vm.rng_state)
+    let r4 = next_rand_unit(mut vm.rng_state)
+    let r5 = next_rand_unit(mut vm.rng_state)
+    let r6 = next_rand_unit(mut vm.rng_state)
+    let r7 = next_rand_unit(mut vm.rng_state)
+    let r8 = next_rand_unit(mut vm.rng_state)
+    let r9 = next_rand_unit(mut vm.rng_state)
+    vm.shells[idx] = ShellCasing {
+        pos: eject_world,
+        vel: Vec3.new(0.95f32 + r0 * 0.5f32, 0.65f32 + r1 * 0.4f32, -0.2f32 + r2 * 0.24f32),
+        rot: Vec3.new(r3 * std.f32.PI, r4 * std.f32.PI, std.f32.HALF_PI + (r5 - 0.5f32) * 0.6f32),
+        rot_vel: Vec3.new((r6 - 0.5f32) * 28.0f32, (r7 - 0.5f32) * 12.0f32, (r8 - 0.5f32) * 28.0f32),
+        age: 0.0f32,
+        max_age: 0.42f32 + r9 * 0.18f32,
+        active: true,
+    }
+}
+
+pub fn PovMinigunState.step(mut vm: PovMinigunState, input: PovMinigunInput) -> PovMinigunTransform {
+    let safe_dt = clamp_f32(input.dt, 0.0f32, 0.1f32)
+    let spin = clamp_f32(input.spin_progress, 0.0f32, 1.0f32)
+
+    let target_bob = if input.is_grounded { clamp_f32(input.move_speed_ratio, 0.0f32, 1.0f32) } else { 0.0f32 }
+    vm.bob_strength = vm.bob_strength + (target_bob - vm.bob_strength) * (1.0f32 - std.f32.exp(-10.0f32 * safe_dt))
+    vm.bob_phase = vm.bob_phase + safe_dt * (6.6f32 + vm.bob_strength * 2.4f32)
+    let rev_damp = 1.0f32 - 0.55f32 * spin
+    let bob_amt = vm.bob_strength * rev_damp
+    let bob_x = std.f32.cos(vm.bob_phase) * 0.008f32 * bob_amt
+    let bob_y = abs_f32(std.f32.sin(vm.bob_phase)) * 0.0065f32 * bob_amt
+    let bob_roll = std.f32.cos(vm.bob_phase) * 0.008f32 * bob_amt
+
+    vm.idle_time = vm.idle_time + safe_dt
+    let breathe = std.f32.sin(vm.idle_time * 1.5f32) * 0.0014f32 * (1.0f32 - vm.bob_strength)
+
+    let spin_smooth = spin * spin * (3.0f32 - 2.0f32 * spin)
+    let target_rumble = match input.phase {
+        MinigunPhase.Firing => 1.0f32,
+        MinigunPhase.SpunUp => 0.28f32,
+        _ => spin * 0.14f32,
+    }
+    vm.rumble_amt = vm.rumble_amt + (target_rumble - vm.rumble_amt) * (1.0f32 - std.f32.exp(-14.0f32 * safe_dt))
+    vm.rumble_time = vm.rumble_time + safe_dt * (40.0f32 + 34.0f32 * spin)
+    let rt = vm.rumble_time
+    let rumble_x = (std.f32.sin(rt * 1.31f32) + std.f32.sin(rt * 2.73f32) * 0.5f32) * 0.0018f32 * vm.rumble_amt
+    let rumble_y = (std.f32.cos(rt * 1.87f32) + std.f32.sin(rt * 3.11f32) * 0.5f32) * 0.0018f32 * vm.rumble_amt
+    let rumble_roll = std.f32.sin(rt * 2.29f32) * 0.004f32 * vm.rumble_amt
+
+    if input.phase == MinigunPhase.Firing {
+        vm.fire_heat = clamp_f32(vm.fire_heat + safe_dt * 0.45f32, 0.0f32, 1.0f32)
+    } else {
+        vm.fire_heat = clamp_f32(vm.fire_heat - safe_dt * 0.6f32, 0.0f32, 1.0f32)
+    }
+
+    if input.did_fire_volley {
+        if vm.kick_offset_z < 0.011f32 { vm.kick_offset_z = 0.011f32 }
+        if vm.kick_pitch < 0.008f32 { vm.kick_pitch = 0.008f32 }
+    }
+    let kick_decay = std.f32.exp(-24.0f32 * safe_dt)
+    vm.kick_offset_z = vm.kick_offset_z * kick_decay
+    vm.kick_pitch = vm.kick_pitch * kick_decay
+    let sustained_push = vm.rumble_amt * 0.0055f32
+
+    let root_pos = Vec3.new(
+        VM_REST_X - spin_smooth * 0.018f32 + bob_x + rumble_x,
+        VM_REST_Y + spin_smooth * 0.022f32 - bob_y + rumble_y + breathe,
+        VM_REST_Z - spin_smooth * 0.015f32 + vm.kick_offset_z + sustained_push,
+    )
+    let root_rot = Quat.from_euler_xyz(
+        VM_REST_PITCH - spin_smooth * 0.02f32 + vm.kick_pitch + rumble_y * 0.5f32 + breathe * 0.7f32,
+        VM_REST_YAW - spin_smooth * 0.018f32,
+        VM_REST_ROLL + spin_smooth * 0.015f32 + rumble_roll + bob_roll,
+    )
+    let root_matrix = Mat4.from_trs(root_pos, root_rot, Vec3.one())
+
+    if input.did_fire_volley {
+        spawn_shell_casing(mut vm, root_matrix)
+    }
+
+    let active_shells: u32 = 0u32
+    for i in 0u64..SHELL_POOL_SIZE {
+        if !vm.shells[i].active {
+            continue
+        }
+        let sh = vm.shells[i]
+        sh.age = sh.age + safe_dt
+        if sh.age >= sh.max_age {
+            sh.active = false
+            vm.shells[i] = sh
+            continue
+        }
+        sh.vel = Vec3.new(sh.vel.x, sh.vel.y - SHELL_GRAVITY * safe_dt, sh.vel.z)
+        sh.pos = sh.pos.add(sh.vel.scale(safe_dt))
+        sh.rot = sh.rot.add(sh.rot_vel.scale(safe_dt))
+        vm.shells[i] = sh
+        active_shells = active_shells + 1u32
+    }
+
+    let vm_vfov_deg = source_hor_plus_vfov_deg(clamp_f32(input.viewmodel_fov_deg, 54.0f32, 90.0f32))
+    let vm_proj = Mat4.perspective_rh((vm_vfov_deg * std.f32.PI) / 180.0f32, input.aspect, 0.04f32, 12.0f32)
+
+    PovMinigunTransform {
+        root_matrix,
+        barrel_angle: input.barrel_angle,
+        heat_tip_emissive: vm.fire_heat * 2.1f32,
+        muzzle_flash_alpha: clamp_f32(input.muzzle_flash_alpha, 0.0f32, 1.0f32),
+        viewmodel_proj: vm_proj,
+        active_shells,
+    }
+}
+
+pub fn PovMinigunState.shell_matrices(vm: PovMinigunState) -> Vec<Mat4> {
+    let out = Vec.with_capacity<Mat4>(SHELL_POOL_SIZE)
+    for i in 0u64..SHELL_POOL_SIZE {
+        let sh = vm.shells[i]
+        if sh.active {
+            let q = Quat.from_euler_xyz(sh.rot.x, sh.rot.y, sh.rot.z)
+            out.push(Mat4.from_trs(sh.pos, q, Vec3.one()))
+        } else {
+            out.push(Mat4.zero())
+        }
+    }
+    out
+}

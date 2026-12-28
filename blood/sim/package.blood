@@ -1,0 +1,14 @@
+Package {
+    name: "hs_sim"
+    caps: []
+    ffi: Ffi {
+        symbols: [
+            "hs_sim_abi_version"
+            "hs_sim_minigun_damage"
+            "hs_sim_vertical_fov"
+            "hs_sim_snap_refresh_hz"
+            "hs_sim_wave_enemy_count"
+            "hs_sim_smoke_checksum"
+        ]
+    }
+}

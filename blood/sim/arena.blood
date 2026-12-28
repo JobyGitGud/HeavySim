@@ -1,0 +1,711 @@
+namespace hs_sim.arena
+
+@derive(Copy, Eq)
+pub enum RampDir {
+    PosX
+    NegX
+    PosZ
+    NegZ
+}
+
+@derive(Copy)
+pub struct BoxCollider {
+    pub min_x: f64
+    pub max_x: f64
+    pub min_y: f64
+    pub max_y: f64
+    pub min_z: f64
+    pub max_z: f64
+    pub tag_id: u32
+}
+
+pub struct RampCollider {
+    pub min_x: f64
+    pub max_x: f64
+    pub min_z: f64
+    pub max_z: f64
+    pub base_y: f64
+    pub low_y: f64
+    pub high_y: f64
+    pub uphill_dir: RampDir
+    pub slope_nx: f64
+    pub slope_ny: f64
+    pub slope_nz: f64
+    pub slope_d: f64
+    pub tag_id: u32
+}
+
+@derive(Copy)
+pub struct SpawnPoint {
+    pub x: f64
+    pub y: f64
+    pub z: f64
+    pub facing_yaw: f64
+}
+
+pub struct MedkitSlot {
+    pub id: u32
+    pub x: f64
+    pub y: f64
+    pub z: f64
+    pub available: bool
+    pub cooldown_remaining: f64
+    pub bob_y: f64
+    pub spin_yaw: f64
+    pub ring_scale: f64
+    pub ring_opacity: f64
+}
+
+@derive(Copy)
+pub struct RayHit {
+    pub dist: f64
+    pub point: hs_sim.math3d.Vec3
+    pub normal: hs_sim.math3d.Vec3
+}
+
+pub struct ArenaData {
+    pub boxes: Vec<BoxCollider>
+    pub ramps: Vec<RampCollider>
+    pub player_spawn: SpawnPoint
+    pub enemy_spawns: Vec<SpawnPoint>
+    pub medkits: Vec<MedkitSlot>
+    pub cp_emblem_intensity: f64
+}
+
+pub const SUPPLY_CRATE_MIN_X: f64 = -28.61
+pub const SUPPLY_CRATE_MAX_X: f64 = 28.61
+pub const SUPPLY_CRATE_MIN_Y: f64 = 0.0
+pub const SUPPLY_CRATE_MAX_Y: f64 = 35.01
+pub const SUPPLY_CRATE_MIN_Z: f64 = -17.43
+pub const SUPPLY_CRATE_MAX_Z: f64 = 17.01
+
+pub const MED_CABINET_MIN_X: f64 = -27.4
+pub const MED_CABINET_MAX_X: f64 = 27.4
+pub const MED_CABINET_MIN_Y: f64 = 0.0
+pub const MED_CABINET_MAX_Y: f64 = 84.51
+pub const MED_CABINET_MIN_Z: f64 = -14.17
+pub const MED_CABINET_MAX_Z: f64 = 16.27
+
+pub fn make_box(
+    min_x: f64,
+    max_x: f64,
+    min_y: f64,
+    max_y: f64,
+    min_z: f64,
+    max_z: f64,
+    tag_id: u32
+) -> BoxCollider {
+    BoxCollider { min_x, max_x, min_y, max_y, min_z, max_z, tag_id }
+}
+
+pub fn make_ramp(
+    min_x: f64,
+    max_x: f64,
+    min_z: f64,
+    max_z: f64,
+    base_y: f64,
+    low_y: f64,
+    high_y: f64,
+    uphill_dir: RampDir,
+    tag_id: u32
+) -> RampCollider {
+    let rise = high_y - low_y
+    let plane: (f64, f64, f64, f64) = match uphill_dir {
+        RampDir.PosX => {
+            let run = hs_sim.math3d.max_f64(0.001, max_x - min_x)
+            let slope = rise / run
+            let inv = 1.0 / std.f64.sqrt(slope * slope + 1.0)
+            let nx = -slope * inv
+            let ny = inv
+            (nx, ny, 0.0, nx * min_x + ny * low_y)
+        }
+        RampDir.NegX => {
+            let run = hs_sim.math3d.max_f64(0.001, max_x - min_x)
+            let slope = rise / run
+            let inv = 1.0 / std.f64.sqrt(slope * slope + 1.0)
+            let nx = slope * inv
+            let ny = inv
+            (nx, ny, 0.0, nx * max_x + ny * low_y)
+        }
+        RampDir.PosZ => {
+            let run = hs_sim.math3d.max_f64(0.001, max_z - min_z)
+            let slope = rise / run
+            let inv = 1.0 / std.f64.sqrt(slope * slope + 1.0)
+            let nz = -slope * inv
+            let ny = inv
+            (0.0, ny, nz, nz * min_z + ny * low_y)
+        }
+        RampDir.NegZ => {
+            let run = hs_sim.math3d.max_f64(0.001, max_z - min_z)
+            let slope = rise / run
+            let inv = 1.0 / std.f64.sqrt(slope * slope + 1.0)
+            let nz = slope * inv
+            let ny = inv
+            (0.0, ny, nz, nz * max_z + ny * low_y)
+        }
+    }
+    RampCollider {
+        min_x,
+        max_x,
+        min_z,
+        max_z,
+        base_y,
+        low_y,
+        high_y,
+        uphill_dir,
+        slope_nx: plane.0,
+        slope_ny: plane.1,
+        slope_nz: plane.2,
+        slope_d: plane.3,
+        tag_id,
+    }
+}
+
+pub fn build_rotated_prop_collider(
+    px: f64,
+    py: f64,
+    pz: f64,
+    rot_y: f64,
+    l_min_x: f64,
+    l_max_x: f64,
+    l_min_y: f64,
+    l_max_y: f64,
+    l_min_z: f64,
+    l_max_z: f64,
+    tag_id: u32
+) -> BoxCollider {
+    let cos_r = std.f64.cos(rot_y)
+    let sin_r = std.f64.sin(rot_y)
+    let xs: [f64; 2] = [l_min_x, l_max_x]
+    let zs: [f64; 2] = [l_min_z, l_max_z]
+    let min_x = 1e30
+    let max_x = -1e30
+    let min_z = 1e30
+    let max_z = -1e30
+    for i in 0..2u64 {
+        let lx = xs[i]
+        for j in 0..2u64 {
+            let lz = zs[j]
+            let wx = px + lx * cos_r + lz * sin_r
+            let wz = pz - lx * sin_r + lz * cos_r
+            if wx < min_x { min_x = wx }
+            if wx > max_x { max_x = wx }
+            if wz < min_z { min_z = wz }
+            if wz > max_z { max_z = wz }
+        }
+    }
+    make_box(
+        hs_sim.math3d.round_2dp(min_x),
+        hs_sim.math3d.round_2dp(max_x),
+        py + l_min_y,
+        py + l_max_y,
+        hs_sim.math3d.round_2dp(min_z),
+        hs_sim.math3d.round_2dp(max_z),
+        tag_id
+    )
+}
+
+pub fn build_supply_crate_collider(px: f64, py: f64, pz: f64, rot_y: f64, tag_id: u32) -> BoxCollider {
+    build_rotated_prop_collider(
+        px,
+        py,
+        pz,
+        rot_y,
+        SUPPLY_CRATE_MIN_X,
+        SUPPLY_CRATE_MAX_X,
+        SUPPLY_CRATE_MIN_Y,
+        SUPPLY_CRATE_MAX_Y,
+        SUPPLY_CRATE_MIN_Z,
+        SUPPLY_CRATE_MAX_Z,
+        tag_id
+    )
+}
+
+pub fn build_med_cabinet_collider(px: f64, py: f64, pz: f64, rot_y: f64, tag_id: u32) -> BoxCollider {
+    build_rotated_prop_collider(
+        px,
+        py,
+        pz,
+        rot_y,
+        MED_CABINET_MIN_X,
+        MED_CABINET_MAX_X,
+        MED_CABINET_MIN_Y,
+        MED_CABINET_MAX_Y,
+        MED_CABINET_MIN_Z,
+        MED_CABINET_MAX_Z,
+        tag_id
+    )
+}
+
+pub fn ramp_surface_y(ramp: RampCollider, x: f64, z: f64) -> f64 {
+    let t = match ramp.uphill_dir {
+        RampDir.PosX => (x - ramp.min_x) / hs_sim.math3d.max_f64(0.001, ramp.max_x - ramp.min_x),
+        RampDir.NegX => (ramp.max_x - x) / hs_sim.math3d.max_f64(0.001, ramp.max_x - ramp.min_x),
+        RampDir.PosZ => (z - ramp.min_z) / hs_sim.math3d.max_f64(0.001, ramp.max_z - ramp.min_z),
+        RampDir.NegZ => (ramp.max_z - z) / hs_sim.math3d.max_f64(0.001, ramp.max_z - ramp.min_z),
+    }
+    ramp.low_y + hs_sim.math3d.clamp_f64(t, 0.0, 1.0) * (ramp.high_y - ramp.low_y)
+}
+
+priv fn add_bay_colliders(
+    mut boxes: Vec<BoxCollider>,
+    is_north: bool,
+    bx: f64,
+    base_tag: u32
+) {
+    let h = hs_sim.tf2.ARENA_HALF_SIZE
+    let wall_h = 360.0
+    let wall_t = 32.0
+    let bay_half_w = 100.0
+    let bay_h = 192.0
+    let bay_depth = 120.0
+    let w_min_z = if is_north { -h - wall_t } else { h }
+    let w_max_z = if is_north { -h } else { h + wall_t }
+    let b_min_x = bx - bay_half_w
+    let b_max_x = bx + bay_half_w
+    let bay_deep_z = if is_north { -h - bay_depth } else { h + bay_depth }
+    let side_min_z = if is_north { bay_deep_z } else { h + wall_t }
+    let side_max_z = if is_north { -h - wall_t } else { bay_deep_z }
+    let back_min_z = if is_north { bay_deep_z - 24.0 } else { bay_deep_z }
+    let back_max_z = if is_north { bay_deep_z } else { bay_deep_z + 24.0 }
+    let roof_min_z = if is_north { bay_deep_z - 24.0 } else { h }
+    let roof_max_z = if is_north { -h } else { bay_deep_z + 24.0 }
+
+    boxes.push(make_box(b_min_x, b_max_x, bay_h, wall_h, w_min_z, w_max_z, base_tag))
+    boxes.push(make_box(b_min_x - 24.0, b_min_x, 0.0, bay_h + 24.0, side_min_z, side_max_z, base_tag + 1u32))
+    boxes.push(make_box(b_max_x, b_max_x + 24.0, 0.0, bay_h + 24.0, side_min_z, side_max_z, base_tag + 2u32))
+    boxes.push(make_box(b_min_x - 24.0, b_max_x + 24.0, 0.0, bay_h + 24.0, back_min_z, back_max_z, base_tag + 3u32))
+    boxes.push(make_box(b_min_x - 24.0, b_max_x + 24.0, bay_h, bay_h + 24.0, roof_min_z, roof_max_z, base_tag + 4u32))
+}
+
+priv fn make_enemy_spawn(x: f64, z: f64) -> SpawnPoint {
+    SpawnPoint {
+        x,
+        y: 0.0,
+        z,
+        facing_yaw: std.f64.atan2(x, z),
+    }
+}
+
+pub fn build_saltworks_arena() -> ArenaData {
+    let boxes = Vec.with_capacity<BoxCollider>(64u64)
+    let ramps = Vec.with_capacity<RampCollider>(12u64)
+
+    boxes.push(make_box(-984.0, 984.0, -64.0, 0.0, -984.0, 984.0, 1u32))
+    boxes.push(make_box(-180.0, 180.0, 0.0, 32.0, -180.0, 180.0, 2u32))
+
+    ramps.push(make_ramp(-60.0, 60.0, -308.0, -180.0, 0.0, 0.0, 32.0, RampDir.PosZ, 101u32))
+    ramps.push(make_ramp(-60.0, 60.0, 180.0, 308.0, 0.0, 0.0, 32.0, RampDir.NegZ, 102u32))
+    ramps.push(make_ramp(180.0, 308.0, -60.0, 60.0, 0.0, 0.0, 32.0, RampDir.NegX, 103u32))
+    ramps.push(make_ramp(-308.0, -180.0, -60.0, 60.0, 0.0, 0.0, 32.0, RampDir.PosX, 104u32))
+
+    boxes.push(make_box(-210.0, 210.0, 0.0, 112.0, -660.0, -500.0, 10u32))
+    ramps.push(make_ramp(-450.0, -210.0, -640.0, -520.0, 0.0, 0.0, 112.0, RampDir.PosX, 105u32))
+    ramps.push(make_ramp(210.0, 450.0, -640.0, -520.0, 0.0, 0.0, 112.0, RampDir.NegX, 106u32))
+    boxes.push(make_box(-210.0, -70.0, 112.0, 154.0, -516.0, -500.0, 11u32))
+    boxes.push(make_box(70.0, 210.0, 112.0, 154.0, -516.0, -500.0, 12u32))
+
+    boxes.push(make_box(-210.0, 210.0, 0.0, 112.0, 500.0, 660.0, 13u32))
+    ramps.push(make_ramp(-450.0, -210.0, 520.0, 640.0, 0.0, 0.0, 112.0, RampDir.PosX, 107u32))
+    ramps.push(make_ramp(210.0, 450.0, 520.0, 640.0, 0.0, 0.0, 112.0, RampDir.NegX, 108u32))
+    boxes.push(make_box(-210.0, -70.0, 112.0, 154.0, 500.0, 516.0, 14u32))
+    boxes.push(make_box(70.0, 210.0, 112.0, 154.0, 500.0, 516.0, 15u32))
+
+    boxes.push(make_box(-445.0, -295.0, 0.0, 104.0, -294.0, -206.0, 20u32))
+    boxes.push(make_box(-501.0, -445.0, 0.0, 56.0, -290.0, -234.0, 21u32))
+    boxes.push(make_box(295.0, 445.0, 0.0, 104.0, -294.0, -206.0, 22u32))
+    boxes.push(make_box(445.0, 501.0, 0.0, 56.0, -290.0, -234.0, 23u32))
+    boxes.push(make_box(-445.0, -295.0, 0.0, 104.0, 206.0, 294.0, 24u32))
+    boxes.push(make_box(-501.0, -445.0, 0.0, 56.0, 234.0, 290.0, 25u32))
+    boxes.push(make_box(295.0, 445.0, 0.0, 104.0, 206.0, 294.0, 26u32))
+    boxes.push(make_box(445.0, 501.0, 0.0, 56.0, 234.0, 290.0, 27u32))
+
+    let h = hs_sim.tf2.ARENA_HALF_SIZE
+    let wall_h = 360.0
+    let wall_t = 32.0
+
+    boxes.push(make_box(-h - wall_t, -660.0, 0.0, wall_h, -h - wall_t, -h, 30u32))
+    boxes.push(make_box(-460.0, 460.0, 0.0, wall_h, -h - wall_t, -h, 31u32))
+    boxes.push(make_box(660.0, h + wall_t, 0.0, wall_h, -h - wall_t, -h, 32u32))
+    add_bay_colliders(mut boxes, true, -560.0, 40u32)
+    add_bay_colliders(mut boxes, true, 560.0, 45u32)
+
+    boxes.push(make_box(-h - wall_t, -660.0, 0.0, wall_h, h, h + wall_t, 33u32))
+    boxes.push(make_box(-460.0, 460.0, 0.0, wall_h, h, h + wall_t, 34u32))
+    boxes.push(make_box(660.0, h + wall_t, 0.0, wall_h, h, h + wall_t, 35u32))
+    add_bay_colliders(mut boxes, false, -560.0, 50u32)
+    add_bay_colliders(mut boxes, false, 560.0, 55u32)
+
+    boxes.push(make_box(-h - wall_t, -h, 0.0, wall_h, -h, h, 36u32))
+    boxes.push(make_box(h, h + wall_t, 0.0, wall_h, -h, h, 37u32))
+
+    boxes.push(build_supply_crate_collider(152.0, 0.0, -474.0, 0.0, 60u32))
+    boxes.push(build_supply_crate_collider(-152.0, 0.0, 474.0, std.f64.PI, 61u32))
+
+    boxes.push(build_med_cabinet_collider(525.0, 0.0, 0.0, -std.f64.PI * 0.5, 62u32))
+    boxes.push(build_med_cabinet_collider(-525.0, 0.0, 0.0, std.f64.PI * 0.5, 63u32))
+
+    let player_spawn = SpawnPoint { x: 0.0, y: 32.0, z: 120.0, facing_yaw: 0.0 }
+
+    let enemy_spawns = Vec.with_capacity<SpawnPoint>(8u64)
+    enemy_spawns.push(make_enemy_spawn(-560.0, -885.0))
+    enemy_spawns.push(make_enemy_spawn(560.0, -885.0))
+    enemy_spawns.push(make_enemy_spawn(-560.0, 885.0))
+    enemy_spawns.push(make_enemy_spawn(560.0, 885.0))
+    enemy_spawns.push(make_enemy_spawn(-610.0, -745.0))
+    enemy_spawns.push(make_enemy_spawn(610.0, -745.0))
+    enemy_spawns.push(make_enemy_spawn(-610.0, 745.0))
+    enemy_spawns.push(make_enemy_spawn(610.0, 745.0))
+
+    let medkits = Vec.with_capacity<MedkitSlot>(2u64)
+    medkits.push(MedkitSlot {
+        id: 1u32,
+        x: 620.0,
+        y: 0.0,
+        z: 0.0,
+        available: true,
+        cooldown_remaining: 0.0,
+        bob_y: 22.0,
+        spin_yaw: 0.0,
+        ring_scale: 1.0,
+        ring_opacity: 0.72,
+    })
+    medkits.push(MedkitSlot {
+        id: 2u32,
+        x: -620.0,
+        y: 0.0,
+        z: 0.0,
+        available: true,
+        cooldown_remaining: 0.0,
+        bob_y: 22.0,
+        spin_yaw: 0.0,
+        ring_scale: 1.0,
+        ring_opacity: 0.72,
+    })
+
+    ArenaData {
+        boxes,
+        ramps,
+        player_spawn,
+        enemy_spawns,
+        medkits,
+        cp_emblem_intensity: 0.16,
+    }
+}
+
+pub fn ArenaData.reset_medkits(mut arena: ArenaData) {
+    for i in 0..arena.medkits.len() {
+        arena.medkits[i].available = true
+        arena.medkits[i].cooldown_remaining = 0.0
+        arena.medkits[i].bob_y = arena.medkits[i].y + 22.0
+        arena.medkits[i].spin_yaw = 0.0
+        arena.medkits[i].ring_scale = 1.0
+        arena.medkits[i].ring_opacity = 0.72
+    }
+}
+
+pub fn ArenaData.update(mut arena: ArenaData, dt: f64, elapsed: f64) {
+    arena.cp_emblem_intensity = 0.14 + 0.06 * std.f64.sin(elapsed * 2.2)
+    for i in 0..arena.medkits.len() {
+        let phase = i.to_f64() * std.f64.PI * 0.7
+        if !arena.medkits[i].available {
+            arena.medkits[i].cooldown_remaining = arena.medkits[i].cooldown_remaining - dt
+            if arena.medkits[i].cooldown_remaining <= 0.0 {
+                arena.medkits[i].cooldown_remaining = 0.0
+                arena.medkits[i].available = true
+            }
+        }
+        if arena.medkits[i].available {
+            arena.medkits[i].spin_yaw = elapsed * 1.85 + phase
+            arena.medkits[i].bob_y = arena.medkits[i].y + 22.0 + std.f64.sin(elapsed * 2.8 + phase) * 3.5
+            arena.medkits[i].ring_scale = 1.0 + 0.045 * std.f64.sin(elapsed * 3.6 + phase)
+            arena.medkits[i].ring_opacity = 0.68 + 0.1 * std.f64.sin(elapsed * 3.6 + phase)
+        } else {
+            let frac = 1.0 - hs_sim.math3d.clamp_f64(
+                arena.medkits[i].cooldown_remaining / hs_sim.tf2.MEDKIT_RESPAWN_SEC,
+                0.0,
+                1.0
+            )
+            arena.medkits[i].ring_scale = 0.35 + 0.65 * frac
+            arena.medkits[i].ring_opacity = 0.24 + 0.42 * frac
+        }
+    }
+}
+
+pub fn ray_box(
+    origin: hs_sim.math3d.Vec3,
+    dir: hs_sim.math3d.Vec3,
+    max_dist: f64,
+    b: BoxCollider
+) -> Option<(f64, hs_sim.math3d.Vec3)> {
+    let t_min: f64 = 0.0
+    let t_max: f64 = max_dist
+    let hit_nx: f64 = 0.0
+    let hit_ny: f64 = 0.0
+    let hit_nz: f64 = 0.0
+
+    if std.f64.abs(dir.x) < 1e-8 {
+        if origin.x < b.min_x || origin.x > b.max_x {
+            return .None
+        }
+    } else {
+        let inv = 1.0 / dir.x
+        let t1 = (b.min_x - origin.x) * inv
+        let t2 = (b.max_x - origin.x) * inv
+        let nx: f64 = -1.0
+        if t1 > t2 {
+            let tmp = t1
+            t1 = t2
+            t2 = tmp
+            nx = 1.0
+        }
+        if t1 > t_min {
+            t_min = t1
+            hit_nx = nx
+            hit_ny = 0.0
+            hit_nz = 0.0
+        }
+        if t2 < t_max {
+            t_max = t2
+        }
+        if t_min > t_max {
+            return .None
+        }
+    }
+
+    if std.f64.abs(dir.y) < 1e-8 {
+        if origin.y < b.min_y || origin.y > b.max_y {
+            return .None
+        }
+    } else {
+        let inv = 1.0 / dir.y
+        let t1 = (b.min_y - origin.y) * inv
+        let t2 = (b.max_y - origin.y) * inv
+        let ny: f64 = -1.0
+        if t1 > t2 {
+            let tmp = t1
+            t1 = t2
+            t2 = tmp
+            ny = 1.0
+        }
+        if t1 > t_min {
+            t_min = t1
+            hit_nx = 0.0
+            hit_ny = ny
+            hit_nz = 0.0
+        }
+        if t2 < t_max {
+            t_max = t2
+        }
+        if t_min > t_max {
+            return .None
+        }
+    }
+
+    if std.f64.abs(dir.z) < 1e-8 {
+        if origin.z < b.min_z || origin.z > b.max_z {
+            return .None
+        }
+    } else {
+        let inv = 1.0 / dir.z
+        let t1 = (b.min_z - origin.z) * inv
+        let t2 = (b.max_z - origin.z) * inv
+        let nz: f64 = -1.0
+        if t1 > t2 {
+            let tmp = t1
+            t1 = t2
+            t2 = tmp
+            nz = 1.0
+        }
+        if t1 > t_min {
+            t_min = t1
+            hit_nx = 0.0
+            hit_ny = 0.0
+            hit_nz = nz
+        }
+        if t2 < t_max {
+            t_max = t2
+        }
+        if t_min > t_max {
+            return .None
+        }
+    }
+
+    if t_min < 0.0 || t_min > max_dist {
+        return .None
+    }
+    .Some((t_min, hs_sim.math3d.Vec3 { x: hit_nx, y: hit_ny, z: hit_nz }))
+}
+
+@derive(Copy)
+priv struct ClipState {
+    pub t_min: f64
+    pub t_max: f64
+    pub nx: f64
+    pub ny: f64
+    pub nz: f64
+}
+
+priv fn clip_halfspace(
+    origin: hs_sim.math3d.Vec3,
+    dir: hs_sim.math3d.Vec3,
+    nx: f64,
+    ny: f64,
+    nz: f64,
+    d: f64,
+    mut st: ClipState
+) -> bool {
+    let denom = nx * dir.x + ny * dir.y + nz * dir.z
+    let dist = d - (nx * origin.x + ny * origin.y + nz * origin.z)
+    if std.f64.abs(denom) < 1e-8 {
+        return dist >= 0.0
+    }
+    let t = dist / denom
+    if denom < 0.0 {
+        if t > st.t_min {
+            st.t_min = t
+            st.nx = nx
+            st.ny = ny
+            st.nz = nz
+        }
+    } else if t < st.t_max {
+        st.t_max = t
+    }
+    st.t_min <= st.t_max
+}
+
+pub fn ray_ramp(
+    origin: hs_sim.math3d.Vec3,
+    dir: hs_sim.math3d.Vec3,
+    max_dist: f64,
+    r: RampCollider
+) -> Option<(f64, hs_sim.math3d.Vec3)> {
+    let st = ClipState {
+        t_min: 0.0,
+        t_max: max_dist,
+        nx: 0.0,
+        ny: 1.0,
+        nz: 0.0,
+    }
+    if !clip_halfspace(origin, dir, -1.0, 0.0, 0.0, -r.min_x, mut st) { return .None }
+    if !clip_halfspace(origin, dir, 1.0, 0.0, 0.0, r.max_x, mut st) { return .None }
+    if !clip_halfspace(origin, dir, 0.0, 0.0, -1.0, -r.min_z, mut st) { return .None }
+    if !clip_halfspace(origin, dir, 0.0, 0.0, 1.0, r.max_z, mut st) { return .None }
+    if !clip_halfspace(origin, dir, 0.0, -1.0, 0.0, -r.base_y, mut st) { return .None }
+    if !clip_halfspace(origin, dir, r.slope_nx, r.slope_ny, r.slope_nz, r.slope_d, mut st) { return .None }
+    if st.t_min < 0.0 || st.t_min > max_dist {
+        return .None
+    }
+    .Some((st.t_min, hs_sim.math3d.Vec3 { x: st.nx, y: st.ny, z: st.nz }))
+}
+
+pub fn raycast_world(
+    origin: hs_sim.math3d.Vec3,
+    dir: hs_sim.math3d.Vec3,
+    max_dist: f64,
+    boxes: [BoxCollider],
+    ramps: [RampCollider],
+    include_floor: bool
+) -> Option<RayHit> {
+    let best_t = max_dist
+    let found = false
+    let best_n = hs_sim.math3d.Vec3.zero()
+
+    for i in 0..boxes.len() {
+        if ray_box(origin, dir, best_t, boxes[i]) is .Some(hit) {
+            if hit.0 < best_t {
+                best_t = hit.0
+                best_n = hit.1
+                found = true
+            }
+        }
+    }
+
+    for i in 0..ramps.len() {
+        if ray_ramp(origin, dir, best_t, ramps[i]) is .Some(hit) {
+            if hit.0 < best_t {
+                best_t = hit.0
+                best_n = hit.1
+                found = true
+            }
+        }
+    }
+
+    if include_floor && dir.y < -1e-6 && origin.y > 0.0 {
+        let t_floor = -origin.y / dir.y
+        if t_floor >= 0.0 && t_floor < best_t {
+            best_t = t_floor
+            best_n = hs_sim.math3d.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+            found = true
+        }
+    }
+
+    if !found {
+        return .None
+    }
+    .Some(RayHit {
+        dist: best_t,
+        point: origin.add_scaled(dir, best_t),
+        normal: best_n,
+    })
+}
+
+pub fn raycast_cylinder(
+    origin: hs_sim.math3d.Vec3,
+    dir: hs_sim.math3d.Vec3,
+    max_dist: f64,
+    base_pos: hs_sim.math3d.Vec3,
+    radius: f64,
+    height: f64
+) -> Option<f64> {
+    let rx = origin.x - base_pos.x
+    let rz = origin.z - base_pos.z
+    let a = dir.x * dir.x + dir.z * dir.z
+    let b = 2.0 * (rx * dir.x + rz * dir.z)
+    let c = rx * rx + rz * rz - radius * radius
+
+    let t_cyl_min = -1e30
+    let t_cyl_max = 1e30
+    if a > 1e-8 {
+        let disc = b * b - 4.0 * a * c
+        if disc < 0.0 {
+            return .None
+        }
+        let s = std.f64.sqrt(disc)
+        let inv2a = 0.5 / a
+        t_cyl_min = (-b - s) * inv2a
+        t_cyl_max = (-b + s) * inv2a
+    } else if c > 0.0 {
+        return .None
+    }
+
+    let min_y = base_pos.y
+    let max_y = base_pos.y + height
+    let t_y_min = -1e30
+    let t_y_max = 1e30
+    if std.f64.abs(dir.y) > 1e-8 {
+        let inv = 1.0 / dir.y
+        let ty1 = (min_y - origin.y) * inv
+        let ty2 = (max_y - origin.y) * inv
+        if ty1 > ty2 {
+            t_y_min = ty2
+            t_y_max = ty1
+        } else {
+            t_y_min = ty1
+            t_y_max = ty2
+        }
+    } else if origin.y < min_y || origin.y > max_y {
+        return .None
+    }
+
+    let t_enter = hs_sim.math3d.max_f64(t_cyl_min, t_y_min)
+    let t_exit = hs_sim.math3d.min_f64(t_cyl_max, t_y_max)
+    if t_enter > t_exit || t_exit < 0.0 {
+        return .None
+    }
+    let t_hit = if t_enter >= 0.0 { t_enter } else { 0.0 }
+    if t_hit > max_dist {
+        return .None
+    }
+    .Some(t_hit)
+}

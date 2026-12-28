@@ -1,0 +1,450 @@
+namespace hs_api
+
+pub const MINIGUN_FIRE_INTERVAL: f64 = 0.1
+pub const MINIGUN_BULLETS_PER_SHOT: f64 = 4.0
+pub const MINIGUN_BASE_DAMAGE: f64 = 9.0
+pub const MINIGUN_MAX_RAMPUP: f64 = 1.5
+
+@derive(Copy)
+pub struct WaveCheckpoint {
+    pub wave: i64
+    pub elapsed_sec: f64
+    pub kills: i64
+    pub damage: i64
+    pub shots_fired: i64
+    pub shots_hit: i64
+}
+
+pub struct NormalizedRun {
+    pub wave: i64
+    pub kills: i64
+    pub score: i64
+    pub total_damage: i64
+    pub shots_fired: i64
+    pub shots_hit: i64
+    pub accuracy_pct: f64
+    pub best_streak: i64
+    pub duration_sec: f64
+    pub avg_dps: f64
+    pub checkpoints: Vec<WaveCheckpoint>
+}
+
+pub struct ParsedRunSubmission {
+    pub run_token: str
+    pub player_name: Option<str>
+    pub raw_wave_safe_int: bool
+    pub raw_wave: i64
+    pub raw_duration_finite: bool
+    pub raw_duration: f64
+    pub digest: Option<str>
+    pub normalized: NormalizedRun
+}
+
+pub struct AntiCheatVerdict {
+    pub trust_status: str
+    pub flag_reasons: Vec<str>
+    pub normalized: NormalizedRun
+}
+
+pub fn js_round(x: f64) -> i64 {
+    if !std.f64.is_finite(x) {
+        return 0i64
+    }
+    std.f64.floor(x + 0.5).to_i64()
+}
+
+pub fn wave_enemy_count(wave: i64) -> i64 {
+    if wave <= 1i64 {
+        return 6i64
+    }
+    if wave == 2i64 {
+        return 8i64
+    }
+    if wave == 3i64 {
+        return 10i64
+    }
+    if wave == 4i64 {
+        return 12i64
+    }
+    js_round(11.0 + (wave - 3i64).to_f64() * 2.2)
+}
+
+pub fn cumulative_wave_enemies(up_to_wave: i64) -> i64 {
+    let total = 0i64
+    let w = 1i64
+    while w <= up_to_wave {
+        total = total + wave_enemy_count(w)
+        w = w + 1i64
+    }
+    total
+}
+
+priv fn to_bounded_int(val_opt: Option<f64>, min_val: i64, max_val: i64) -> i64 {
+    let n = match val_opt {
+        .Some(v) => v,
+        .None => return min_val,
+    }
+    if !std.f64.is_finite(n) {
+        return min_val
+    }
+    let rounded = js_round(n)
+    std.num.clamp(rounded, min_val, max_val)
+}
+
+priv fn to_bounded_float(val_opt: Option<f64>, min_val: f64, max_val: f64) -> f64 {
+    let n = match val_opt {
+        .Some(v) => v,
+        .None => return min_val,
+    }
+    if !std.f64.is_finite(n) {
+        return min_val
+    }
+    std.f64.clamp(n, min_val, max_val)
+}
+
+priv fn json_num_opt(obj: std.json.Value, key: str) -> Option<f64> {
+    if obj.get_view(key) is .Some(v) {
+        if json_val_as_f64(v) is .Some(f) {
+            return .Some(f)
+        }
+        if v.as_str() is .Some(s) {
+            let trimmed = s.trim()
+            if trimmed.is_empty() {
+                return .Some(0.0)
+            }
+            let parsed = try { std.num.parse_f64(trimmed)? } catch { std.Malformed { .. } => return .None }
+            return .Some(parsed)
+        }
+        if v.as_bool() is .Some(b) {
+            return .Some(if b { 1.0 } else { 0.0 })
+        }
+        if v.is_null() {
+            return .Some(0.0)
+        }
+    }
+    .None
+}
+
+priv fn json_safe_int_field(obj: std.json.Value, key: str) -> (bool, i64) {
+    if obj.get_view(key) is .Some(v) {
+        if v.as_i64() is .Some(i) {
+            let max_safe = 9007199254740991i64
+            let min_safe = -9007199254740991i64
+            if i >= min_safe && i <= max_safe {
+                return (true, i)
+            }
+            return (false, 0i64)
+        }
+        if v.as_f64() is .Some(f) {
+            if std.f64.is_finite(f) && std.f64.floor(f) == f {
+                let max_safe = 9007199254740991.0
+                if f >= -max_safe && f <= max_safe {
+                    return (true, f.to_i64())
+                }
+            }
+        }
+    }
+    (false, 0i64)
+}
+
+priv fn sanitize_checkpoints(obj: std.json.Value) -> Vec<WaveCheckpoint> {
+    let list: Vec<WaveCheckpoint> = []
+    let raw = match obj.get_view("checkpoints") {
+        .Some(v) => v,
+        .None => return list,
+    }
+    if !raw.is_array() {
+        return list
+    }
+    let cap = std.num.min(raw.len(), 200u64)
+    for i in 0u64..cap {
+        let item = match raw.at_view(i) {
+            .Some(v) => v,
+            .None => continue,
+        }
+        if !item.is_object() {
+            continue
+        }
+        let (w_safe, w_val) = json_safe_int_field(item, "wave")
+        let cp_wave = if w_safe { w_val } else { 0i64 }
+        let elapsed_raw = to_bounded_float(json_num_opt(item, "elapsedSec"), 0.0, 86400.0)
+        let elapsed_sec = js_round(elapsed_raw * 10.0).to_f64() / 10.0
+        list.push(WaveCheckpoint {
+            wave: cp_wave,
+            elapsed_sec,
+            kills: to_bounded_int(json_num_opt(item, "kills"), 0i64, 50000i64),
+            damage: to_bounded_int(json_num_opt(item, "damage"), 0i64, 50000000i64),
+            shots_fired: to_bounded_int(json_num_opt(item, "shotsFired"), 0i64, 5000000i64),
+            shots_hit: to_bounded_int(json_num_opt(item, "shotsHit"), 0i64, 5000000i64),
+        })
+    }
+    list
+}
+
+pub fn parse_run_submission(body_json: str) -> Option<ParsedRunSubmission> {
+    if body_json.is_empty() || body_json.len() > MAX_JSON_BODY_BYTES {
+        return .None
+    }
+    let root = try { std.json.Value.parse(body_json)? } catch { std.json.Bad { .. } => return .None }
+    if !root.is_object() {
+        return .None
+    }
+    let run_token = match json_field_str(root, "runToken") {
+        .Some(t) => t,
+        .None => return .None,
+    }
+    if run_token.len() < 24u64 {
+        return .None
+    }
+    let player_name = json_field_str(root, "playerName")
+    let digest: Option<str> = match json_field_str(root, "digest") {
+        .Some(d) if !d.is_empty() => .Some(d),
+        _ => .None,
+    }
+    let (raw_wave_safe_int, raw_wave) = json_safe_int_field(root, "wave")
+    let raw_dur_opt: Option<f64> = match root.get_view("durationSec") {
+        .Some(v) => json_val_as_f64(v),
+        .None => .None,
+    }
+    let raw_duration_finite = match raw_dur_opt {
+        .Some(d) => std.f64.is_finite(d),
+        .None => false,
+    }
+    let raw_duration = match raw_dur_opt {
+        .Some(d) => d,
+        .None => -1.0,
+    }
+    let wave = to_bounded_int(json_num_opt(root, "wave"), 1i64, 500i64)
+    let kills = to_bounded_int(json_num_opt(root, "kills"), 0i64, 50000i64)
+    let score = to_bounded_int(json_num_opt(root, "score"), 0i64, 20000000i64)
+    let total_damage = to_bounded_int(json_num_opt(root, "totalDamage"), 0i64, 50000000i64)
+    let shots_fired = to_bounded_int(json_num_opt(root, "shotsFired"), 0i64, 5000000i64)
+    let shots_hit = to_bounded_int(json_num_opt(root, "shotsHit"), 0i64, 5000000i64)
+    let best_streak = to_bounded_int(json_num_opt(root, "bestStreak"), 0i64, 50000i64)
+    let dur_clamped = to_bounded_float(json_num_opt(root, "durationSec"), 0.0, 86400.0)
+    let duration_sec = js_round(dur_clamped * 10.0).to_f64() / 10.0
+    let checkpoints = sanitize_checkpoints(root)
+    let accuracy_pct = if shots_fired > 0i64 {
+        let clamped_hits = std.num.min(shots_hit, shots_fired)
+        js_round((clamped_hits.to_f64() / shots_fired.to_f64()) * 1000.0).to_f64() / 10.0
+    } else {
+        0.0
+    }
+    let avg_dps = if duration_sec > 0.5 {
+        js_round((total_damage.to_f64() / duration_sec) * 10.0).to_f64() / 10.0
+    } else {
+        0.0
+    }
+    .Some(ParsedRunSubmission {
+        run_token,
+        player_name,
+        raw_wave_safe_int,
+        raw_wave,
+        raw_duration_finite,
+        raw_duration,
+        digest,
+        normalized: NormalizedRun {
+            wave,
+            kills,
+            score,
+            total_damage,
+            shots_fired,
+            shots_hit,
+            accuracy_pct,
+            best_streak,
+            duration_sec,
+            avg_dps,
+            checkpoints,
+        },
+    })
+}
+
+pub fn canonical_run_digest_input(nonce: str, stats: NormalizedRun) -> str {
+    let cp_parts: Vec<str> = []
+    for c in stats.checkpoints {
+        let elapsed_tenths = js_round(c.elapsed_sec * 10.0)
+        cp_parts.push("${c.wave}:$elapsed_tenths:${c.kills}:${c.damage}:${c.shots_fired}:${c.shots_hit}")
+    }
+    let cp_str = std.text.join(cp_parts, "|")
+    let dur_tenths = js_round(stats.duration_sec * 10.0)
+    "hs_v1#$nonce#${stats.wave}#${stats.kills}#${stats.score}#${stats.total_damage}#${stats.shots_fired}#${stats.shots_hit}#${stats.best_streak}#$dur_tenths#$cp_str"
+}
+
+pub fn evaluate_run_anticheat(
+    sub: ParsedRunSubmission,
+    server_elapsed_sec: f64,
+    expected_digest_opt: Option<str>
+) -> AntiCheatVerdict {
+    let flags: Vec<str> = []
+    let n = sub.normalized
+
+    if !sub.raw_wave_safe_int || sub.raw_wave < 1i64 {
+        flags.push("wave_out_of_range")
+    }
+    if n.wave > 250i64 {
+        flags.push("wave_exceeds_ceiling")
+    }
+    if !sub.raw_duration_finite || sub.raw_duration < 0.0 {
+        flags.push("duration_invalid")
+    }
+    if n.shots_hit > n.shots_fired {
+        flags.push("hits_exceed_shots")
+    }
+    if n.best_streak > n.kills {
+        flags.push("streak_exceeds_kills")
+    }
+
+    let prev_wave_enemies = if n.wave > 1i64 { cumulative_wave_enemies(n.wave - 1i64) } else { 0i64 }
+    let max_wave_enemies = cumulative_wave_enemies(n.wave)
+    let min_required_kills = if n.wave > 1i64 {
+        std.f64.floor(prev_wave_enemies.to_f64() * 0.9).to_i64()
+    } else {
+        0i64
+    }
+
+    if n.kills < min_required_kills {
+        flags.push("kills_below_wave_minimum")
+    }
+    if n.kills > max_wave_enemies + 2i64 {
+        flags.push("kills_exceed_wave_maximum")
+    }
+    if n.score > n.kills * 260i64 {
+        flags.push("score_exceeds_kill_maximum")
+    }
+
+    let max_allowed_damage = std.f64.ceil(n.shots_hit.to_f64() * 14.5 + 30.0).to_i64()
+    if n.total_damage > max_allowed_damage {
+        flags.push("damage_per_hit_exceeded")
+    }
+
+    let max_volleys = 1.0 + std.f64.ceil((n.duration_sec + 0.05) / MINIGUN_FIRE_INTERVAL)
+    let max_dmg_per_volley = MINIGUN_BULLETS_PER_SHOT * MINIGUN_BASE_DAMAGE * MINIGUN_MAX_RAMPUP
+    if n.total_damage > js_round(max_volleys * max_dmg_per_volley) {
+        flags.push("damage_rate_exceeded")
+    }
+    if n.kills > 0i64 && n.total_damage < n.kills * 75i64 {
+        flags.push("damage_below_kills_minimum")
+    }
+
+    let max_allowed_shots = std.f64.ceil((n.duration_sec + 2.5) * 46.0).to_i64()
+    if n.shots_fired > max_allowed_shots {
+        flags.push("fire_rate_exceeded")
+    }
+
+    let min_wave_duration = (n.wave - 1i64).to_f64() * 3.8 + n.kills.to_f64() * 0.22
+    if n.duration_sec < min_wave_duration {
+        flags.push("duration_too_short_for_wave")
+    }
+    if n.duration_sec > server_elapsed_sec + 10.0 {
+        flags.push("client_duration_exceeds_server_clock")
+    }
+    if n.wave > 1i64 && server_elapsed_sec < (n.wave - 1i64).to_f64() * 3.6 {
+        flags.push("server_clock_too_short_for_wave")
+    }
+    if server_elapsed_sec > 21600.0 {
+        flags.push("run_session_expired")
+    }
+    if n.wave > 1i64 && n.checkpoints.len().to_i64() < n.wave - 1i64 {
+        flags.push("missing_wave_checkpoints")
+    }
+
+    let prev_elapsed = 0.0
+    let prev_kills = 0i64
+    let prev_damage = 0i64
+    let prev_shots = 0i64
+    let prev_hits = 0i64
+    for i in 0u64..n.checkpoints.len() {
+        let cp = n.checkpoints[i]
+        if cp.wave != i.to_i64() + 1i64 || cp.wave > n.wave {
+            flags.push("checkpoint_wave_mismatch")
+            break
+        }
+        if cp.elapsed_sec < prev_elapsed ||
+            cp.kills < prev_kills ||
+            cp.damage < prev_damage ||
+            cp.shots_fired < prev_shots ||
+            cp.shots_hit < prev_hits ||
+            cp.shots_hit > cp.shots_fired
+        {
+            flags.push("checkpoint_order_invalid")
+            break
+        }
+        let wave_delta_kills = cp.kills - prev_kills
+        let wave_delta_hits = cp.shots_hit - prev_hits
+        let wave_delta_dmg = cp.damage - prev_damage
+        let wave_delta_time = cp.elapsed_sec - prev_elapsed
+        let expected_wave_enemies = wave_enemy_count(cp.wave)
+        if wave_delta_kills != expected_wave_enemies {
+            flags.push("checkpoint_wave_kills_mismatch")
+            break
+        }
+        if wave_delta_dmg > std.f64.ceil(wave_delta_hits.to_f64() * 14.5 + 35.0).to_i64() {
+            flags.push("checkpoint_damage_per_hit_exceeded")
+            break
+        }
+        if cp.wave > 1i64 && wave_delta_time < 1.5 {
+            flags.push("checkpoint_wave_duration_too_short")
+            break
+        }
+        prev_elapsed = cp.elapsed_sec
+        prev_kills = cp.kills
+        prev_damage = cp.damage
+        prev_shots = cp.shots_fired
+        prev_hits = cp.shots_hit
+    }
+
+    if !n.checkpoints.is_empty() {
+        let last_cp = n.checkpoints[n.checkpoints.len() - 1u64]
+        if last_cp.kills > n.kills || last_cp.damage > n.total_damage + 5i64 || last_cp.elapsed_sec > n.duration_sec + 1.0 {
+            flags.push("checkpoint_exceeds_final_stats")
+        }
+    }
+
+    match sub.digest {
+        .None => flags.push("missing_telemetry_digest"),
+        .Some(provided) => {
+            match expected_digest_opt {
+                .Some(expected) => {
+                    if provided != expected {
+                        flags.push("telemetry_digest_mismatch")
+                    }
+                },
+                .None => flags.push("telemetry_digest_mismatch"),
+            }
+        },
+    }
+
+    let trust_status = if flags.is_empty() { "verified" } else { "flagged" }
+    AntiCheatVerdict {
+        trust_status,
+        flag_reasons: flags,
+        normalized: n.clone(),
+    }
+}
+
+pub fn encode_checkpoints_json(checkpoints: Vec<WaveCheckpoint>) -> str {
+    let w = std.json.Writer.new()
+    w.array { mut w =>
+        for cp in checkpoints {
+            w.object { mut w =>
+                w.field_i64("wave", cp.wave)
+                w.field_f64("elapsedSec", cp.elapsed_sec)
+                w.field_i64("kills", cp.kills)
+                w.field_i64("damage", cp.damage)
+                w.field_i64("shotsFired", cp.shots_fired)
+                w.field_i64("shotsHit", cp.shots_hit)
+            }
+        }
+    }
+    w.finish()
+}
+
+pub fn encode_str_array_json(items: Vec<str>) -> str {
+    let w = std.json.Writer.new()
+    w.array { mut w =>
+        for s in items {
+            w.str(s)
+        }
+    }
+    w.finish()
+}
