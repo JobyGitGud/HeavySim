@@ -217,7 +217,8 @@ test "pov minigun viewmodel transform heat tip and shell pool" {
     let xf1 = vm.step(fire_in)
     assert xf1.root_matrix.is_finite()
     assert xf1.viewmodel_proj.is_finite()
-    assert xf1.heat_tip_emissive > 0.0f32
+    assert_near(xf1.heat_tip_emissive, vm.fire_heat * 3.4f32, 1e-6f32)
+    assert_near(xf1.barrel_emissive, vm.fire_heat * vm.fire_heat * 1.35f32, 1e-6f32)
     assert xf1.active_shells == 1u32
     assert_near(xf1.barrel_angle, 1.57f32, 1e-5f32)
 
@@ -348,13 +349,16 @@ test "skeletal evaluator blending additive recoil death and scene buffers" {
         far: 4096.0f32,
     }, 1.0f32)
     fb.push_camera_billboard(Vec3.new(0.0f32, 40.0f32, -100.0f32), cam, 16.0f32, Vec4 { x: 1.0f32, y: 0.8f32, z: 0.2f32, w: 1.0f32 })
-    fb.push_world_decal(Vec3.new(0.0f32, 0.42f32, -200.0f32), Vec3.new(0.0f32, 1.0f32, 0.0f32), 94.0f32, 0.28f32, Vec4 { x: 1.0f32, y: 1.0f32, z: 1.0f32, w: 0.9f32 })
+    fb.push_surface_quad(VFX_RING, Vec3.new(0.0f32, 0.42f32, -200.0f32), Vec3.new(0.0f32, 1.0f32, 0.0f32), 94.0f32, 0.28f32, Vec4 { x: 1.0f32, y: 1.0f32, z: 1.0f32, w: 0.9f32 })
     fb.push_tracer_beam(Vec3.new(0.0f32, 60.0f32, -30.0f32), Vec3.new(0.0f32, 55.0f32, -400.0f32), cam.eye, 2.0f32, Vec4 { x: 1.0f32, y: 0.9f32, z: 0.4f32, w: 0.8f32 })
 
     assert fb.draw_count() == 2u64
     assert fb.instance_count() == 2u64
     assert fb.skin_bone_count() == 3u64
     assert fb.billboard_quad_count() == 3u64
+    assert fb.billboard_verts[3u64] == 0.0f32
+    assert fb.billboard_verts[39u64] == 8.0f32
+    assert fb.billboard_verts[75u64] == 4.0f32
 
     let vp_out = Vec.filled<f32>(16u64, 0.0f32)
     assert hs_render_version() == 1u32
@@ -437,4 +441,39 @@ test "hsbin parser supports stride 10 lightmap uv1 rigid meshes" {
     assert_near(asset.meshes[0u64].vertices[8u64], 0.125f32, 1e-6f32)
     assert_near(asset.meshes[0u64].vertices[9u64], 0.75f32, 1e-6f32)
     assert hs_render_parse_hsbin_check(bin.view_of()) == 1i32
+}
+
+test "viewmodel flash uses two stars and two forward axial flames on an independent buffer" {
+    let fb = SceneFrameBuffers.new()
+    let pov = PovMinigunTransform {
+        root_matrix: Mat4.identity(), viewmodel_proj: Mat4.identity(),
+        barrel_angle: 0.7f32, heat_tip_emissive: 3.4f32, barrel_emissive: 1.35f32,
+        muzzle_flash_alpha: 1.0f32, active_shells: 0u32,
+    }
+    fb.push_muzzle_flash(pov)
+    assert fb.billboard_verts.is_empty() && fb.billboard_indices.is_empty()
+    assert fb.vm_billboard_verts.len() == 144u64
+    assert fb.vm_billboard_indices.len() == 24u64
+    for i in 0u64..16u64 {
+        let start = i * 9u64
+        let u = if i < 8u64 { 6.0f32 } else { 10.0f32 }
+        let v = if i % 4u64 < 2u64 { 0.0f32 } else { 1.0f32 }
+        let z = if i < 8u64 { -0.56f32 } else { -0.56f32 - v * 0.2f32 }
+        assert_near(fb.vm_billboard_verts[start + 2u64], z, 1e-5f32)
+        assert fb.vm_billboard_verts[start + 3u64] == u + (if i % 4u64 == 1u64 || i % 4u64 == 2u64 { 1.0f32 } else { 0.0f32 })
+        assert fb.vm_billboard_verts[start + 4u64] == v
+    }
+    fb.clear()
+    pov.muzzle_flash_alpha = 0.0f32
+    fb.push_muzzle_flash(pov)
+    assert fb.vm_billboard_verts.is_empty() && fb.vm_billboard_indices.is_empty()
+    let bin = build_synthetic_skinned_hsbin()
+    let asset = parse_hsbin(bin.view_of())?
+    asset.materials[0u64].flags = MAT_FLAG_BARREL_CLUSTER
+    fb.push_pov_minigun(3u32, asset, pov)
+    assert fb.draw_cmds[6u64] == (DRAW_FLAG_VIEWMODEL | DRAW_FLAG_HEAT_TIP)
+    assert fb.instance_params[1u64] == 1.35f32
+    asset.materials[0u64].flags = MAT_FLAG_BARREL_CLUSTER | MAT_FLAG_HEAT_TIP
+    fb.push_pov_minigun(3u32, asset, pov)
+    assert fb.instance_params[5u64] == 3.4f32
 }

@@ -12,6 +12,9 @@ pub const MAT_FLAG_HEAT_TIP: u32 = 1u32
 pub const MAT_FLAG_ALPHA_BLEND: u32 = 2u32
 pub const MAT_FLAG_DOUBLE_SIDED: u32 = 4u32
 pub const MAT_FLAG_BARREL_CLUSTER: u32 = 8u32
+pub const MAT_FLAG_DECAL: u32 = 16u32
+pub const MAT_FLAG_NO_SHADOW: u32 = 32u32
+pub const MAT_FLAG_HAS_ORM_AO: u32 = 64u32
 
 pub const NODE_FLAG_BARREL_CLUSTER: u32 = 1u32
 pub const NODE_FLAG_MUZZLE: u32 = 2u32

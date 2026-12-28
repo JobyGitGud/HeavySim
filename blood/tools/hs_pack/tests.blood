@@ -70,6 +70,8 @@ test "pack and validate all shipped GLB assets" {
     provide { std.sys.Host } {
         let models_dir = if std.sys.Fs.exists("../../../public/models")? {
             "../../../public/models"
+        } else if std.sys.Fs.exists("../../public/models")? {
+            "../../public/models"
         } else {
             "../public/models"
         }
@@ -193,12 +195,17 @@ test "pack and validate all shipped GLB assets" {
                     }
                 }
                 assert heat_mats == 1u64
+                for mesh in asset.meshes {
+                    let flags = asset.materials[mesh.material_idx.to_u64()].flags
+                    let rotating = has_barrel_cluster_ancestor(asset.nodes, mesh.node_idx.to_i32())
+                    assert ((flags & MAT_FLAG_BARREL_CLUSTER) != 0u32) == rotating
+                }
             }
 
             if stem == "arena_static" {
                 checked_arena = true
                 assert (asset.flags & HEADER_FLAG_HAS_LIGHTMAP_UV1) != 0u32
-                assert asset.materials.len() >= 14u64
+                assert asset.materials.len() == 17u64
                 assert asset.textures.len() == 2u64
                 for mesh in asset.meshes {
                     assert mesh.vertex_stride_f32 == 10u32
@@ -206,7 +213,20 @@ test "pack and validate all shipped GLB assets" {
                     assert mesh.bounds_min[0u64] >= -1024.0f32 && mesh.bounds_max[0u64] <= 1024.0f32
                     assert mesh.bounds_min[1u64] >= -1024.0f32 && mesh.bounds_max[1u64] <= 1024.0f32
                     assert mesh.bounds_min[2u64] >= -1024.0f32 && mesh.bounds_max[2u64] <= 1024.0f32
+                    let name = asset.nodes[mesh.node_idx.to_u64()].name
+                    if name == "static-concrete" {
+                        assert mesh.bounds_max[1u64] > 0.0f32 && mesh.bounds_max[1u64] < 0.24f32
+                    }
+                    if name == "static-lockerFront" || name == "static-exitSign" {
+                        assert mesh.vertices[1u64] > mesh.vertices[11u64]
+                        assert mesh.vertices[7u64] == 0.0f32 && mesh.vertices[17u64] == 1.0f32
+                    }
                 }
+                append_arena(mut asset)
+                let generated: Vec<str> = []
+                bind_maps(mut asset, models_dir, mut generated)?
+                check_pbr_asset(asset)
+                check_arena(asset)?
             }
 
             if stem == "heavy_ammo_crate_v2" {
@@ -260,5 +280,144 @@ test "pack and validate all shipped GLB assets" {
         assert checked_arena
         assert checked_crate
         assert checked_cabinet
+    }
+}
+
+priv fn mesh_point(mesh: PackedMesh, index: u32, offset: u64) -> hs_sim.math3d.Vec3 {
+    let at = index.to_u64() * 8u64 + offset
+    point(mesh.vertices[at].to_f64(), mesh.vertices[at + 1u64].to_f64(), mesh.vertices[at + 2u64].to_f64())
+}
+
+priv fn check_pbr_asset(asset: PackedAsset) {
+    for mat in asset.materials {
+        assert mat.albedo_tex >= 0i32 && mat.normal_tex >= 0i32 && mat.mr_tex >= 0i32
+        assert mat.mr_tex.to_u64() < asset.textures.len()
+        let path = asset.textures[mat.albedo_tex.to_u64()].path
+        assert path.contains("_albedo.")
+        assert asset.textures[mat.normal_tex.to_u64()].path.contains("_normal.")
+        if path.starts_with("textures/decals/") {
+            assert mat.flags == OVERLAY
+            assert asset.textures[mat.mr_tex.to_u64()].path.ends_with("_roughness.webp")
+        } else {
+            assert (mat.flags & MAT_FLAG_HAS_ORM_AO) != 0u32
+            assert asset.textures[mat.mr_tex.to_u64()].path.contains("_orm.")
+        }
+    }
+    for mesh in asset.meshes {
+        if mesh.vertex_stride_f32 == 10u32 { continue }
+        assert mesh.vertex_stride_f32 == 8u32
+        assert mesh.node_idx.to_u64() < asset.nodes.len()
+        assert mesh.vertices.len() == mesh.vertex_count.to_u64() * 8u64
+        assert mesh.indices.len() == mesh.index_count.to_u64()
+        for i in 0u64..(mesh.indices.len() / 3u64) {
+            let first = mesh.indices[i * 3u64]
+            let a = mesh_point(mesh, first, 0u64)
+            let b = mesh_point(mesh, mesh.indices[i * 3u64 + 1u64], 0u64)
+            let c = mesh_point(mesh, mesh.indices[i * 3u64 + 2u64], 0u64)
+            let normal = mesh_point(mesh, first, 3u64)
+            assert std.f64.abs(normal.length_sq() - 1.0) < 0.0001
+            assert b.sub(a).cross(c.sub(a)).dot(normal) > 0.0
+        }
+    }
+}
+
+priv fn check_arena(asset: PackedAsset) fails { hs_render.HsbinError } {
+    let marks = 0u32
+    let strips = 0u32
+    let emblem_seen = false
+    for mesh in asset.meshes {
+        if mesh.vertex_stride_f32 != 8u32 { continue }
+        let name = asset.materials[mesh.material_idx.to_u64()].name
+        let flags = asset.materials[mesh.material_idx.to_u64()].flags
+        if name != "darkSteel" { assert (flags & MAT_FLAG_NO_SHADOW) != 0u32 }
+        if name == "cp_emblem" {
+            assert (flags & OVERLAY) == OVERLAY
+            assert mesh.index_count == 144u32 && mesh.vertex_count == 49u32
+            assert mesh.bounds_min[1u64] == 32.35f32 && mesh.bounds_max[0u64] == 108.0f32
+            emblem_seen = true
+        } else if name == "contact_ao" {
+            assert (flags & OVERLAY) == OVERLAY
+            strips = mesh.index_count / 6u32
+        } else if name == "arena_crater" || name == "wall_scorch" || name == "wall_stencil" {
+            marks = marks + mesh.index_count / 6u32
+            if name == "arena_crater" { assert_near_f32(mesh.bounds_min[1u64], 0.67f32, 1e-5f32) }
+            if name == "wall_stencil" { assert mesh.bounds_min[2u64] == -499.75f32 }
+        }
+    }
+    assert emblem_seen && marks == 9u32 && strips == 38u32
+    let bin = encode_hsbin(asset)
+    let parsed = hs_render.parse_hsbin(bin.view_of())?
+    assert parsed.meshes.len() == asset.meshes.len()
+}
+
+test "procedural slots round trip as rigid PBR meshes" {
+    provide { std.sys.Host } {
+        let extras: Vec<str> = ["medkit_3d", "shell_3d", "bullet_decal_a", "bullet_decal_b"]
+        let generated: Vec<str> = []
+        for name in extras {
+            let asset = procedural_asset(name)
+            bind_maps(mut asset, ".", mut generated)?
+            check_pbr_asset(asset)
+            let bin = encode_hsbin(asset)
+            let decoded = hs_render.parse_hsbin(bin.view_of())?
+            assert decoded.meshes.len() == asset.meshes.len()
+            if name == "medkit_3d" {
+                assert decoded.meshes.len() == 3u64
+                assert decoded.meshes[0u64].bounds_max[0u64] == 15.0f32
+                assert decoded.meshes[1u64].bounds_max[1u64] == 13.8f32
+                assert decoded.meshes[2u64].bounds_min[2u64] == -10.7f32
+            } else if name == "shell_3d" {
+                assert decoded.materials[0u64].metallic == 0.88f32 && decoded.materials[0u64].roughness == 0.24f32
+                assert decoded.meshes[0u64].bounds_max[1u64] == 0.024f32
+                assert decoded.meshes[0u64].bounds_min[1u64] == -0.017f32
+            } else {
+                assert decoded.meshes[0u64].vertices[5u64] == 1.0f32
+                assert decoded.meshes[0u64].bounds_min[0u64] == -0.5f32
+                assert decoded.meshes[0u64].bounds_max[1u64] == 0.5f32
+                assert decoded.textures[0u64].contains("_b_albedo") == (name == "bullet_decal_b")
+            }
+        }
+    }
+}
+
+test "RGBA PNG chunks and stored zlib data round trip across block boundaries" {
+    let raw = Vec.filled<u8>(256u64 * 1025u64, 0u8)
+    raw[1024u64] = 179u8
+    let png = rgba_png(256u64, 256u64, raw.view_of())
+    assert std.bytes.load_u64_be(png.view_of(), 0u64) == 0x89504e470d0a1a0au64
+    assert png[24u64] == 8u8 && png[25u64] == 6u8
+    let offset = 8u64
+    for _ in 0u64..3u64 {
+        let size = std.bytes.load_u32_be(png.view_of(), offset).to_u64()
+        let end = offset + 8u64 + size
+        assert std.hash.crc32(png.view_range(offset + 4u64, end)) == std.bytes.load_u32_be(png.view_of(), end)
+        offset = end + 4u64
+    }
+    assert offset == png.len()
+    assert png[43u64] == 0u8 && png[44u64] == 255u8 && png[45u64] == 255u8
+    let end = 41u64 + std.bytes.load_u32_be(png.view_of(), 33u64).to_u64()
+    let decoded = std.compress.deflate.inflate_zlib(png.view_range(41u64, end), std.compress.deflate.Options.default())?
+    assert decoded == raw
+}
+
+test "arena WebP selection requires the complete sibling triplet" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("hs_pack_tiles")?
+        let ok = try {
+            let models = tmp.join("models")?
+            std.sys.Fs.make_dir_all(models)?
+            std.sys.Fs.make_dir_all(tmp.join("textures/arena")?)?
+            let prefix = tmp.join("textures/arena/concrete_floor")?
+            std.sys.write_text("${prefix}_albedo.webp", "a")?
+            std.sys.write_text("${prefix}_normal.webp", "n")?
+            assert !has_webp_tile(models, "concrete_floor")?
+            std.sys.write_text("${prefix}_orm.webp", "o")?
+            assert has_webp_tile(models, "concrete_floor")?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        tmp.close()?
+        assert ok
     }
 }

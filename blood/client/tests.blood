@@ -229,6 +229,12 @@ priv fn load_all_synthetic_assets(mut app: ClientApp) {
     let prop = make_rigid_hsbin(8u32, 0u32, 0u32, "crate_body", 0u32)
     assert app.load_asset(SLOT_SUPPLY_CRATE, prop.view_of()) == 1i32
     assert app.load_asset(SLOT_MED_CABINET, prop.view_of()) == 1i32
+    assert app.load_asset(SLOT_MEDKIT_3D, prop.view_of()) == 1i32
+    assert app.load_asset(SLOT_SHELL_3D, prop.view_of()) == 1i32
+    let decal_flags = hs_render.MAT_FLAG_ALPHA_BLEND | hs_render.MAT_FLAG_DECAL | hs_render.MAT_FLAG_NO_SHADOW
+    let decal = make_rigid_hsbin(8u32, 0u32, decal_flags, "impact", 0u32)
+    assert app.load_asset(SLOT_BULLET_DECAL_A, decal.view_of()) == 1i32
+    assert app.load_asset(SLOT_BULLET_DECAL_B, decal.view_of()) == 1i32
 
     let pov = make_rigid_hsbin(
         8u32,
@@ -343,7 +349,7 @@ test "client cabi full lifecycle menu playing 240hz pause and gameover" {
     assert app.set_settings_json(bad_set_b.view_of()) == -1i32
 
     assert app.step_frame_core(100.0) == 1u32
-    assert app.camera_f32.len() == 68u64
+    assert app.camera_f32.len() == 72u64
     assert app.frame_buffers.draw_cmds.len() >= 5u64 * 8u64
     assert app.frame_buffers.billboard_indices.len() > 0u64
     assert app.hud_json.len() > 0u64
@@ -354,7 +360,7 @@ test "client cabi full lifecycle menu playing 240hz pause and gameover" {
     assert doc_field_str(menu_doc.root(), "mode") == "menu"
 
     let dbg_doc = std.json.Doc.parse(app.debug_json)?
-    assert doc_field_u64(dbg_doc.root(), "loadedAssets") == 16u64
+    assert doc_field_u64(dbg_doc.root(), "loadedAssets") == 20u64
 
     let nonce_b = std.bytes.of_str("nonce-abc-123")
     app.start_run(2026u32, nonce_b.view_of())
@@ -378,10 +384,17 @@ test "client cabi full lifecycle menu playing 240hz pause and gameover" {
     }
 
     let has_pov_cmd = false
+    let has_shells = false
+    let has_medkits = false
     let has_skinned_cmd = false
     let n = app.frame_buffers.draw_count()
     for ci in 0u64..n {
         let flags = app.frame_buffers.draw_cmds[ci * 8u64 + 6u64]
+        let slot = app.frame_buffers.draw_cmds[ci * 8u64]
+        if slot == SLOT_SHELL_3D {
+            has_shells = flags == (hs_render.DRAW_FLAG_VIEWMODEL | hs_render.DRAW_FLAG_NO_SHADOW)
+        }
+        if slot == SLOT_MEDKIT_3D { has_medkits = app.frame_buffers.draw_cmds[ci * 8u64 + 4u64] == 2u32 }
         if (flags & hs_render.DRAW_FLAG_VIEWMODEL) != 0u32 {
             has_pov_cmd = true
         }
@@ -389,11 +402,16 @@ test "client cabi full lifecycle menu playing 240hz pause and gameover" {
             has_skinned_cmd = true
         }
     }
-    assert app.camera_f32.len() == 68u64
+    assert app.camera_f32.len() == 72u64
     for fi in 0u64..app.camera_f32.len() {
         assert std.f32.is_finite(app.camera_f32[fi])
     }
     assert has_pov_cmd
+    assert has_shells && has_medkits
+    assert app.camera_f32[68u64] == app.world.minigun.muzzle_flash_alpha.to_f32()
+    assert app.camera_f32[69u64] == app.pov_vm.fire_heat
+    assert app.camera_f32[70u64] == app.world.minigun.barrel_angle.to_f32()
+    assert app.camera_f32[71u64] == 0.0f32
     assert has_skinned_cmd
     assert app.frame_buffers.skin_mats.len() >= 48u64
     let fire_doc = std.json.Doc.parse(app.hud_json)?
@@ -451,4 +469,59 @@ test "client cabi full lifecycle menu playing 240hz pause and gameover" {
     assert app.step_frame_core(now_ms) == 1u32
     let back_doc = std.json.Doc.parse(app.hud_json)?
     assert doc_field_str(back_doc.root(), "mode") == "menu"
+}
+
+test "graphics contract reserves twenty slots and seventy two camera floats" {
+    let app = ClientApp.new(17u32)
+    assert app.assets.len() == 20u64
+    assert app.step_frame_core(100.0) == 1u32
+    assert app.camera_f32.len() == 72u64
+    assert app.camera_f32[71u64] == 0.0f32
+}
+
+test "airborne contact shadows sit on the platform, slope and floor" {
+    let arena = hs_sim.arena.build_saltworks_arena()
+    let fb = hs_render.SceneFrameBuffers.new()
+    emit_contact_shadow(mut fb, arena, hs_sim.math3d.Vec3.new(0.0, 132.0, 0.0), 20.0, 0.54f32)
+    assert fb.billboard_quad_count() == 1u64
+    let verts = fb.billboard_verts.view_of()
+    assert verts[3u64] == 2.0f32 && verts[12u64] == 3.0f32
+    assert hs_render.abs_f32(verts[1u64] - 32.35f32) < 0.001f32
+    assert hs_render.abs_f32(verts[8u64] - 0.54f32 * std.f32.exp(-1.1f32)) < 0.0001f32
+    assert hs_render.abs_f32(hs_render.abs_f32(verts[0u64] - verts[9u64]) - 78.0f32) < 0.001f32
+    fb.clear()
+    emit_contact_shadow(mut fb, arena, hs_sim.math3d.Vec3.new(0.0, 80.0, -244.0), 20.0, 0.54f32)
+    for i in 0u64..4u64 {
+        let y = fb.billboard_verts[i * 9u64 + 1u64]
+        let z = fb.billboard_verts[i * 9u64 + 2u64]
+        assert hs_render.abs_f32(y - 0.35f32 - (z + 308.0f32) * 0.25f32) < 0.001f32
+    }
+    fb.clear()
+    emit_contact_shadow(mut fb, arena, hs_sim.math3d.Vec3.new(400.0, 0.0, 0.0), 20.0, 0.54f32)
+    assert fb.billboard_verts[1u64] == 0.35f32
+    assert fb.billboard_verts[8u64] == 0.54f32
+    fb.clear()
+    emit_contact_shadow(mut fb, arena, hs_sim.math3d.Vec3.new(0.0, 999.0, 0.0), 20.0, 0.54f32)
+    assert fb.billboard_verts[1u64] == 0.35f32
+}
+
+test "impact variants batch seeded rotations at the requested normal lift" {
+    let app = ClientApp.new(7u32)
+    load_all_synthetic_assets(mut app)
+    let rng = hs_sim.math3d.Prng.new(91u64)
+    let fx = hs_sim.effects.CombatEffects.new()
+    for _ in 0u64..3u64 {
+        fx.add_impact_decal(hs_sim.math3d.Vec3.zero(), hs_sim.math3d.Vec3.new(0.0, 1.0, 0.0), mut rng)
+    }
+    let fb = hs_render.SceneFrameBuffers.new()
+    emit_impacts(mut fb, app.assets, fx.decals.view_of())
+    assert fb.draw_count() == 2u64 && fb.instance_count() == 3u64
+    assert fb.draw_cmds[0u64] == 18u32 && fb.draw_cmds[8u64] == 19u32
+    assert fb.draw_cmds[4u64] == 2u32 && fb.draw_cmds[12u64] == 1u32
+    assert fb.draw_cmds[6u64] == (hs_render.DRAW_FLAG_ALPHA_BLEND | hs_render.DRAW_FLAG_DECAL | hs_render.DRAW_FLAG_NO_SHADOW)
+    assert fb.instance_mats[0u64] != fb.instance_mats[16u64]
+    for i in 0u64..3u64 {
+        assert hs_render.abs_f32(fb.instance_mats[i * 16u64 + 13u64] - 0.24f32) < 0.0001f32
+        assert hs_render.abs_f32(fb.instance_mats[i * 16u64 + 9u64] - 1.0f32) < 0.0001f32
+    }
 }

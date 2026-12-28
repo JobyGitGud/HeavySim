@@ -1,0 +1,429 @@
+namespace hs_pack
+
+priv fn png_chunk(mut out: std.bytes.Bytes, kind: str, payload: [u8]) {
+    out.push_u32_be(payload.len().to_u32())
+    let start = out.len()
+    out.push_str(kind)
+    out.push_bytes(payload)
+    let crc = std.hash.crc32(out.view_range(start, out.len()))
+    out.push_u32_be(crc)
+}
+
+priv fn rgba_png(width: u64, height: u64, rows: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(rows.len() + 256u64)
+    out.push_u64_be(0x89504e470d0a1a0au64)
+    let header = std.bytes.Bytes.with_capacity(13u64)
+    header.push_u32_be(width.to_u32())
+    header.push_u32_be(height.to_u32())
+    header.push_u32_be(0x08060000u32)
+    header.push_byte(0u8)
+    png_chunk(mut out, "IHDR", header.view_of())
+    let zlib = std.compress.deflate.deflate_zlib_level(rows, 0u8)
+    png_chunk(mut out, "IDAT", zlib.view_of())
+    header.clear()
+    png_chunk(mut out, "IEND", header.view_of())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+@derive(Copy)
+priv struct Finish {
+    pub rgb: u32
+    pub gain: f64
+    pub relief: f64
+    pub ao: f64
+    pub rough: f64
+    pub metal: f64
+    pub alpha: f64
+}
+
+priv fn finish(rgb: u32, relief: f64, rough: f64, metal: f64) -> Finish {
+    Finish { rgb, gain: 1.0, relief, ao: 1.0, rough, metal, alpha: 1.0 }
+}
+
+priv fn recess(rgb: u32) -> Finish {
+    let p = finish(rgb, -1.1, 0.85, 0.18)
+    p.ao = 0.54
+    p
+}
+
+priv fn unit_byte(v: f64) -> u8 {
+    (std.f64.clamp(v, 0.0, 1.0) * 255.0 + 0.5).to_u8()
+}
+
+priv fn frac(v: f64) -> f64 {
+    v - std.f64.floor(v)
+}
+
+@overflow(wrap)
+priv fn grain(x: u32, y: u32) -> f64 {
+    let h = x * 0x9e3779b1u32 + y * 0x85ebca77u32 + 9173u32
+    h = (h ^ (h >> 16u32)) * 0x7feb352du32
+    h = (h ^ (h >> 15u32)) * 0x846ca68bu32
+    (h ^ (h >> 16u32)).to_f64() / 2147483648.0 - 1.0
+}
+
+priv fn smooth(t: f64) -> f64 {
+    t * t * (3.0 - 2.0 * t)
+}
+
+priv fn noise(u: f64, v: f64, cols: u32, rows: u32) -> f64 {
+    let x = u * cols.to_f64()
+    let y = v * rows.to_f64()
+    let i = x.to_u32()
+    let j = y.to_u32()
+    let k = (i + 1u32) % cols
+    let l = (j + 1u32) % rows
+    let a = smooth(frac(x))
+    let b = smooth(frac(y))
+    let north = grain(i, j) * (1.0 - a) + grain(k, j) * a
+    let south = grain(i, l) * (1.0 - a) + grain(k, l) * a
+    north * (1.0 - b) + south * b
+}
+
+priv fn exit_sign(x: f64, y: f64) -> Finish {
+    let edge = std.f64.min(128.0 - std.f64.abs(x - 128.0), 48.0 - std.f64.abs(y - 48.0))
+    if edge < 10.0 {
+        return finish(0x252a2cu32, std.f64.min(1.6, edge * 0.5), 0.48, 0.7)
+    }
+    let dy = std.f64.abs(y - 48.0)
+    let arrow = std.f64.abs(x - 212.0)
+    let ink = false
+    if dy < 23.0 {
+        if x >= 24.0 && x < 56.0 {
+            ink = x < 34.0 || dy < 4.0 || dy >= 14.0
+        } else if x >= 61.0 && x < 99.0 {
+            ink = std.f64.abs(std.f64.abs(x - 80.0) - dy * 0.62) < 5.8
+        } else if x >= 105.0 && x < 129.0 {
+            ink = std.f64.abs(x - 117.0) < 5.0 || dy >= 15.0
+        } else if x >= 135.0 && x < 171.0 {
+            ink = y < 34.0 || std.f64.abs(x - 153.0) < 5.0
+        }
+    }
+    if (arrow < 5.0 && y > 25.0 && y < 63.0) || (arrow < 21.0 && y + arrow > 59.0 && y + arrow < 73.0) {
+        ink = true
+    }
+    if ink { return finish(0xeafff5u32, 0.18, 0.26, 0.0) }
+    let p = finish(0x23816du32, 0.0, 0.34, 0.08)
+    p.gain = 1.22 - 0.004 * std.f64.hypot(x - 128.0, y - 48.0)
+    p
+}
+
+priv fn locker(x: f64, y: f64) -> Finish {
+    let dx = std.f64.abs(x - 128.0)
+    let edge = std.f64.min(128.0 - dx, 192.0 - std.f64.abs(y - 192.0))
+    if edge < 10.0 || dx < 2.0 { return recess(0x373634u32) }
+    if std.f64.abs(dx - 17.0) < 5.0 && y >= 204.0 && y < 242.0 {
+        return finish(0x282627u32, 3.0, 0.31, 0.77)
+    }
+    let bx = std.f64.abs(dx - 60.0)
+    let by = std.f64.abs(y - 128.0)
+    let r = std.f64.hypot(bx, by)
+    if r < 37.0 {
+        if r >= 31.0 { return finish(0x302d2bu32, 2.0, 0.43, 0.62) }
+        if x > 128.0 {
+            if std.f64.min(bx, by) < 7.0 && std.f64.max(bx, by) < 20.0 {
+                return finish(0xbc2b23u32, 1.4, 0.42, 0.08)
+            }
+        } else {
+            let sx = std.f64.min(bx, std.f64.abs(bx - 11.0))
+            if sx < 3.6 && y > 110.0 + sx * sx * 0.27 && y < 142.0 {
+                if y > 137.0 { return finish(0xa36d29u32, 1.6, 0.35, 0.78) }
+                return finish(0x342e29u32, 1.4, 0.48, 0.3)
+            }
+        }
+        return finish(0xe0d8c5u32, 1.2, 0.49, 0.16)
+    }
+    if bx < 30.0 && y > 298.0 && y < 338.0 && frac(y / 10.0) < 0.4 {
+        return recess(0x4a4743u32)
+    }
+    let p = finish(0x938f88u32, std.f64.min(1.0, (edge - 10.0) * 0.3), 0.55, 0.32)
+    p.gain = 1.0 - std.f64.max(0.0, y - 304.0) * 0.004
+    p
+}
+
+priv fn emblem(x: f64, y: f64) -> Finish {
+    let r = std.f64.hypot(x, y)
+    let angle = std.f64.atan2(y, x) / std.f64.TAU + 1.0
+    if r > 246.0 {
+        let p = finish(0x363433u32, -1.0, 0.8, 0.0)
+        p.alpha = std.f64.max(0.0, 247.0 - r)
+        return p
+    }
+    if r > 230.0 {
+        let bolt = (frac(angle * 12.0 + 0.5) - 0.5) * 124.6
+        if std.f64.hypot(bolt, r - 238.0) < 4.0 { return finish(0xb39974u32, 3.0, 0.34, 0.8) }
+        return finish(0x494541u32, std.f64.min(2.0, (246.0 - r) * 0.65), 0.48, 0.68)
+    }
+    if r > 202.0 && r < 222.0 {
+        let tick = std.f64.floor(angle * 24.0 + (r - 212.0) * 0.014).to_u32()
+        if tick % 2u32 == 0u32 { return finish(0xe4a739u32, 0.8, 0.39, 0.57) }
+        return finish(0x242425u32, 0.5, 0.68, 0.31)
+    }
+    if r >= 166.0 && r <= 181.0 {
+        if r < 170.0 { return finish(0xf4ca94u32, 2.4, 0.31, 0.72) }
+        return finish(0xb1693cu32, 1.7, 0.44, 0.75)
+    }
+    let hex = std.f64.max(std.f64.abs(x), std.f64.abs(x) * 0.5 + std.f64.abs(y) * 0.8660254)
+    if hex > 128.0 {
+        let p = finish(0x514e48u32, 0.0, 0.59, 0.46)
+        p.gain = 1.15 - r * 0.0014
+        return p
+    }
+    if hex > 121.0 { return finish(0xd39449u32, 2.0, 0.37, 0.72) }
+    if r < 44.0 {
+        let p = finish(0xc08b5du32, 3.0 - r * r * 0.001, 0.36, 0.77)
+        p.gain = 1.38 - 0.019 * r
+        return p
+    }
+    let theta = (frac(angle * 6.0 + 0.5) - 0.5) * std.f64.TAU / 6.0
+    let bore = std.f64.hypot(r * std.f64.cos(theta) - 88.0, r * std.f64.sin(theta))
+    if bore < 21.0 { return recess(0x121316u32) }
+    if bore < 25.0 || (bore > 32.0 && bore < 35.0) { return finish(0xe0b988u32, 2.6, 0.32, 0.74) }
+    if bore < 35.0 { return finish(0x62636au32, 2.0, 0.35, 0.83) }
+    finish(0x312d2au32, 0.45, 0.63, 0.42)
+}
+
+priv fn corrugated(key: str, u: f64, v: f64, wear: f64) -> Finish {
+    let barn = key == "red_barn"
+    let ribs = if barn { 16.0 } else { 12.0 }
+    let phase = frac(u * ribs)
+    let wave = std.f64.cos(phase * std.f64.TAU)
+    let paint = if barn { 0xa74735u32 } else if key == "containerMustard" { 0xbb8a35u32 } else { 0x506c85u32 }
+    let rail = if barn { std.f64.abs(v - 0.5) < 0.018 } else { std.f64.abs(v - 0.5) > 0.42 }
+    let p = finish(paint, -3.6 * wave, 0.62 + wear * 0.09, 0.31 - wear * 0.05)
+    p.gain = 0.99 - wave * 0.14
+    p.ao = 0.94 - wave * 0.06
+    if rail {
+        p.relief = 4.5
+        p.gain = 0.75
+        let dy = if barn { v - 0.5 } else { std.f64.abs(v - 0.5) - 0.46 }
+        if std.f64.hypot((phase - 0.5) / ribs, dy) < 0.008 {
+            return finish(0x938575u32, 6.0, 0.4, 0.7)
+        }
+    }
+    let dust = std.f64.max(0.0, v - 0.63) * (1.0 + wear * 0.45)
+    p.gain = p.gain + dust * 0.36
+    p.rough = p.rough + dust * 0.43
+    p.metal = p.metal - dust * 0.36
+    p
+}
+
+priv fn steel_panel(u: f64, v: f64, brace: bool) -> Finish {
+    let x = std.f64.abs(u - 0.5)
+    let y = std.f64.abs(v - 0.5)
+    let rim = std.f64.max(x, y)
+    let bolt = std.f64.hypot(x - 0.435, y - 0.435)
+    if bolt < 0.026 {
+        if bolt > 0.021 { return recess(0x242425u32) }
+        return finish(0x99958cu32, 3.0 - 1900.0 * bolt * bolt, 0.37, 0.79)
+    }
+    if brace {
+        if rim > 0.486 { return recess(0x383637u32) }
+        if rim > 0.445 || std.f64.abs(x - y) < 0.029 {
+            return finish(0x8c8880u32, 2.0, 0.48, 0.6)
+        }
+        if rim > 0.435 { return recess(0x4e4c4au32) }
+        return finish(0x716f6bu32, 0.0, 0.59, 0.44)
+    }
+    if y < 0.008 || y > 0.491 { return recess(0x292827u32) }
+    let p = finish(0x514f4du32, 0.0, 0.49, 0.65)
+    p.gain = 1.0 + grain(0u32, (v * 256.0).to_u32()) * 0.055
+    p
+}
+
+priv fn timber(u: f64, v: f64, wear: f64) -> Finish {
+    let plank = (v * 6.0).to_u32()
+    let t = frac(v * 6.0)
+    let joint = frac(plank.to_f64() * 0.338 + 0.24)
+    if t < 0.033 || std.f64.abs(u - joint) < 0.005 { return recess(0x3d2b1du32) }
+    let knot_x = 0.5 + grain(plank, 11u32) * 0.36
+    let knot = std.f64.hypot((u - knot_x) * 6.0, (t - 0.52) * 2.0)
+    let fibers = std.f64.sin(std.f64.TAU * (t * 12.0 + wear + 1.3 / (knot + 0.43)))
+    let p = finish(0x906c4cu32, fibers * 0.22, 0.84, 0.02)
+    p.gain = 0.94 + 0.12 * grain(plank, 4u32) + 0.065 * fibers + 0.13 * wear
+    if knot < 0.16 { p.gain = p.gain * 0.62 }
+    if t < 0.065 { p.gain = p.gain + 0.16 }
+    p
+}
+
+priv fn masonry(key: str, u: f64, v: f64, wear: f64, fleck: f64) -> Finish {
+    let sand = key == "desert_ground"
+    let wall = key == "concrete_wall"
+    let rgb = if sand { 0xc08155u32 } else if wall { 0xa99985u32 } else { 0xb4a693u32 }
+    let p = finish(rgb, wear * 0.68 + fleck * 0.18, 0.87 + wear * 0.07, 0.02)
+    p.gain = 1.0 + wear * 0.14 + fleck * 0.055
+    if sand {
+        let ripple = std.f64.sin((v * 24.0 + wear) * std.f64.TAU)
+        p.relief = p.relief + ripple * 0.36
+        p.gain = p.gain + ripple * 0.03
+    } else {
+        let cols = if wall { 3.0 } else { 2.0 }
+        let dx = std.f64.abs(frac(u * cols) - 0.5)
+        let dy = std.f64.abs(frac(v * 2.0) - 0.5)
+        let seam = std.f64.min((0.5 - dx) / cols, (0.5 - dy) * 0.5)
+        if seam < 0.003 { return recess(0x716353u32) }
+        if seam < 0.007 { p.gain = p.gain + 0.12 }
+        if wall {
+            if std.f64.hypot(dx - 0.414, dy - 0.432) < 0.021 { return recess(0x69594cu32) }
+            p.gain = p.gain - std.f64.max(v - 0.73, 0.0) * 0.68 + noise(u, v, 89u32, 3u32) * 0.048
+        }
+    }
+    if fleck > 0.965 { p.gain = p.gain * 0.72 }
+    p
+}
+
+priv fn surface(key: str, u: f64, v: f64, wear: f64, fleck: f64) -> Finish {
+    if key == "cp_emblem" { return emblem(u * 512.0 - 256.0, v * 512.0 - 256.0) }
+    if key == "exitSign" { return exit_sign(u * 256.0, v * 96.0) }
+    if key == "lockerFront" { return locker(u * 256.0, v * 384.0) }
+    if key == "darkSteel" || key == "hvac" { return steel_panel(u, v, key == "hvac") }
+    if key == "wood" { return timber(u, v, wear) }
+    if key == "containerMustard" || key == "containerSlate" || key == "red_barn" {
+        return corrugated(key, u, v, wear)
+    }
+    if key == "hazard" {
+        let stripe = frac((u + v) * 5.0)
+        let chips = noise(u, v, 80u32, 142u32) + fleck * 0.2 + wear * 0.25
+        if chips > 0.84 { return finish(0x877b67u32, -0.6, 0.87, 0.54) }
+        if stripe > 0.47 { return finish(0x262528u32, 0.0, 0.62, 0.16) }
+        let bevel = std.f64.min(stripe, 0.47 - stripe)
+        return finish(0xefaf29u32, std.f64.min(0.65, bevel * 15.0), 0.51 + chips * 0.14, 0.11)
+    }
+    if key == "contact_ao" {
+        let p = finish(0x120f0cu32, 0.0, 1.0, 0.0)
+        p.alpha = 0.48 * (1.0 - v) * (1.0 - v * 0.82)
+        return p
+    }
+    if key == "lockerBody" { return finish(0x837e76u32, wear * 0.2, 0.62, 0.26) }
+    if key == "coneOrange" { return finish(0xdb5322u32, wear * 0.12, 0.58, 0.05) }
+    if key == "warmEmissive" { return finish(0xfff0d4u32, wear * 0.08, 0.25, 0.0) }
+    if key == "enamel" { return finish(0xf3eee4u32, wear * 0.14, 0.48, 0.08) }
+    if key == "cross" { return finish(0xcb3026u32, wear * 0.1, 0.42, 0.05) }
+    if key == "brass" { return finish(0xd8ad4au32, wear * 0.08, 0.96, 1.0) }
+    masonry(key, u, v, wear, fleck)
+}
+
+priv fn texture_size(key: str) -> (u64, u64) {
+    if key == "exitSign" { return (256u64, 96u64) }
+    if key == "lockerFront" { return (256u64, 384u64) }
+    if key == "contact_ao" || key == "warmEmissive" || key == "coneOrange" || key == "cross" || key == "brass" {
+        return (64u64, 64u64)
+    }
+    if key == "darkSteel" || key == "hvac" || key == "hazard" || key == "lockerBody" || key == "enamel" {
+        return (256u64, 256u64)
+    }
+    (512u64, 512u64)
+}
+
+priv fn normal_rows(heights: Vec<f64>, width: u64, height: u64) -> std.bytes.Bytes {
+    let rows = std.bytes.Bytes.with_capacity((width * 4u64 + 1u64) * height)
+    for y in 0u64..height {
+        rows.push_byte(0u8)
+        let above = ((y + height - 1u64) % height) * width
+        let below = ((y + 1u64) % height) * width
+        for x in 0u64..width {
+            let left = y * width + (x + width - 1u64) % width
+            let right = y * width + (x + 1u64) % width
+            let nx = (heights[left] - heights[right]) * 0.5
+            let ny = (heights[above + x] - heights[below + x]) * 0.5
+            let scale = 0.5 / std.f64.sqrt(nx * nx + ny * ny + 1.0)
+            rows.push_byte(unit_byte(0.5 + nx * scale))
+            rows.push_byte(unit_byte(0.5 + ny * scale))
+            rows.push_byte(unit_byte(0.5 + scale))
+            rows.push_byte(255u8)
+        }
+    }
+    rows
+}
+
+priv fn generate_maps(mut textures: Vec<PackedTexture>, key: str) {
+    let (width, height) = texture_size(key)
+    let row_bytes = (width * 4u64 + 1u64) * height
+    let albedo = std.bytes.Bytes.with_capacity(row_bytes)
+    let orm = std.bytes.Bytes.with_capacity(row_bytes)
+    let heights = Vec.with_capacity<f64>(width * height)
+    for y in 0u64..height {
+        let v = (y.to_f64() + 0.5) / height.to_f64()
+        albedo.push_byte(0u8)
+        orm.push_byte(0u8)
+        for x in 0u64..width {
+            let u = (x.to_f64() + 0.5) / width.to_f64()
+            let fleck = grain(x.to_u32(), y.to_u32())
+            let wear = noise(u, v, 5u32, 5u32) * 0.66 + noise(u, v, 23u32, 23u32) * 0.34
+            let p = surface(key, u, v, wear, fleck)
+            let gain = p.gain * (1.0 + wear * 0.064 + fleck * 0.035) / 255.0
+            albedo.push_byte(unit_byte((p.rgb >> 16u32).to_f64() * gain))
+            albedo.push_byte(unit_byte(((p.rgb >> 8u32) & 255u32).to_f64() * gain))
+            albedo.push_byte(unit_byte((p.rgb & 255u32).to_f64() * gain))
+            albedo.push_byte(unit_byte(p.alpha))
+            orm.push_byte(unit_byte(p.ao - std.f64.abs(wear) * 0.035))
+            orm.push_byte(unit_byte(p.rough + fleck * 0.038 + wear * 0.045))
+            orm.push_byte(unit_byte(p.metal * (1.0 - std.f64.abs(wear) * 0.09)))
+            orm.push_byte(255u8)
+            heights.push(p.relief + fleck * 0.058)
+        }
+    }
+    let normal = normal_rows(heights, width, height)
+    textures.push(PackedTexture { path: "assets/tex/${key}_albedo.png", data: rgba_png(width, height, albedo.view_of()) })
+    textures.push(PackedTexture { path: "assets/tex/${key}_normal.png", data: rgba_png(width, height, normal.view_of()) })
+    textures.push(PackedTexture { path: "assets/tex/${key}_orm.png", data: rgba_png(width, height, orm.view_of()) })
+}
+
+priv fn arena_tile(name: str) -> str {
+    if name == "concrete" || name == "concreteRampTop" { return "concrete_floor" }
+    if name == "concreteWall" || name == "spawnInterior" { return "concrete_wall" }
+    if name == "redBarn" { return "red_barn" }
+    if name == "desert" || name == "outerDesert" || name == "mesa" || name == "farMesa" { return "desert_ground" }
+    if name == "towerSteel" { return "darkSteel" }
+    if name == "tank" { return "wood" }
+    if name == "silo" { return "lockerBody" }
+    name.clone()
+}
+
+priv fn has_webp_tile(in_dir: str, key: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if key != "concrete_floor" && key != "concrete_wall" && key != "desert_ground" && key != "red_barn" {
+        return false
+    }
+    let base = std.path.join(in_dir, "../textures/arena/${key}")
+    std.sys.Fs.exists("${base}_albedo.webp")? && std.sys.Fs.exists("${base}_normal.webp")? && std.sys.Fs.exists("${base}_orm.webp")?
+}
+
+priv fn bind_maps(mut asset: PackedAsset, in_dir: str, mut generated: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for i in 0u64..asset.materials.len() {
+        let key = arena_tile(asset.materials[i].name)
+        let decal = key == "arena_crater" || key == "wall_scorch" || key == "wall_stencil" || key.starts_with("bullet_impact")
+        let prefix = if decal { "textures/decals/${key}" } else { "textures/arena/${key}" }
+        let webp = "${prefix}_albedo.webp"
+        let png = "assets/tex/${key}_albedo.png"
+        let first = asset.textures.len().to_i32()
+        for j in 0u64..asset.textures.len() {
+            if asset.textures[j].path == png || asset.textures[j].path == webp {
+                first = j.to_i32()
+                break
+            }
+        }
+        if first == asset.textures.len().to_i32() {
+            if decal || has_webp_tile(in_dir, key)? {
+                let mr = if decal { "roughness" } else { "orm" }
+                let _ = push_external_texture(mut asset.textures, webp)
+                let _ = push_external_texture(mut asset.textures, "${prefix}_normal.webp")
+                let _ = push_external_texture(mut asset.textures, "${prefix}_${mr}.webp")
+            } else {
+                if generated.contains(key) {
+                    let _ = push_external_texture(mut asset.textures, png)
+                    let _ = push_external_texture(mut asset.textures, "assets/tex/${key}_normal.png")
+                    let _ = push_external_texture(mut asset.textures, "assets/tex/${key}_orm.png")
+                } else {
+                    generate_maps(mut asset.textures, key)
+                    generated.push(key.clone())
+                }
+            }
+        }
+        asset.materials[i].albedo_tex = first
+        asset.materials[i].normal_tex = first + 1i32
+        asset.materials[i].mr_tex = first + 2i32
+        if !decal {
+            asset.materials[i].flags = asset.materials[i].flags | MAT_FLAG_HAS_ORM_AO
+        }
+    }
+}
