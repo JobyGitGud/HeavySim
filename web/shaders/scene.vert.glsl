@@ -12,6 +12,8 @@ uniform bool uSkinned;
 uniform mat4 uModel;
 uniform mat4 uViewProj;
 uniform vec4 uUvTransform;
+uniform vec2 uHeatBounds;
+out float vTip;
 out vec3 vPosition;
 out vec3 vNormal;
 out vec2 vUv;
@@ -26,6 +28,7 @@ void main() {
     }
     vec4 position = model * vec4(aPosition, 1.0);
     vPosition = position.xyz;
+    vTip = clamp((uHeatBounds.y - aPosition.z) / max(uHeatBounds.y - uHeatBounds.x, 1e-6), 0.0, 1.0);
     vNormal = transpose(inverse(mat3(model))) * aNormal;
     vUv = aUv * uUvTransform.xy + uUvTransform.zw;
     vUv1 = aUv1;
