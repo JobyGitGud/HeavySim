@@ -7,13 +7,27 @@ const decoder = new TextDecoder();
 const slots = [
   'arena_static', 'heavy_ammo_crate_v2', 'field_med_cabinet', 'minigun_pov',
   'scout', 'rocket_trooper', 'pyro', 'demoman', 'heavy', 'medic',
-  'scattergun', 'rocket_launcher', 'flamethrower', 'grenade_launcher', 'minigun', 'medigun'
+  'scattergun', 'rocket_launcher', 'flamethrower', 'grenade_launcher', 'minigun', 'medigun',
+  'medkit_3d', 'shell_3d', 'bullet_decal_a', 'bullet_decal_b'
 ];
+const REQUIRED_SLOTS = 16;
+const MAT_FLAG_HEAT_TIP = 1;
+const MAT_FLAG_DECAL = 16;
+const MAT_FLAG_HAS_ORM_AO = 64;
 const DRAW_FLAG_SKINNED = 1;
 const DRAW_FLAG_VIEWMODEL = 2;
 const DRAW_FLAG_ALPHA_BLEND = 4;
 const DRAW_FLAG_DOUBLE_SIDED = 8;
 const DRAW_FLAG_HEAT_TIP = 16;
+const DRAW_FLAG_DECAL = 32;
+const DRAW_FLAG_NO_SHADOW = 64;
+const SHADOW_EXCLUSIONS = DRAW_FLAG_VIEWMODEL | DRAW_FLAG_ALPHA_BLEND | DRAW_FLAG_DECAL | DRAW_FLAG_NO_SHADOW;
+const SUN_VIEW_PROJECTION = new Float32Array([
+  0.000536990546, -0.000616404929, -0.000399265343, 0,
+  0, 0.000572654151, -0.000635753276, 0,
+  -0.000775653011, -0.000426741874, -0.000276414468, 0,
+  0, -0.018324932847, -0.226124995915, 1
+]);
 
 async function resource(path) {
   const res = await fetch(path);
@@ -46,9 +60,13 @@ async function loadClient() {
     }
   }
 
-  function reader(key, Type, unit) {
+  function reader(key, Type, unit, optional = false) {
     const pointer = wasm[`client_${key}_ptr`];
     const length = wasm[`client_${key}_${unit}len`];
+    if (optional && (!pointer || !length)) {
+      const empty = new Type(0);
+      return () => empty;
+    }
     return () => {
       const size = length(handle);
       const offset = pointer(handle) >>> 0;
@@ -83,6 +101,8 @@ async function loadClient() {
     skin: reader('skin_mats', Float32Array, 'f32_'),
     vertices: reader('billboard_verts', Float32Array, 'f32_'),
     indices: reader('billboard_indices', Uint32Array, 'u32_'),
+    vmVertices: reader('vm_billboard_verts', Float32Array, 'f32_', true),
+    vmIndices: reader('vm_billboard_indices', Uint32Array, 'u32_', true),
     hud: json('hud'), audio: json('audio'), submission: json('run_submit'), debug: json('debug')
   };
 }
@@ -113,7 +133,9 @@ async function program(gl, name) {
 
 function textureLoader(gl) {
   const cache = new Map();
-  async function upload(path, srgb) {
+  const ext = gl.getExtension('EXT_texture_filter_anisotropic');
+  const anisotropy = ext && Math.min(8, gl.getParameter(ext.MAX_TEXTURE_MAX_ANISOTROPY_EXT));
+  async function upload(path, srgb, wrap) {
     const bitmap = await createImageBitmap(await (await resource(path)).blob(), {
       colorSpaceConversion: 'none', premultiplyAlpha: 'none'
     });
@@ -121,16 +143,23 @@ function textureLoader(gl) {
     gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.texImage2D(gl.TEXTURE_2D, 0, srgb ? gl.SRGB8_ALPHA8 : gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
     bitmap.close();
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    if (ext) gl.texParameterf(gl.TEXTURE_2D, ext.TEXTURE_MAX_ANISOTROPY_EXT, anisotropy);
     gl.generateMipmap(gl.TEXTURE_2D);
     return texture;
   }
   const white = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, white);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4).fill(255));
-  return (path, srgb = false) => {
+  return (path, srgb = false, decal = false) => {
     if (!path) return white;
-    const key = path + ':' + srgb;
-    if (!cache.has(key)) cache.set(key, upload(path, srgb));
+    const clamp = decal || /decal|sign|contact_?ao|emblem|arena_(lightmap|ao)/i.test(path);
+    const wrap = clamp ? gl.CLAMP_TO_EDGE : gl.REPEAT;
+    const key = path + ':' + srgb + ':' + wrap;
+    if (!cache.has(key)) cache.set(key, upload(path, srgb, wrap));
     return cache.get(key);
   };
 }
@@ -175,11 +204,13 @@ async function parseAsset(gl, buffer, texture) {
     const albedo = paths[words[cursor + 9]];
     const normal = paths[words[cursor + 10]];
     const mr = paths[words[cursor + 11]];
+    const flags = words[cursor + 12];
+    const decal = !!(flags & MAT_FLAG_DECAL);
     materials.push({
       base: values.slice(0, 4), emissive: values.slice(4, 7),
       metalRough: values.slice(7, 9), uv: values.slice(13, 17),
-      flags: words[cursor + 12], hasNormal: !!normal, emissiveOnly: values[4] + values[5] + values[6] > 0,
-      maps: Promise.all([texture(albedo, true), texture(normal), texture(mr)])
+      flags, hasNormal: !!normal, emissiveOnly: values[4] + values[5] + values[6] > 0,
+      maps: Promise.all([texture(albedo, true, decal), texture(normal, false, decal), texture(mr, false, decal)])
     });
   }
   const layouts = { 8: [3, 3, 2], 10: [3, 3, 2, 2], 16: [3, 3, 2, 0, 4, 4] };
@@ -188,13 +219,16 @@ async function parseAsset(gl, buffer, texture) {
     const vertexCount = words[cursor + 2];
     const indexCount = words[cursor + 3];
     const stride = words[cursor + 4];
+    const bounds = new Float32Array(buffer, (cursor + 5) * 4, 6);
     if (!layouts[stride]) throw new Error(`Unsupported HSBN stride ${stride}`);
     cursor += 11;
     const vertices = new Float32Array(buffer, cursor * 4, vertexCount * stride);
     cursor += vertices.length;
     const indices = new Uint32Array(buffer, cursor * 4, indexCount);
     cursor += indexCount;
-    meshes.push(geometry(gl, stride, layouts[stride], vertices, indices));
+    const mesh = geometry(gl, stride, layouts[stride], vertices, indices);
+    mesh.zBounds = [bounds[2], bounds[5]];
+    meshes.push(mesh);
   }
   await Promise.all(materials.map(async material => { material.maps = await material.maps; }));
   return { meshes, materials, joints };
@@ -203,9 +237,15 @@ async function parseAsset(gl, buffer, texture) {
 async function loadAssets(gl, clientReady, texture) {
   const manifest = await (await resource('/assets/pack_manifest.json')).json();
   if (manifest.version !== 1) throw new Error('Unknown asset pack version');
+  const entries = new Map(manifest.assets.map(entry => [entry.name, entry]));
+  if (entries.size !== manifest.assets.length || entries.size !== manifest.asset_count) {
+    throw new Error('Invalid asset manifest count');
+  }
   return Promise.all(slots.map(async (name, slot) => {
-    const entry = manifest.assets.find(asset => asset.name === name);
+    const entry = entries.get(name);
+    if (!entry && slot >= REQUIRED_SLOTS) return null;
     if (!entry) throw new Error(`Missing asset ${name}`);
+    if (entry.hsbin !== name + '.hsbin') throw new Error(`Invalid asset path for ${name}`);
     const buffer = await (await resource('/assets/' + entry.hsbin)).arrayBuffer();
     if (buffer.byteLength !== entry.bytes) throw new Error(`Incomplete asset ${name}`);
     const client = await clientReady;
@@ -214,25 +254,62 @@ async function loadAssets(gl, clientReady, texture) {
   }));
 }
 
+function shadowTarget(gl) {
+  const framebuffer = gl.createFramebuffer();
+  const depth = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE5);
+  gl.bindTexture(gl.TEXTURE_2D, depth);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, depth, 0);
+  gl.drawBuffers([gl.NONE]);
+  gl.readBuffer(gl.NONE);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  let size = -1;
+  return function begin(quality) {
+    const next = quality === 'fast' ? 0 : quality === 'high' ? 2048 : 1024;
+    if (next) gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+    if (size !== next) {
+      gl.activeTexture(gl.TEXTURE5);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, next || 1, next || 1, 0,
+        gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+      if (next && gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+        throw new Error('Incomplete shadow framebuffer');
+      }
+      size = next;
+    }
+    return size;
+  };
+}
+
 async function renderer(clientReady) {
   const gl = canvas.getContext('webgl2', { alpha: false, antialias: settings.graphicsQuality !== 'fast' });
   if (!gl) throw new Error('WebGL2 unavailable. Enable hardware acceleration and reload.');
   const texture = textureLoader(gl);
-  const [client, sky, scene, vfx, assets, lightmap, ao] = await Promise.all([
-    clientReady, program(gl, 'sky'), program(gl, 'scene'), program(gl, 'vfx'), loadAssets(gl, clientReady, texture),
-    texture('/models/arena_lightmap.webp', true), texture('/models/arena_ao.webp')
+  const [client, sky, scene, shadow, vfx, assets, lightmap, ao] = await Promise.all([
+    clientReady, program(gl, 'sky'), program(gl, 'scene'), program(gl, 'shadow'), program(gl, 'vfx'),
+    loadAssets(gl, clientReady, texture), texture('/models/arena_lightmap.webp', true), texture('/models/arena_ao.webp')
   ]);
   const fallback = {
     base: [1, 1, 1, 1], emissive: [0, 0, 0], metalRough: [0, 1],
     uv: [1, 1, 0, 0], maps: [texture(), texture(), texture()], flags: 0, hasNormal: false
   };
   const fx = geometry(gl, 9, [3, 2, 4]);
-  gl.useProgram(scene.id);
-  gl.uniformBlockBinding(scene.id, gl.getUniformBlockIndex(scene.id, 'Skin'), 0);
+  const beginShadow = shadowTarget(gl);
+  for (const shader of [shadow, scene]) {
+    gl.useProgram(shader.id);
+    gl.uniformBlockBinding(shader.id, gl.getUniformBlockIndex(shader.id, 'Skin'), 0);
+    gl.uniformMatrix4fv(shader.uLightViewProj, false, SUN_VIEW_PROJECTION);
+  }
   const palette = gl.createBuffer();
   gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, palette);
   gl.bufferData(gl.UNIFORM_BUFFER, 64 * 16 * 4, gl.DYNAMIC_DRAW);
-  const samplers = [scene.uAlbedo, scene.uNormal, scene.uMetalRough, scene.uLightmap, scene.uAo];
+  const samplers = [scene.uAlbedo, scene.uNormal, scene.uMetalRough, scene.uLightmap, scene.uAo, scene.uShadowMap];
   samplers.forEach((location, i) => gl.uniform1i(location, i));
   function bind(map, unit) {
     gl.activeTexture(gl.TEXTURE0 + unit);
@@ -240,32 +317,100 @@ async function renderer(clientReady) {
   }
   bind(lightmap, 3);
   bind(ao, 4);
-  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-  gl.polygonOffset(-1, -1);
-  const stats = { drawCalls: 0, triangles: 0, errors: 0, lastError: 0 };
+  const stats = { drawCalls: 0, triangles: 0, shadowMapSize: 0, errors: 0, lastError: 0 };
   function draw(count) {
     gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, 0);
     stats.drawCalls++;
     stats.triangles += count / 3;
   }
 
-  function effects(camera) {
-    const indices = client.indices();
+  function effects(camera, viewmodel) {
+    const indices = viewmodel ? client.vmIndices() : client.indices();
     if (!indices.length) return;
+    const vertices = viewmodel ? client.vmVertices() : client.vertices();
+    if (!vertices.length) return;
     gl.useProgram(vfx.id);
-    gl.uniformMatrix4fv(vfx.uViewProj, false, camera, 32, 16);
+    gl.uniformMatrix4fv(vfx.uViewProj, false, camera, viewmodel ? 48 : 32, 16);
     gl.bindVertexArray(fx.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, fx.vbo);
-    gl.bufferData(gl.ARRAY_BUFFER, client.vertices(), gl.STREAM_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STREAM_DRAW);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STREAM_DRAW);
     gl.disable(gl.CULL_FACE);
-    gl.enable(gl.POLYGON_OFFSET_FILL);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     draw(indices.length);
-    gl.disable(gl.POLYGON_OFFSET_FILL);
   }
 
   function render(camera) {
     stats.drawCalls = stats.triangles = 1;
+    const commands = client.commands();
+    const matrices = client.matrices();
+    const params = client.params();
+    const skin = client.skin();
+    let paletteOffset = -1;
+    let currentMaterial;
+    function surface(mesh, material, flags) {
+      gl.uniform1i(scene.uBaked, mesh.stride === 10 && !material.emissiveOnly);
+      const heat = !!((flags & DRAW_FLAG_HEAT_TIP) || (material.flags & MAT_FLAG_HEAT_TIP));
+      gl.uniform1i(scene.uHeatTip, heat);
+      if (heat) gl.uniform2fv(scene.uHeatBounds, mesh.zBounds);
+      if (material === currentMaterial) return;
+      currentMaterial = material;
+      gl.uniform4fv(scene.uBase, material.base);
+      gl.uniform3fv(scene.uEmissive, material.emissive);
+      gl.uniform2fv(scene.uMetallicRoughness, material.metalRough);
+      gl.uniform4fv(scene.uUvTransform, material.uv);
+      gl.uniform1i(scene.uHasNormal, material.hasNormal);
+      gl.uniform1i(scene.uHasOrmAo, !!(material.flags & MAT_FLAG_HAS_ORM_AO));
+      material.maps.forEach(bind);
+    }
+
+    function pass(shader, layerFlags = 0) {
+      for (let i = 0; i < commands.length; i += 8) {
+        const flags = commands[i + 6];
+        const first = commands[i + 3];
+        const faded = params[first * 4 + 2] < 1;
+        if (shader === shadow) {
+          if ((flags & SHADOW_EXCLUSIONS) || faded) continue;
+        } else {
+          const viewmodel = flags & DRAW_FLAG_VIEWMODEL;
+          const alpha = faded ? DRAW_FLAG_ALPHA_BLEND : flags & DRAW_FLAG_ALPHA_BLEND;
+          const layer = !viewmodel && (flags & DRAW_FLAG_DECAL) ? DRAW_FLAG_DECAL : viewmodel | alpha;
+          if (layer !== layerFlags) continue;
+        }
+        const asset = assets[commands[i]];
+        if (asset === null) continue;
+        const mesh = asset.meshes[commands[i + 1]];
+        const skinned = mesh.stride === 16 && !!(flags & DRAW_FLAG_SKINNED);
+        gl.uniform1i(shader.uSkinned, skinned);
+        if (skinned && paletteOffset !== commands[i + 5]) {
+          paletteOffset = commands[i + 5];
+          gl.bufferSubData(gl.UNIFORM_BUFFER, 0, skin, paletteOffset * 16, asset.joints * 16);
+        }
+        if (flags & DRAW_FLAG_DOUBLE_SIDED) gl.disable(gl.CULL_FACE);
+        else gl.enable(gl.CULL_FACE);
+        if (shader === scene) surface(mesh, asset.materials[commands[i + 2]] ?? fallback, flags);
+        gl.bindVertexArray(mesh.vao);
+        for (let j = first; j < first + commands[i + 4]; j++) {
+          gl.uniformMatrix4fv(shader.uModel, false, matrices, j * 16, 16);
+          if (shader === scene) gl.uniform4fv(scene.uParams, params, j * 4, 4);
+          draw(mesh.count);
+        }
+      }
+    }
+
+    stats.shadowMapSize = beginShadow(settings.graphicsQuality);
+    if (stats.shadowMapSize) {
+      gl.viewport(0, 0, stats.shadowMapSize, stats.shadowMapSize);
+      gl.clear(gl.DEPTH_BUFFER_BIT);
+      gl.enable(gl.DEPTH_TEST);
+      gl.enable(gl.POLYGON_OFFSET_FILL);
+      gl.polygonOffset(2, 4);
+      gl.useProgram(shadow.id);
+      pass(shadow);
+      gl.disable(gl.POLYGON_OFFSET_FILL);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    }
+
     gl.viewport(0, 0, canvas.width, canvas.height);
     gl.clear(gl.DEPTH_BUFFER_BIT);
     gl.disable(gl.DEPTH_TEST);
@@ -274,64 +419,35 @@ async function renderer(clientReady) {
     gl.useProgram(sky.id);
     gl.uniformMatrix4fv(sky.uView, false, camera, 0, 16);
     gl.uniformMatrix4fv(sky.uProj, false, camera, 16, 16);
+    gl.uniform1f(sky.uElapsed, camera[67]);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.enable(gl.DEPTH_TEST);
 
-    const commands = client.commands();
-    const matrices = client.matrices();
-    const params = client.params();
-    const skin = client.skin();
-    let paletteOffset = -1;
-    let currentMaterial;
-    function pass(viewmodel, alpha) {
-      for (let i = 0; i < commands.length; i += 8) {
-        const flags = commands[i + 6];
-        if (Boolean(flags & DRAW_FLAG_VIEWMODEL) !== viewmodel) continue;
-        const first = commands[i + 3];
-        const translucent = !!(flags & DRAW_FLAG_ALPHA_BLEND) || params[first * 4 + 2] < 1;
-        if (translucent !== alpha) continue;
-        const asset = assets[commands[i]];
-        const mesh = asset.meshes[commands[i + 1]];
-        const material = asset.materials[commands[i + 2]] ?? fallback;
-        const skinned = mesh.stride === 16 && !!(flags & DRAW_FLAG_SKINNED);
-        gl.uniform1i(scene.uSkinned, skinned);
-        if (skinned && paletteOffset !== commands[i + 5]) {
-          paletteOffset = commands[i + 5];
-          gl.bufferSubData(gl.UNIFORM_BUFFER, 0, skin, paletteOffset * 16, asset.joints * 16);
-        }
-        if (flags & DRAW_FLAG_DOUBLE_SIDED) gl.disable(gl.CULL_FACE);
-        else gl.enable(gl.CULL_FACE);
-        gl.uniform1i(scene.uBaked, mesh.stride === 10 && !material.emissiveOnly);
-        gl.uniform1i(scene.uHeatTip, !!((flags & DRAW_FLAG_HEAT_TIP) || (material.flags & 1)));
-        if (material !== currentMaterial) {
-          currentMaterial = material;
-          gl.uniform4fv(scene.uBase, material.base);
-          gl.uniform3fv(scene.uEmissive, material.emissive);
-          gl.uniform2fv(scene.uMetallicRoughness, material.metalRough);
-          gl.uniform4fv(scene.uUvTransform, material.uv);
-          gl.uniform1i(scene.uHasNormal, material.hasNormal);
-          material.maps.forEach(bind);
-        }
-        gl.bindVertexArray(mesh.vao);
-        for (let j = first; j < first + commands[i + 4]; j++) {
-          gl.uniformMatrix4fv(scene.uModel, false, matrices, j * 16, 16);
-          gl.uniform4fv(scene.uParams, params, j * 4, 4);
-          draw(mesh.count);
-        }
-      }
-    }
-
     function layer(viewmodel) {
+      const layerFlags = viewmodel ? DRAW_FLAG_VIEWMODEL : 0;
       gl.useProgram(scene.id);
       gl.uniform1i(scene.uViewmodel, viewmodel);
-      if (viewmodel) gl.uniform3f(scene.uEye, 0, 0, 0);
-      else gl.uniform3fv(scene.uEye, camera, 64, 3);
+      gl.uniform1i(scene.uShadowsEnabled, !viewmodel && stats.shadowMapSize > 0);
+      if (viewmodel) {
+        gl.uniform3f(scene.uEye, 0, 0, 0);
+        gl.uniform1f(scene.uMuzzleFlash, camera[68] ?? 0);
+        gl.uniform1f(scene.uFireHeat, camera[69] ?? 0);
+      } else {
+        gl.uniform3fv(scene.uEye, camera, 64, 3);
+      }
       gl.uniformMatrix4fv(scene.uViewProj, false, camera, viewmodel ? 48 : 32, 16);
-      pass(viewmodel, false);
+      pass(scene, layerFlags);
       gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.depthMask(false);
-      pass(viewmodel, true);
-      if (!viewmodel) effects(camera);
+      if (!viewmodel) {
+        gl.enable(gl.POLYGON_OFFSET_FILL);
+        gl.polygonOffset(-2, -2);
+        pass(scene, DRAW_FLAG_DECAL);
+        gl.disable(gl.POLYGON_OFFSET_FILL);
+      }
+      pass(scene, layerFlags | DRAW_FLAG_ALPHA_BLEND);
+      effects(camera, viewmodel);
       gl.depthMask(true);
       gl.disable(gl.BLEND);
     }

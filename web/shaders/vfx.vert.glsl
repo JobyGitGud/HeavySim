@@ -7,7 +7,7 @@ out vec2 vUv;
 out vec4 vColor;
 
 void main() {
-    vUv = aUv * 2.0 - 1.0;
+    vUv = aUv;
     vColor = aColor;
     gl_Position = uViewProj * vec4(aPosition, 1.0);
 }
