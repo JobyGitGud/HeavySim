@@ -113,11 +113,13 @@ pub fn fnv1a_32(text: str) -> u32 {
     h
 }
 
-priv fn to_ascii_lower(s: str) -> str {
+priv fn bone_key(s: str) -> str {
     let out = std.bytes.Bytes.with_capacity(s.len())
     for i in 0u64..s.len() {
         let b = s.byte(i)
-        if b >= 65u8 && b <= 90u8 {
+        if b == 46u8 && i + 2u64 == s.len() {
+            out.push_byte(95u8)
+        } else if b >= 65u8 && b <= 90u8 {
             out.push_byte(b + 32u8)
         } else {
             out.push_byte(b)
@@ -127,23 +129,25 @@ priv fn to_ascii_lower(s: str) -> str {
 }
 
 priv fn is_lower_body_bone(name: str) -> bool {
-    let lo = to_ascii_lower(name)
-    lo == "root"
-        || lo.starts_with("root")
-        || lo.starts_with("pelvis")
-        || lo.starts_with("thigh")
-        || lo.starts_with("shin")
-        || lo.starts_with("foot")
-        || lo.starts_with("toe")
-        || lo.starts_with("kneepad")
-        || lo.starts_with("shorts_hem")
+    let lo = bone_key(name)
+    lo == "root" || lo == "pelvis" || lo == "apron"
+        || lo.starts_with("thigh_")
+        || lo.starts_with("shin_")
+        || lo.starts_with("foot_")
+        || lo.starts_with("toe_")
+        || lo.starts_with("kneepad_")
+        || lo.starts_with("shorts_hem_")
         || lo.starts_with("coat_")
-        || lo.starts_with("apron")
-        || lo.starts_with("satchel")
+        || lo.starts_with("satchel_")
+}
+
+priv fn is_weapon_socket(name: str) -> bool {
+    let lo = bone_key(name)
+    lo == "weapon_r" || lo == "prop.grip" || lo == "prop.spin"
 }
 
 priv fn is_muzzle_node(name: str) -> bool {
-    let lo = to_ascii_lower(name)
+    let lo = bone_key(name)
     lo == "weapon_r" || lo == "muzzle" || lo == "prop.spin" || lo.contains("muzzle")
 }
 
@@ -490,27 +494,24 @@ priv fn read_tex_transform(tex_info: std.json.DocNode, mut uv_scale: [f32; 2], m
 }
 
 priv fn sqrt_f32_safe(x: f32) -> f32 {
-    if x <= 0.0f32 {
-        return 0.0f32
-    }
-    let d = x.to_f64()
-    let g = if d < 1.0f64 { 1.0f64 } else { d }
-    for _ in 0u64..20u64 {
-        g = 0.5f64 * (g + d / g)
-    }
-    g.to_f32()
+    std.f32.sqrt(std.f32.max(x, 0.0f32))
 }
 
-priv fn is_webp_magic(data: [u8]) -> bool {
-    data.len() >= 12u64
-        && data[0u64] == 82u8
-        && data[1u64] == 73u8
-        && data[2u64] == 70u8
-        && data[3u64] == 70u8
-        && data[8u64] == 87u8
-        && data[9u64] == 69u8
-        && data[10u64] == 66u8
-        && data[11u64] == 80u8
+priv fn image_extension(mime: str, data: [u8]) -> str fails { PackError } {
+    let webp = data.len() >= 12u64
+        && read_u32_le_glb(data, 0u64) == 0x46464952u32
+        && read_u32_le_glb(data, 8u64) == 0x50424557u32
+    let png = data.len() >= 8u64
+        && read_u32_le_glb(data, 0u64) == 0x474E5089u32
+        && read_u32_le_glb(data, 4u64) == 0x0A1A0A0Du32
+    let jpg = data.len() >= 3u64 && data[0u64] == 255u8 && data[1u64] == 216u8 && data[2u64] == 255u8
+    if webp && (mime == "image/webp" || mime.is_empty()) { return "webp" }
+    if png && (mime == "image/png" || mime.is_empty()) { return "png" }
+    if jpg && (mime == "image/jpeg" || mime.is_empty()) { return "jpg" }
+    if !mime.is_empty() && mime != "image/webp" && mime != "image/png" && mime != "image/jpeg" {
+        fail PackError.UnsupportedFormat { reason: "unsupported image type ${mime}" }
+    }
+    fail PackError.InvalidGlb { reason: "image signature does not match ${mime}" }
 }
 
 priv fn has_barrel_cluster_ancestor(nodes: Vec<PackedNode>, start_idx: i32) -> bool {
@@ -830,13 +831,10 @@ pub fn parse_glb(bytes: [u8], stem: str) -> PackedAsset fails { PackError } {
                 fail PackError.InvalidGlb { reason: "missing image bufferView" }
             }
             let mime = match img.get("mimeType") {
-                .Some(m) => m.as_str() ?? "image/webp",
-                .None => "image/webp",
+                .Some(m) => m.as_str() ?? "",
+                .None => "",
             }
-            if mime == "image/webp" && !is_webp_magic(bv.data.view_of()) {
-                fail PackError.InvalidGlb { reason: "image/webp missing RIFF WEBP magic" }
-            }
-            let ext = if is_webp_magic(bv.data.view_of()) { "webp" } else { "bin" }
+            let ext = image_extension(mime, bv.data.view_of())?
             let rel_path = "assets/tex/${stem}_${i}.${ext}"
             let copy_data = bv.data.clone()
             textures.push(PackedTexture { path: move rel_path, data: move copy_data })
@@ -1093,11 +1091,16 @@ pub fn parse_glb(bytes: [u8], stem: str) -> PackedAsset fails { PackError } {
     }
 
     if joint_count > 0u32 {
+        for i in 0u64..materials.len() {
+            if materials[i].mr_tex >= 0i32 && materials[i].mr_tex.to_u64() < textures.len() {
+                materials[i].flags = materials[i].flags | MAT_FLAG_HAS_ORM_AO
+            }
+        }
         for i in 0u64..nodes.len() {
             if nodes[i].joint_idx < 0i32 && !nodes[i].name.is_empty() {
                 if is_lower_body_bone(nodes[i].name) {
                     nodes[i].flags = nodes[i].flags | NODE_FLAG_LOWER_BODY
-                } else if nodes[i].name == "weapon_R" || nodes[i].name == "prop.grip" || nodes[i].name == "prop.spin" {
+                } else if is_weapon_socket(nodes[i].name) {
                     nodes[i].flags = nodes[i].flags | NODE_FLAG_UPPER_BODY
                 }
             }

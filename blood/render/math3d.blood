@@ -49,15 +49,7 @@ pub fn abs_f32(x: f32) -> f32 {
 }
 
 pub fn sqrt_f32(x: f32) -> f32 {
-    if x <= 0.0f32 {
-        return 0.0f32
-    }
-    let d = x.to_f64()
-    let g = if d < 1.0f64 { 1.0f64 } else { d }
-    for _ in 0u64..20u64 {
-        g = 0.5f64 * (g + d / g)
-    }
-    g.to_f32()
+    std.f32.sqrt(std.f32.max(x, 0.0f32))
 }
 
 pub fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 {

@@ -1,0 +1,72 @@
+namespace hs_sim.enemies
+
+test "feet pivot follows the short arc with bounded angular speed at 200 Hz" {
+    let rng = hs_sim.math3d.Prng.new(82u64)
+    let mgr = EnemyManager.new(mut rng)
+    let _ = mgr.spawn_enemy(EnemyClassId.Soldier, hs_sim.arena.SpawnPoint { x: 0.0, y: 0.0, z: 0.0, facing_yaw: 3.08 }, mut rng)
+    let actor = mgr.enemies[0u64]
+    actor.grounded = true
+    actor.yaw = -3.07
+    let dt = hs_sim.tf2.SIM_FIXED_DT
+    for _ in 0u64..60u64 { update_feet(mut actor, 0.0, dt) }
+    assert std.f64.abs(actor.feet_yaw - 3.08) < 0.0001
+    actor.yaw = -1.45
+    for _ in 0u64..190u64 {
+        let previous = actor.feet_yaw
+        update_feet(mut actor, 0.0, dt)
+        let moved = hs_sim.math3d.angle_delta(previous, actor.feet_yaw)
+        assert moved >= -0.0001 && moved <= 5.21 * dt
+    }
+    assert std.f64.abs(hs_sim.math3d.angle_delta(actor.feet_yaw, actor.yaw)) < 0.075
+    assert !actor.feet_turning
+    actor.yaw = 1.0
+    actor.vel = hs_sim.math3d.Vec3 { x: 0.0, y: 0.0, z: 245.0 }
+    for _ in 0u64..170u64 {
+        let previous = actor.feet_yaw
+        update_feet(mut actor, 245.0, dt)
+        assert std.f64.abs(hs_sim.math3d.angle_delta(previous, actor.feet_yaw)) <= 7.21 * dt
+    }
+    let delta = hs_sim.math3d.angle_delta(actor.yaw, actor.feet_yaw)
+    assert delta > 0.1 && delta < 0.25
+}
+
+test "dying actors settle on elevated surfaces and rebound once from hard launches" {
+    let rng = hs_sim.math3d.Prng.new(314u64)
+    let mgr = EnemyManager.new(mut rng)
+    let _ = mgr.spawn_enemy(EnemyClassId.Demoman, hs_sim.arena.SpawnPoint { x: 0.0, y: 32.0, z: 0.0, facing_yaw: 0.0 }, mut rng)
+    let actor = mgr.enemies[0u64]
+    let boxes = [hs_sim.arena.make_box(-120.0, 120.0, 0.0, 32.0, -120.0, 120.0, 1u32)]
+    let ramps = [hs_sim.arena.make_ramp(200.0, 360.0, -100.0, 100.0, 0.0, 0.0, 40.0, .PosX, 2u32)]
+    let dt = hs_sim.tf2.SIM_FIXED_DT
+    actor.state = EnemyState.Dying
+    actor.death_timer = DEATH_DURATION
+    actor.vel.z = 120.0
+    for _ in 0u64..130u64 {
+        update_dying_enemy(mut actor, dt, boxes, ramps)
+        assert actor.pos.y == 32.0 && actor.grounded
+    }
+    assert actor.pos.z > 8.0 && actor.pos.z < 16.0
+    actor.death_is_launch = true
+    actor.death_timer = DEATH_DURATION
+    actor.vel.y = 190.0
+    let peak = 0.0
+    let bounces = 0u64
+    for _ in 0u64..130u64 {
+        let before = actor.vel.y
+        update_dying_enemy(mut actor, dt, boxes, ramps)
+        assert actor.pos.y >= 32.0
+        peak = hs_sim.math3d.max_f64(peak, actor.pos.y)
+        if before < 0.0 && actor.vel.y > 0.0 { bounces = bounces + 1u64 }
+    }
+    assert peak > 52.0 && bounces == 1u64
+    assert actor.grounded && actor.pos.y == 32.0
+    actor.death_is_launch = false
+    actor.death_timer = DEATH_DURATION
+    actor.pos = hs_sim.math3d.Vec3 { x: 280.0, y: 20.0, z: 0.0 }
+    actor.vel = hs_sim.math3d.Vec3 { x: -120.0, y: 0.0, z: 0.0 }
+    for _ in 0u64..130u64 {
+        update_dying_enemy(mut actor, dt, boxes, ramps)
+        let support = hs_sim.arena.ramp_surface_y(ramps[0u64], actor.pos.x, actor.pos.z)
+        assert std.f64.abs(actor.pos.y - support) < 1e-5 && actor.grounded
+    }
+}

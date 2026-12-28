@@ -42,6 +42,7 @@ vec3 mappedNormal(vec3 n) {
     vec3 b = x * du.y + y * dv.y;
     float scale = inversesqrt(max(max(dot(t, t), dot(b, b)), 1e-12));
     vec3 map = texture(uNormal, vUv).xyz * 2.0 - 1.0;
+    if (uParams.w > 0.5 && uHasOrmAo) map.y = -map.y;
     return normalize(mat3(t * scale, b * scale, n) * map);
 }
 
@@ -154,10 +155,11 @@ vec3 lamp(Surface s, vec3 position) {
 
 vec3 worldLight(Surface s, float rim) {
     bool team = uParams.w > 0.5;
-    float wrap = team ? 0.42 : 0.0;
+    float wrap = team ? 0.16 : 0.0;
     vec3 light = vec3(0.0);
     if (dot(s.n, SUN) > -wrap) {
-        vec3 sun = linearColor(vec3(255, 224, 181)) * (3.05 * sunVisibility(s.n));
+        vec3 key = team ? linearColor(vec3(255, 231, 202)) * 3.55 : linearColor(vec3(255, 224, 181)) * 3.05;
+        vec3 sun = key * sunVisibility(s.n);
         light = directLight(s, SUN, sun, wrap);
     }
     float side = vPosition.x < 0.0 ? -560.0 : 560.0;
@@ -168,9 +170,10 @@ vec3 worldLight(Surface s, float rim) {
     light += lamp(s, vec3(-300, 260, end));
     light += lamp(s, vec3(300, 260, end));
     if (team) {
-        light += directLight(s, normalize(vec3(-0.4, 1.0, -0.25)), vec3(0.55, 0.80, 1.15), 0.35);
-        float upper = smoothstep(-0.15, 0.55, s.n.y);
-        light += vec3(0.07, 0.15, 0.26) * pow(1.0 - s.nv, 2.6) * upper;
+        light += directLight(s, normalize(vec3(-0.72, 0.81, -0.23)), vec3(0.74, 1.06, 1.55), 0.26);
+        float sky = smoothstep(-0.45, 0.72, s.n.y);
+        light += s.diffuse * vec3(0.43, 0.47, 0.54) * (0.38 + 0.62 * s.nv);
+        light += vec3(0.20, 0.34, 0.55) * rim * (0.20 + 0.80 * sky);
     }
     return light;
 }
@@ -200,19 +203,31 @@ void main() {
     vec4 base = uBase * texture(uAlbedo, vUv);
     vec3 mrSample = texture(uMetalRough, vUv).rgb;
     vec2 mr = uMetallicRoughness * mrSample.bg;
-    vec3 n = normalize(gl_FrontFacing ? vNormal : -vNormal);
-    if (uHasNormal) n = mappedNormal(n);
+    vec3 geometric = normalize(gl_FrontFacing ? vNormal : -vNormal);
+    vec3 n = uHasNormal ? mappedNormal(geometric) : geometric;
     vec3 v = normalize(uEye - vPosition);
     float nv = clamp(dot(n, v), 0.001, 1.0);
     Surface s = Surface(n, v, base.rgb * (1.0 - mr.x) / PI, mix(vec3(0.04), base.rgb, mr.x),
                         clamp(mr.y, 0.08, 1.0), nv);
-    float rim = pow(1.0 - nv, 3.6);
-    vec3 light = indirectLight(s, uHasOrmAo ? mix(1.0, mrSample.r, 0.72) : 1.0);
-    light += uViewmodel ? studioLight(s, rim) : worldLight(s, rim);
+
+    bool team = uParams.w > 0.5;
+    if (team) {
+        vec3 dx = dFdx(n);
+        vec3 dy = dFdy(n);
+        float variance = min(1.0, dot(dx, dx) + dot(dy, dy));
+        s.roughness = sqrt(min(1.0, s.roughness * s.roughness + 0.09 * variance));
+    }
+    float rim = team ? pow(1.0 - clamp(dot(geometric, v), 0.0, 1.0), 2.95) : pow(1.0 - nv, 3.6);
+    float ao = uHasOrmAo ? mix(1.0, mrSample.r, team ? 0.92 : 0.72) : 1.0;
+    vec3 light = indirectLight(s, ao);
+    vec3 direct = uViewmodel ? studioLight(s, rim) : worldLight(s, rim);
+    light = team ? light * 0.91 + direct * (0.63 * mix(1.0, ao, 0.53)) : light + direct;
     light += uEmissive * (uHeatTip ? 1.0 : 1.0 + uParams.y);
     if (uHeatTip && uParams.y > 0.01) light += barrelGlow();
-    light = mix(light, vec3(3.0, 2.0, 1.5), clamp(uParams.x, 0.0, 1.0));
+    vec3 impact = team ? 1.7 * light + vec3(1.0, 0.53, 0.30) * (0.27 + 0.82 * rim) : vec3(3.0, 2.0, 1.5);
+    light = mix(light, impact, clamp(uParams.x, 0.0, 1.0));
     float fog = uViewmodel ? 0.0 : smoothstep(1450.0, 4200.0, distance(uEye, vPosition));
+    if (team) fog *= 0.41;
     vec3 color = clamp((srgb(aces(light)) - 0.5) * 1.045 + 0.5, 0.0, 1.0);
     fragColor = vec4(mix(color, vec3(228, 192, 147) / 255.0, fog), base.a * uParams.z);
 }

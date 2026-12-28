@@ -1,0 +1,196 @@
+namespace hs_render
+
+priv fn clearance_push(value: f32, margin: f32) -> f32 {
+    if value > margin { return value }
+    let x = std.f32.max(value + margin, 0.0f32)
+    x * x / (4.0f32 * margin)
+}
+
+priv fn head_point(asset: HsAsset, pose: BonePose, base: BonePose, head: u64, offset: Vec3) -> Vec3 {
+    let skull = pose.actor(asset, head)
+    let relative = skull.rot.mul(base.actor(asset, head).rot.conjugate())
+    skull.pos.add(relative.rotate_vec3(offset))
+}
+
+priv fn shoulder_launcher(gun: ActorFrame, center: Vec3) -> ActorFrame {
+    let local = gun.rot.conjugate().rotate_vec3(center.sub(gun.pos))
+    let behind = clearance_push(local.y - 10.37f32, 0.7f32)
+    let height = local.z - 7.05f32
+    let radius = sqrt_f32(9.50f32 * 9.50f32 - height * height - behind * behind)
+    let shift = clearance_push(radius - local.x, 0.38f32)
+    let side = gun.rot.rotate_vec3(Vec3.new(-shift, 0.0f32, 0.0f32))
+    ActorFrame { pos: gun.pos.add(side), rot: gun.rot }
+}
+
+priv fn knee_clearance(knee: Vec3, gun: ActorFrame, center: Vec3, half_length: f32, separation: f32) -> f32 {
+    let local = gun.rot.conjugate().rotate_vec3(knee.sub(gun.pos)).sub(center)
+    let beyond = std.f32.max(0.0f32, std.f32.abs(local.y) - half_length)
+    let radius = sqrt_f32(separation * separation - local.x * local.x - beyond * beyond)
+    let up = gun.rot.rotate_vec3(Vec3.new(0.0f32, 0.0f32, 1.0f32))
+    let overlap = clearance_push(local.z + radius, 2.0f32)
+    overlap * ease(2.0f32, 6.0f32, radius) / std.f32.max(0.58f32, up.y)
+}
+
+priv fn knee_positions(asset: HsAsset, pose: BonePose, rig: RigBindings) -> [Option<Vec3>; 2] {
+    let knees: [Option<Vec3>; 2] = [.None, .None]
+    for i in 0u64..2u64 {
+        if rig.legs[i] is .Some(chain) {
+            knees[i] = .Some(pose.actor(asset, chain.lower).pos)
+        }
+    }
+    knees
+}
+
+priv fn brace_flamethrower(weapon: ActorFrame, center: Vec3, mask: Vec3, stride: f32, knees: [Option<Vec3>; 2]) -> ActorFrame {
+    let axis = weapon.rot.rotate_vec3(Vec3.new(0.0f32, 1.0f32, 0.0f32))
+    let forward = Vec3.new(axis.x, 0.0f32, axis.z).normalize()
+    let side = Vec3.new(forward.z, 0.0f32, -forward.x)
+    let up = weapon.rot.rotate_vec3(Vec3.new(0.0f32, 0.0f32, 1.0f32))
+    let down = std.f32.max(0.0f32, -axis.y)
+    let roll = std.f32.atan2(up.dot(side), up.dot(axis.cross(side)))
+    let high = 0.0f32
+    for leg in knees {
+        if leg is .Some(knee) {
+            high = std.f32.max(high, ease(-22.0f32, -10.5f32, knee.y - center.y))
+        }
+    }
+    let tuck = high * ease(-0.32f32, 0.04f32, -axis.y)
+    let needed = std.f32.max(0.77f32 * tuck, 1.06f32 * down + 0.135f32)
+    let angle = clearance_push(needed - roll, 0.08f32) * std.f32.max(tuck, ease(0.0f32, 0.41f32, down))
+    let orientation = Quat.from_axis_angle(axis, -angle).mul(weapon.rot).normalize()
+    let relative = weapon.pos.sub(center)
+    let push = clearance_push(12.43f32 + 9.3f32 * down - relative.dot(forward), 1.4f32)
+    let offset = clearance_push(relative.dot(side) + 6.75f32, 0.93f32) * ease(0.0f32, 0.54f32, down)
+    let pos = weapon.pos.add(forward.scale(push)).sub(side.scale(offset))
+    pos.y = pos.y - 1.9f32 * ease(0.41f32, 0.75f32, axis.y)
+    let belt = -9.35f32 + 9.27f32 * stride
+    let low = center.y + belt + (12.8f32 - 5.9f32 * stride) * down
+    let clearance = low
+    let tank = pos.add(axis.scale(10.6f32)).sub(orientation.rotate_vec3(Vec3.new(0.0f32, 0.0f32, 4.5f32)))
+    for leg in knees {
+        if leg is .Some(knee) {
+            let d = knee.sub(tank)
+            let near = 1.0f32 - ease(40.0f32, 218.0f32, d.x * d.x + d.z * d.z)
+            clearance = std.f32.max(clearance, lerp_f32(low, knee.y + 15.7f32 + 13.0f32 * down, near))
+        }
+    }
+    pos.y = pos.y + clearance_push(clearance - pos.y, 1.42f32)
+    let local = orientation.conjugate().rotate_vec3(mask.sub(pos))
+    let above = std.f32.max(0.0f32, local.z - 10.5f32)
+    let radius = sqrt_f32(9.15f32 * 9.15f32 - local.x * local.x - above * above)
+    let gap = clearance_push(radius + 2.83f32 + local.y, 0.85f32)
+    pos = pos.add(forward.scale(gap * ease(3.0f32, 5.0f32, radius)))
+    ActorFrame { pos, rot: orientation }
+}
+
+priv fn within_reach(asset: HsAsset, pose: BonePose, weapon: ActorFrame, grip: u64, support: Limb, candidate: ActorFrame) -> ActorFrame {
+    let target = candidate.compose(pose.actor(asset, grip).relative_to(weapon))
+    let start = pose.actor(asset, support.upper).pos
+    let elbow = pose.actor(asset, support.lower).pos
+    let reach = start.sub(elbow).len() + pose.actor(asset, support.end).pos.sub(elbow).len()
+    let span = target.pos.sub(start)
+    let pull = clearance_push(span.len() - reach * 1.106f32, 0.67f32)
+    ActorFrame { pos: candidate.pos.sub(span.normalize().scale(pull)), rot: candidate.rot }
+}
+
+priv fn raise_launcher(gun: ActorFrame, drum: bool, knees: [Option<Vec3>; 2]) -> ActorFrame {
+    let center = if drum { Vec3.new(0.0f32, -9.0f32, 3.55f32) } else { Vec3.new(0.0f32, -10.7f32, -0.35f32) }
+    let half_length = if drum { 5.0f32 } else { 2.2f32 }
+    let separation = if drum { 11.15f32 } else { 8.45f32 }
+    let lift = 0.0f32
+    for leg in knees {
+        if leg is .Some(knee) {
+            lift = std.f32.max(lift, knee_clearance(knee, gun, center, half_length, separation))
+        }
+    }
+    ActorFrame { pos: gun.pos.add(Vec3.new(0.0f32, lift, 0.0f32)), rot: gun.rot }
+}
+
+priv fn brace_grenade_launcher(gun: ActorFrame, chest: Vec3, knees: [Option<Vec3>; 2]) -> ActorFrame {
+    let barrel = gun.rot.rotate_vec3(Vec3.new(0.0f32, -1.0f32, 0.0f32))
+    let forward = Vec3.new(barrel.x, 0.0f32, barrel.z).normalize()
+    let shift = clearance_push(11.15f32 - 10.0f32 * barrel.y - gun.pos.sub(chest).dot(forward), 1.6f32)
+    let handle = ActorFrame { pos: gun.pos.add(forward.scale(shift)), rot: gun.rot }
+    raise_launcher(handle, true, knees)
+}
+
+priv fn weapon_carry(asset: HsAsset, rig: RigBindings, base: BonePose, pose: BonePose, cls: EnemyClass, mount: ActorFrame, stride: f32) -> ActorFrame {
+    if cls != EnemyClass.Soldier && cls != EnemyClass.Pyro && cls != EnemyClass.Demoman { return mount }
+    let .Some(grip) = rig.grip else { return mount }
+    let .Some(trigger) = rig.arms[1u64] else { return mount }
+    let .Some(socket) = rig.weapon else { return mount }
+    if asset.nodes[socket].parent_idx != trigger.end.to_i32() { return mount }
+    let knees = knee_positions(asset, pose, rig)
+    if cls == EnemyClass.Soldier {
+        let raised = raise_launcher(mount, false, knees)
+        let .Some(head) = rig.torso[3u64] else { return raised }
+        let helmet = head_point(asset, pose, base, head, Vec3.new(0.0f32, 5.6f32, 0.1f32))
+        return shoulder_launcher(raised, helmet)
+    }
+    let .Some(arm) = rig.arms[0u64] else { return mount }
+    let .Some(chest) = rig.torso[1u64] else { return mount }
+    let center = pose.actor(asset, chest).pos
+    let candidate = if cls == EnemyClass.Pyro {
+        let .Some(head) = rig.torso[3u64] else { return mount }
+        let mask = head_point(asset, pose, base, head, Vec3.new(0.0f32, 4.7f32, 1.8f32))
+        brace_flamethrower(mount, center, mask, stride, knees)
+    } else {
+        brace_grenade_launcher(mount, center, knees)
+    }
+    within_reach(asset, pose, mount, grip, arm, candidate)
+}
+
+priv fn solve_weapon_grips(asset: HsAsset, rig: RigBindings, base: BonePose, mut pose: BonePose, cls: EnemyClass, stride: f32) {
+    let .Some(w) = rig.weapon else { return }
+    let mount = pose.actor(asset, w)
+    let carry = weapon_carry(asset, rig, base, pose, cls, mount, stride)
+    for side in [1u64, 0u64] {
+        let .Some(chain) = rig.arms[side] else { continue }
+        let adjusted = side == 1u64 && asset.nodes[w].parent_idx == chain.end.to_i32() && (carry.pos != mount.pos || carry.rot != mount.rot)
+        let relative = match rig.rest_grips[side] {
+            .Some(v) => v,
+            .None => {
+                if !adjusted { continue }
+                pose.actor(asset, chain.end).relative_to(mount)
+            },
+        }
+        if asset.nodes[w].parent_idx == chain.end.to_i32() {
+            pose.pos[w] = base.pos[w]
+            pose.rot[w] = base.rot[w]
+        }
+        let target = if side == 0u64 {
+            match rig.grip {
+                .Some(g) => pose.actor(asset, g),
+                .None => mount.compose(relative),
+            }
+        } else {
+            carry.compose(relative)
+        }
+        let start = pose.actor(asset, chain.upper).pos
+        let elbow = pose.actor(asset, chain.lower).pos
+        let bent = elbow.sub(start)
+        let reach = bent.len() + pose.actor(asset, chain.end).pos.sub(elbow).len()
+        let span = target.pos.sub(start)
+        let axis = span.normalize()
+        let stretch = clamp_f32(span.len() - reach * 0.994f32, 0.0f32, reach * 0.12f32)
+        if stretch > 0.0f32 {
+            pose.offset_actor(asset, chain.upper, axis.scale(stretch))
+        }
+        let hint = bent.sub(axis.scale(bent.dot(axis)))
+        let outward = if side == 0u64 { 1.0f32 } else { -1.0f32 }
+        let guide = Vec3.new(outward, -0.75f32, -0.1f32)
+        let pole = if hint.len_sq() > 0.08f32 { hint.add(guide.scale(0.18f32)) } else { guide }
+        if adjusted && cls == EnemyClass.Pyro {
+            let wrist = base.actor(asset, chain.end)
+            let natural = target.rot.mul(wrist.rot.conjugate()).rotate_vec3(base.actor(asset, chain.lower).pos.sub(wrist.pos))
+            let barrel = carry.rot.rotate_vec3(Vec3.new(0.0f32, 1.0f32, 0.0f32))
+            let out = Vec3.new(-barrel.z, 0.0f32, barrel.x).normalize()
+            let guide = out.add(Vec3.new(0.0f32, -0.64f32, 0.0f32)).add(natural.normalize().scale(1.25f32))
+            let turn = carry.rot.mul(mount.rot.conjugate())
+            let travel = target.pos.sub(pose.actor(asset, chain.end).pos).len()
+            let raising = ease(0.0f32, 6.35f32, travel + 9.0f32 * sqrt_f32(1.0f32 - turn.w * turn.w))
+            pole = unit_perpendicular(axis, pole).lerp(guide, raising)
+        }
+        pose.solve_two_bone(asset, chain, target, pole)
+    }
+}

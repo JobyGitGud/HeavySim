@@ -7,3 +7,4 @@ functions/heavysim_api.wasm
 Thumbs.db
 
 assets-src/blender/classes/
+assets-src/blender/chars/__pycache__/

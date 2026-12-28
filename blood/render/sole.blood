@@ -1,0 +1,120 @@
+namespace hs_render
+
+@derive(Copy)
+pub struct GroundPlane {
+    pub slope_x: f32
+    pub slope_z: f32
+}
+
+pub fn GroundPlane.flat() -> GroundPlane {
+    GroundPlane { slope_x: 0.0f32, slope_z: 0.0f32 }
+}
+
+pub fn GroundPlane.from_normal(normal: Vec3) -> GroundPlane {
+    if normal.y < 0.7f32 || normal.x * normal.x + normal.z * normal.z < 1e-7f32 { return GroundPlane.flat() }
+    GroundPlane { slope_x: -normal.x / normal.y, slope_z: -normal.z / normal.y }
+}
+
+pub fn GroundPlane.up(ground: GroundPlane) -> Vec3 {
+    Vec3.new(-ground.slope_x, 1.0f32, -ground.slope_z)
+}
+
+pub fn GroundPlane.tilt(ground: GroundPlane) -> Quat {
+    if !ground.inclined() { return Quat.identity() }
+    shortest_arc(Vec3.new(0.0f32, 1.0f32, 0.0f32), ground.up())
+}
+
+pub fn GroundPlane.height_at(ground: GroundPlane, pos: Vec3) -> f32 {
+    ground.slope_x * pos.x + ground.slope_z * pos.z
+}
+
+pub fn GroundPlane.inclined(ground: GroundPlane) -> bool {
+    ground.slope_x != 0.0f32 || ground.slope_z != 0.0f32
+}
+
+@derive(Copy)
+pub struct Tread {
+    pub ankle: Vec3
+    pub tip: Vec3
+}
+
+pub struct Sole {
+    pub toe: Option<u64>
+    pub points: Vec<Tread>
+}
+
+priv fn bind_sole(asset: HsAsset, leg: Option<Limb>, toe: Option<u64>, measured: bool) -> Sole {
+    let sole = Sole { toe, points: [] }
+    if !measured { return sole }
+    let .Some(chain) = leg else { return sole }
+    let .Some(tip) = toe else { return sole }
+    let ankle = asset.nodes[chain.end].joint_idx
+    let ball = asset.nodes[tip].joint_idx
+    if ankle < 0i32 || ball < 0i32 || asset.nodes[tip].parent_idx != chain.end.to_i32() { return sole }
+    let foot_space = asset.nodes[chain.end].inv_bind
+    let toe_space = asset.nodes[tip].inv_bind
+    let toe_base = asset.nodes[tip].rest_pos
+    for mesh in asset.meshes {
+        if mesh.vertex_stride_f32 != 16u32 { continue }
+        for i in 0u64..mesh.vertex_count.to_u64() {
+            let start = i * 16u64
+            let height = mesh.vertices[start + 1u64]
+            if height > 1.0f32 { continue }
+            let p = Vec3.new(mesh.vertices[start], height, mesh.vertices[start + 2u64])
+            let fore = 0.0f32
+            let back = 0.0f32
+            for k in 0u64..4u64 {
+                let joint = mesh.vertices[start + 8u64 + k]
+                let weight = mesh.vertices[start + 12u64 + k]
+                if joint == ankle.to_f32() { back = back + weight }
+                if joint == ball.to_f32() { fore = fore + weight }
+            }
+            if back + fore < 0.995f32 { continue }
+            let pivot = foot_space.transform_point(p).scale(back).add(toe_base.scale(fore))
+            let t = toe_space.transform_point(p).scale(fore)
+            let seen = for point in sole.points {
+                if point.ankle.sub(pivot).len_sq() + point.tip.sub(t).len_sq() < 1e-5f32 {
+                    break true
+                }
+            } else { false }
+            if !seen { sole.points.push(Tread { ankle: pivot, tip: t }) }
+        }
+    }
+    sole
+}
+
+@derive(Copy)
+pub struct FootFrame {
+    pub ankle: ActorFrame
+    pub toe: Quat
+}
+
+priv fn tread_offset(boot: FootFrame, tread: Tread) -> Vec3 {
+    boot.ankle.rot.rotate_vec3(tread.ankle).add(boot.toe.rotate_vec3(tread.tip))
+}
+
+priv fn contact(points: [Tread], boot: FootFrame, previous: FootFrame, fallback: f32, up: Vec3) -> (f32, Tread) {
+    let flat = Tread { ankle: Vec3.zero(), tip: Vec3.zero() }
+    if points.len() == 0u64 { return (fallback, flat) }
+    let ankle = boot.ankle.rot.conjugate().rotate_vec3(up)
+    let toe = boot.toe.conjugate().rotate_vec3(up)
+    let both_a = ankle.add(previous.ankle.rot.conjugate().rotate_vec3(up))
+    let both_t = toe.add(previous.toe.conjugate().rotate_vec3(up))
+    let low = 1e9f32
+    let support = 1e9f32
+    for point in points {
+        low = std.f32.min(low, ankle.dot(point.ankle) + toe.dot(point.tip))
+        support = std.f32.min(support, both_a.dot(point.ankle) + both_t.dot(point.tip))
+    }
+    let sum = flat
+    let count = 0.0f32
+    for point in points {
+        if both_a.dot(point.ankle) + both_t.dot(point.tip) <= support + 0.15f32 {
+            sum.ankle = sum.ankle.add(point.ankle)
+            sum.tip = sum.tip.add(point.tip)
+            count = count + 1.0f32
+        }
+    }
+    let scale = 1.0f32 / std.f32.max(count, 1.0f32)
+    (-low, Tread { ankle: sum.ankle.scale(scale), tip: sum.tip.scale(scale) })
+}

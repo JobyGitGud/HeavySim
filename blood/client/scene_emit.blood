@@ -29,6 +29,7 @@ pub struct EnemyAnimEntry {
     pub eval: hs_render.SkelEvaluator
     pub prev_hit_flash: f64
     pub prev_grounded: bool
+    pub prev_vertical_speed: f32
     pub death_triggered: bool
     pub seen_this_frame: bool
 }
@@ -67,6 +68,17 @@ pub fn weapon_slot_for_class(c: hs_sim.enemies.EnemyClassId) -> u32 {
         hs_sim.enemies.EnemyClassId.Demoman => SLOT_GRENADE_LAUNCHER,
         hs_sim.enemies.EnemyClassId.Heavy => SLOT_MINIGUN_WORLD,
         hs_sim.enemies.EnemyClassId.Medic => SLOT_MEDIGUN,
+    }
+}
+
+priv fn weapon_muzzle(c: hs_sim.enemies.EnemyClassId) -> hs_render.Vec3 {
+    match c {
+        hs_sim.enemies.EnemyClassId.Scout => hs_render.Vec3.new(1.95f32, 24.01f32, -2.7f32),
+        hs_sim.enemies.EnemyClassId.Soldier => hs_render.Vec3.new(0.0f32, -26.60f32, 7.06f32),
+        hs_sim.enemies.EnemyClassId.Pyro => hs_render.Vec3.new(0.0f32, 33.05f32, 7.2f32),
+        hs_sim.enemies.EnemyClassId.Demoman => hs_render.Vec3.new(0.0f32, -23.0f32, 6.43f32),
+        hs_sim.enemies.EnemyClassId.Heavy => hs_render.Vec3.new(18.6f32, -15.0f32, -0.34f32),
+        hs_sim.enemies.EnemyClassId.Medic => hs_render.Vec3.new(2.2f32, 19.77f32, -6.65f32),
     }
 }
 
@@ -127,6 +139,7 @@ priv fn find_or_add_enemy_anim(
     mut anims: Vec<EnemyAnimEntry>,
     id: u32,
     class_id: hs_sim.enemies.EnemyClassId,
+    stride_seed: f32,
 ) -> u64 {
     for i in 0u64..anims.len() {
         if anims[i].id == id {
@@ -135,11 +148,15 @@ priv fn find_or_add_enemy_anim(
         }
     }
     let idx = anims.len()
+    let eval = hs_render.SkelEvaluator.new(sim_class_to_render(class_id))
+    eval.loco_phase = stride_seed
+    eval.idle_time = 2.0f32 * stride_seed
     anims.push(EnemyAnimEntry {
         id,
-        eval: hs_render.SkelEvaluator.new(sim_class_to_render(class_id)),
+        eval: move eval,
         prev_hit_flash: 0.0,
         prev_grounded: true,
+        prev_vertical_speed: 0.0f32,
         death_triggered: false,
         seen_this_frame: true,
     })
@@ -239,7 +256,7 @@ priv fn emit_medkits(
 priv fn emit_contact_shadow(
     mut fb: hs_render.SceneFrameBuffers, arena: hs_sim.arena.ArenaData,
     pos: hs_sim.math3d.Vec3, radius: f64, base_alpha: f32,
-) {
+) -> hs_render.Vec3 {
     let origin = hs_sim.math3d.Vec3 { x: pos.x, y: pos.y + 8.0, z: pos.z }
     let down = hs_sim.math3d.Vec3 { x: 0.0, y: -1.0, z: 0.0 }
     let ground_y = 0.0
@@ -259,6 +276,7 @@ priv fn emit_contact_shadow(
         normal, diameter.to_f32(), 0.0f32,
         hs_render.Vec4 { x: 0.02f32, y: 0.015f32, z: 0.015f32, w: alpha },
     )
+    normal
 }
 
 priv fn emit_enemies(
@@ -279,9 +297,9 @@ priv fn emit_enemies(
         let e = enemies[i]
         let a_slot = actor_slot_for_class(e.class_id)
         let w_slot = weapon_slot_for_class(e.class_id)
-        let anim_idx = find_or_add_enemy_anim(mut enemy_anims, e.id, e.class_id)
+        let anim_idx = find_or_add_enemy_anim(mut enemy_anims, e.id, e.class_id, e.stride_seed.to_f32())
 
-        if e.hit_flash > 0.01 && enemy_anims[anim_idx].prev_hit_flash <= 0.01 {
+        if e.hit_flash > enemy_anims[anim_idx].prev_hit_flash + 0.01 {
             enemy_anims[anim_idx].eval.trigger_hit_flinch(
                 e.flinch_local_x.to_f32(),
                 e.flinch_local_z.to_f32(),
@@ -291,9 +309,11 @@ priv fn emit_enemies(
         enemy_anims[anim_idx].prev_hit_flash = e.hit_flash
 
         if e.grounded && !enemy_anims[anim_idx].prev_grounded {
-            enemy_anims[anim_idx].eval.trigger_landing(0.75f32)
+            let impact = hs_render.clamp_f32(-enemy_anims[anim_idx].prev_vertical_speed / 320.0f32, 0.26f32, 1.35f32)
+            enemy_anims[anim_idx].eval.trigger_landing(impact)
         }
         enemy_anims[anim_idx].prev_grounded = e.grounded
+        enemy_anims[anim_idx].prev_vertical_speed = e.vel.y.to_f32()
 
         if e.state == hs_sim.enemies.EnemyState.Dying && !enemy_anims[anim_idx].death_triggered {
             enemy_anims[anim_idx].death_triggered = true
@@ -308,16 +328,15 @@ priv fn emit_enemies(
         let horiz_speed = hs_render.sqrt_f32((e.vel.x * e.vel.x + e.vel.z * e.vel.z).to_f32())
         let base_state = if e.state == hs_sim.enemies.EnemyState.Dying {
             hs_render.AnimBaseState.Death
-        } else if !e.grounded && e.crouch_tucked {
+        } else if !e.grounded {
             hs_render.AnimBaseState.JumpTuck
-        } else if e.grounded && horiz_speed > 18.0f32 {
+        } else if e.grounded && horiz_speed > 1.0f32 {
             hs_render.AnimBaseState.Run
         } else {
             hs_render.AnimBaseState.Idle
         }
 
         let max_speed = hs_sim.math3d.max_f64(120.0, spec.move_speed).to_f32()
-        let run_time_scale = hs_render.clamp_f32(horiz_speed / max_speed, 0.75f32, 1.6f32)
         let chest_y = e.pos.y + spec.height * 0.68
         let to_px = player_eye.x - e.pos.x
         let to_pz = player_eye.z - e.pos.z
@@ -332,11 +351,7 @@ priv fn emit_enemies(
         let local_move_x = (vx * cos_y - vz * sin_y) / max_speed
         let local_move_z = (vx * sin_y + vz * cos_y) / max_speed
 
-        let entity_world = hs_render.Mat4.from_trs(
-            sim_vec3_to_render(e.pos),
-            hs_render.Quat.from_axis_angle(hs_render.Vec3.new(0.0f32, 1.0f32, 0.0f32), e.feet_yaw.to_f32()),
-            hs_render.Vec3.one(),
-        )
+        let facing = hs_render.Quat.from_axis_angle(hs_render.Vec3.new(0.0f32, 1.0f32, 0.0f32), e.feet_yaw.to_f32())
         let alpha = if e.state == hs_sim.enemies.EnemyState.Dying {
             hs_render.clamp_f32(1.0f32 - e.death_progress.to_f32() * 0.65f32, 0.25f32, 1.0f32)
         } else {
@@ -352,7 +367,11 @@ priv fn emit_enemies(
         let anim_in = hs_render.SkelAnimInput {
             state: base_state,
             dt: frame_dt,
-            run_time_scale,
+            world_position: sim_vec3_to_render(e.pos),
+            ground: hs_render.GroundPlane.flat(),
+            feet_yaw: e.feet_yaw.to_f32(),
+            vertical_speed: e.vel.y.to_f32(),
+            death_progress: e.death_progress.to_f32(),
             fire_kick: e.weapon_kick.to_f32(),
             aim_pitch,
             aim_yaw_delta,
@@ -368,7 +387,16 @@ priv fn emit_enemies(
                 } else {
                     0.84f32
                 }
-                emit_contact_shadow(mut fb, arena, e.pos, spec.radius, shadow_alpha)
+                let normal = emit_contact_shadow(mut fb, arena, e.pos, spec.radius, shadow_alpha)
+                let orientation = facing
+                if e.grounded || base_state == hs_render.AnimBaseState.Death {
+                    anim_in.ground = hs_render.GroundPlane.from_normal(facing.conjugate().rotate_vec3(normal))
+                    if base_state == hs_render.AnimBaseState.Death && anim_in.ground.inclined() {
+                        let fall = hs_render.clamp_f32((anim_in.death_progress - 0.24f32) * 1.8f32, 0.0f32, 1.0f32)
+                        orientation = facing.mul(hs_render.Quat.identity().nlerp(anim_in.ground.tilt(), fall))
+                    }
+                }
+                let entity_world = hs_render.Mat4.from_trs(anim_in.world_position, orientation, hs_render.Vec3.one())
                 let palette = enemy_anims[anim_idx].eval.evaluate(actor_asset, anim_in)
                 fb.push_skinned_asset(a_slot, actor_asset, entity_world, palette, params)
 
@@ -381,7 +409,7 @@ priv fn emit_enemies(
 
                 if e.muzzle_glow_alpha > 0.01 {
                     let muzzle_world = entity_world.mul(palette.weapon_socket_world).transform_point(
-                        hs_render.Vec3.new(0.0f32, 18.0f32, 6.0f32),
+                        weapon_muzzle(e.class_id),
                     )
                     fb.push_camera_billboard(
                         muzzle_world,
