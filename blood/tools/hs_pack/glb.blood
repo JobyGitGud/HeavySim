@@ -1,0 +1,1235 @@
+namespace hs_pack
+
+pub const HSBN_MAGIC: u32 = 0x4E425348u32
+pub const HSBN_VERSION: u32 = 1u32
+
+pub const HEADER_FLAG_SKINNED: u32 = 1u32
+pub const HEADER_FLAG_HAS_BARREL_CLUSTER: u32 = 2u32
+pub const HEADER_FLAG_HAS_HEAT_TIP: u32 = 4u32
+
+pub const MAT_FLAG_HEAT_TIP: u32 = 1u32
+pub const MAT_FLAG_ALPHA_BLEND: u32 = 2u32
+pub const MAT_FLAG_DOUBLE_SIDED: u32 = 4u32
+pub const MAT_FLAG_BARREL_CLUSTER: u32 = 8u32
+
+pub const NODE_FLAG_BARREL_CLUSTER: u32 = 1u32
+pub const NODE_FLAG_MUZZLE: u32 = 2u32
+pub const NODE_FLAG_UPPER_BODY: u32 = 4u32
+pub const NODE_FLAG_LOWER_BODY: u32 = 8u32
+
+pub struct PackedTexture {
+    pub path: str
+    pub data: Vec<u8>
+}
+
+pub struct PackedMaterial {
+    pub name: str
+    pub base_color: [f32; 4]
+    pub emissive: [f32; 3]
+    pub metallic: f32
+    pub roughness: f32
+    pub albedo_tex: i32
+    pub normal_tex: i32
+    pub mr_tex: i32
+    pub flags: u32
+    pub uv_scale: [f32; 2]
+    pub uv_offset: [f32; 2]
+}
+
+pub struct PackedMesh {
+    pub material_idx: u32
+    pub node_idx: u32
+    pub vertex_count: u32
+    pub index_count: u32
+    pub vertex_stride_f32: u32
+    pub bounds_min: [f32; 3]
+    pub bounds_max: [f32; 3]
+    pub vertices: Vec<f32>
+    pub indices: Vec<u32>
+}
+
+pub struct PackedNode {
+    pub name: str
+    pub parent_idx: i32
+    pub joint_idx: i32
+    pub name_hash: u32
+    pub flags: u32
+    pub rest_pos: [f32; 3]
+    pub rest_rot: [f32; 4]
+    pub rest_scale: [f32; 3]
+    pub inv_bind: [f32; 16]
+}
+
+pub struct PackedChannel {
+    pub node_idx: u32
+    pub target_path: u32
+    pub times: Vec<f32>
+    pub values: Vec<f32>
+}
+
+pub struct PackedClip {
+    pub name: str
+    pub duration_sec: f32
+    pub channels: Vec<PackedChannel>
+}
+
+pub struct PackedAsset {
+    pub stem: str
+    pub joint_count: u32
+    pub flags: u32
+    pub textures: Vec<PackedTexture>
+    pub materials: Vec<PackedMaterial>
+    pub meshes: Vec<PackedMesh>
+    pub nodes: Vec<PackedNode>
+    pub clips: Vec<PackedClip>
+}
+
+priv struct DecodedView {
+    pub data: Vec<u8>
+    pub byte_stride: u64
+}
+
+@derive(Copy)
+priv struct AccessorInfo {
+    pub bv_idx: u64
+    pub byte_offset: u64
+    pub component_type: u64
+    pub count: u64
+    pub elem_count: u64
+    pub normalized: bool
+}
+
+@overflow(wrap)
+pub fn fnv1a_32(text: str) -> u32 {
+    let h: u32 = 2166136261u32
+    for i in 0u64..text.len() {
+        h = h ^ text.byte(i).to_u32()
+        h = h * 16777619u32
+    }
+    h
+}
+
+priv fn to_ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b >= 65u8 && b <= 90u8 {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? s.clone()
+}
+
+priv fn is_lower_body_bone(name: str) -> bool {
+    let lo = to_ascii_lower(name)
+    lo == "root"
+        || lo.starts_with("root")
+        || lo.starts_with("pelvis")
+        || lo.starts_with("thigh")
+        || lo.starts_with("shin")
+        || lo.starts_with("foot")
+        || lo.starts_with("toe")
+        || lo.starts_with("kneepad")
+        || lo.starts_with("shorts_hem")
+        || lo.starts_with("coat_")
+        || lo.starts_with("apron")
+        || lo.starts_with("satchel")
+}
+
+priv fn is_muzzle_node(name: str) -> bool {
+    let lo = to_ascii_lower(name)
+    lo == "weapon_r" || lo == "muzzle" || lo == "prop.spin" || lo.contains("muzzle")
+}
+
+priv fn identity_mat4() -> [f32; 16] {
+    [
+        1.0f32, 0.0f32, 0.0f32, 0.0f32,
+        0.0f32, 1.0f32, 0.0f32, 0.0f32,
+        0.0f32, 0.0f32, 1.0f32, 0.0f32,
+        0.0f32, 0.0f32, 0.0f32, 1.0f32,
+    ]
+}
+
+priv fn read_u32_le_glb(bytes: [u8], at: u64) -> u32 {
+    let b0 = bytes[at].to_u32()
+    let b1 = bytes[at + 1u64].to_u32()
+    let b2 = bytes[at + 2u64].to_u32()
+    let b3 = bytes[at + 3u64].to_u32()
+    b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)
+}
+
+priv fn read_u16_le_glb(bytes: [u8], at: u64) -> u16 {
+    let b0 = bytes[at].to_u16()
+    let b1 = bytes[at + 1u64].to_u16()
+    b0 | (b1 << 8u16)
+}
+
+priv fn component_byte_size(ct: u64) -> u64 fails { PackError } {
+    if ct == 5120u64 || ct == 5121u64 {
+        1u64
+    } else if ct == 5122u64 || ct == 5123u64 {
+        2u64
+    } else if ct == 5125u64 || ct == 5126u64 {
+        4u64
+    } else {
+        fail PackError.UnsupportedFormat { reason: "unsupported accessor componentType" }
+    }
+}
+
+priv fn type_elem_count(ty: str) -> u64 fails { PackError } {
+    if ty == "SCALAR" {
+        1u64
+    } else if ty == "VEC2" {
+        2u64
+    } else if ty == "VEC3" {
+        3u64
+    } else if ty == "VEC4" {
+        4u64
+    } else if ty == "MAT4" {
+        16u64
+    } else if ty == "MAT3" {
+        9u64
+    } else if ty == "MAT2" {
+        4u64
+    } else {
+        fail PackError.UnsupportedFormat { reason: "unsupported accessor type" }
+    }
+}
+
+priv fn read_component_f32(data: [u8], off: u64, ct: u64, normalized: bool) -> f32 fails { PackError } {
+    if ct == 5126u64 {
+        return f32_from_bits(read_u32_le_glb(data, off))
+    }
+    if ct == 5120u64 {
+        let v = data[off].to_i8().to_f32()
+        if normalized {
+            let s = v / 127.0f32
+            return if s < -1.0f32 { -1.0f32 } else { s }
+        }
+        return v
+    }
+    if ct == 5121u64 {
+        let v = data[off].to_f32()
+        if normalized {
+            return v / 255.0f32
+        }
+        return v
+    }
+    if ct == 5122u64 {
+        let v = read_u16_le_glb(data, off).to_i16().to_f32()
+        if normalized {
+            let s = v / 32767.0f32
+            return if s < -1.0f32 { -1.0f32 } else { s }
+        }
+        return v
+    }
+    if ct == 5123u64 {
+        let v = read_u16_le_glb(data, off).to_f32()
+        if normalized {
+            return v / 65535.0f32
+        }
+        return v
+    }
+    if ct == 5125u64 {
+        return read_u32_le_glb(data, off).to_f32()
+    }
+    fail PackError.UnsupportedFormat { reason: "unknown component type" }
+}
+
+priv fn read_component_u32(data: [u8], off: u64, ct: u64) -> u32 fails { PackError } {
+    if ct == 5121u64 {
+        data[off].to_u32()
+    } else if ct == 5123u64 {
+        read_u16_le_glb(data, off).to_u32()
+    } else if ct == 5125u64 {
+        read_u32_le_glb(data, off)
+    } else {
+        fail PackError.UnsupportedFormat { reason: "unsupported integer accessor componentType" }
+    }
+}
+
+priv fn parse_accessor_info(acc: std.json.DocNode) -> AccessorInfo fails { PackError } {
+    let bv_idx = match acc.get("bufferView") {
+        .Some(n) => n.as_u64() ?? 0u64,
+        .None => fail PackError.InvalidGlb { reason: "accessor missing bufferView" },
+    }
+    let byte_offset = match acc.get("byteOffset") {
+        .Some(n) => n.as_u64() ?? 0u64,
+        .None => 0u64,
+    }
+    let component_type = match acc.get("componentType") {
+        .Some(n) => n.as_u64() ?? 0u64,
+        .None => fail PackError.InvalidGlb { reason: "accessor missing componentType" },
+    }
+    let count = match acc.get("count") {
+        .Some(n) => n.as_u64() ?? 0u64,
+        .None => fail PackError.InvalidGlb { reason: "accessor missing count" },
+    }
+    let ty_str = match acc.get("type") {
+        .Some(n) => n.as_str() ?? "",
+        .None => fail PackError.InvalidGlb { reason: "accessor missing type" },
+    }
+    let elem_count = type_elem_count(ty_str)?
+    let normalized = match acc.get("normalized") {
+        .Some(n) => n.as_bool() ?? false,
+        .None => false,
+    }
+    AccessorInfo { bv_idx, byte_offset, component_type, count, elem_count, normalized }
+}
+
+priv fn read_accessor_f32s(views: Vec<DecodedView>, info: AccessorInfo) -> Vec<f32> fails { PackError } {
+    if info.bv_idx >= views.len() {
+        fail PackError.InvalidGlb { reason: "accessor bufferView out of range" }
+    }
+    let view_ref = views.get_view(info.bv_idx)
+    let .Some(bv) = view_ref else {
+        fail PackError.InvalidGlb { reason: "missing bufferView" }
+    }
+    let csize = component_byte_size(info.component_type)?
+    let packed_stride = csize * info.elem_count
+    let stride = if bv.byte_stride > 0u64 { bv.byte_stride } else { packed_stride }
+    let out = Vec.with_capacity<f32>(info.count * info.elem_count)
+    let bytes = bv.data.view_of()
+    for i in 0u64..info.count {
+        let base = info.byte_offset + i * stride
+        if base + packed_stride > bytes.len() {
+            fail PackError.InvalidGlb { reason: "accessor read past bufferView end" }
+        }
+        for c in 0u64..info.elem_count {
+            let val = read_component_f32(bytes, base + c * csize, info.component_type, info.normalized)?
+            out.push(val)
+        }
+    }
+    out
+}
+
+priv fn read_accessor_u32s(views: Vec<DecodedView>, info: AccessorInfo) -> Vec<u32> fails { PackError } {
+    if info.bv_idx >= views.len() {
+        fail PackError.InvalidGlb { reason: "accessor bufferView out of range" }
+    }
+    let view_ref = views.get_view(info.bv_idx)
+    let .Some(bv) = view_ref else {
+        fail PackError.InvalidGlb { reason: "missing bufferView" }
+    }
+    let csize = component_byte_size(info.component_type)?
+    let packed_stride = csize * info.elem_count
+    let stride = if bv.byte_stride > 0u64 { bv.byte_stride } else { packed_stride }
+    let out = Vec.with_capacity<u32>(info.count * info.elem_count)
+    let bytes = bv.data.view_of()
+    for i in 0u64..info.count {
+        let base = info.byte_offset + i * stride
+        if base + packed_stride > bytes.len() {
+            fail PackError.InvalidGlb { reason: "integer accessor read past bufferView end" }
+        }
+        for c in 0u64..info.elem_count {
+            let val = read_component_u32(bytes, base + c * csize, info.component_type)?
+            out.push(val)
+        }
+    }
+    out
+}
+
+priv fn decode_all_buffer_views(root: std.json.DocNode, bin: [u8]) -> Vec<DecodedView> fails { PackError } {
+    let views: Vec<DecodedView> = []
+    let .Some(bvs) = root.get("bufferViews") else {
+        return views
+    }
+    let n = bvs.len()
+    for i in 0u64..n {
+        let .Some(bv) = bvs.at(i) else {
+            fail PackError.InvalidGlb { reason: "invalid bufferView entry" }
+        }
+        let byte_stride = match bv.get("byteStride") {
+            .Some(s) => s.as_u64() ?? 0u64,
+            .None => 0u64,
+        }
+        let mo_opt: Option<std.json.DocNode> = match bv.get("extensions") {
+            .Some(ext) => ext.get("EXT_meshopt_compression"),
+            .None => .None,
+        }
+        if mo_opt is .Some(mo) {
+            let mo_off = match mo.get("byteOffset") {
+                .Some(o) => o.as_u64() ?? 0u64,
+                .None => 0u64,
+            }
+            let mo_len = match mo.get("byteLength") {
+                .Some(l) => l.as_u64() ?? 0u64,
+                .None => fail PackError.InvalidGlb { reason: "meshopt missing byteLength" },
+            }
+            let mo_stride = match mo.get("byteStride") {
+                .Some(s) => s.as_u64() ?? 0u64,
+                .None => fail PackError.InvalidGlb { reason: "meshopt missing byteStride" },
+            }
+            let mo_count = match mo.get("count") {
+                .Some(c) => c.as_u64() ?? 0u64,
+                .None => fail PackError.InvalidGlb { reason: "meshopt missing count" },
+            }
+            let mode = match mo.get("mode") {
+                .Some(m) => m.as_str() ?? "",
+                .None => fail PackError.InvalidGlb { reason: "meshopt missing mode" },
+            }
+            let filter = match mo.get("filter") {
+                .Some(f) => f.as_str() ?? "NONE",
+                .None => "NONE",
+            }
+            if mo_off + mo_len > bin.len() {
+                fail PackError.InvalidGlb { reason: "meshopt slice past BIN chunk" }
+            }
+            let chunk = bin[mo_off..(mo_off + mo_len)]
+            if mode == "ATTRIBUTES" {
+                let decoded = decode_vertex_buffer(chunk, mo_count, mo_stride)?
+                if filter == "OCTAHEDRAL" {
+                    apply_filter_octahedral(mut decoded, mo_count, mo_stride)?
+                } else if filter == "QUATERNION" {
+                    apply_filter_quaternion(mut decoded, mo_count, mo_stride)?
+                } else if filter == "EXPONENTIAL" {
+                    apply_filter_exponential(mut decoded, mo_count, mo_stride)?
+                } else if filter != "NONE" {
+                    fail PackError.UnsupportedFormat { reason: "unsupported meshopt filter" }
+                }
+                views.push(DecodedView { data: move decoded, byte_stride })
+            } else if mode == "TRIANGLES" {
+                let idxs = decode_index_buffer(chunk, mo_count)?
+                let packed = Vec.with_capacity<u8>(mo_count * mo_stride)
+                if mo_stride == 2u64 {
+                    for idx in idxs {
+                        packed.push((idx & 255u32).to_u8())
+                        packed.push(((idx >> 8u32) & 255u32).to_u8())
+                    }
+                } else if mo_stride == 4u64 {
+                    for idx in idxs {
+                        packed.push((idx & 255u32).to_u8())
+                        packed.push(((idx >> 8u32) & 255u32).to_u8())
+                        packed.push(((idx >> 16u32) & 255u32).to_u8())
+                        packed.push(((idx >> 24u32) & 255u32).to_u8())
+                    }
+                } else {
+                    fail PackError.UnsupportedFormat { reason: "unsupported triangle index stride" }
+                }
+                views.push(DecodedView { data: move packed, byte_stride })
+            } else {
+                fail PackError.UnsupportedFormat { reason: "unsupported meshopt mode" }
+            }
+        } else {
+            let bv_off = match bv.get("byteOffset") {
+                .Some(o) => o.as_u64() ?? 0u64,
+                .None => 0u64,
+            }
+            let bv_len = match bv.get("byteLength") {
+                .Some(l) => l.as_u64() ?? 0u64,
+                .None => fail PackError.InvalidGlb { reason: "bufferView missing byteLength" },
+            }
+            if bv_off + bv_len > bin.len() {
+                fail PackError.InvalidGlb { reason: "bufferView slice past BIN chunk" }
+            }
+            let raw = Vec.with_capacity<u8>(bv_len)
+            for j in 0u64..bv_len {
+                raw.push(bin[bv_off + j])
+            }
+            views.push(DecodedView { data: move raw, byte_stride })
+        }
+    }
+    views
+}
+
+priv fn read_f32_array3(node: std.json.DocNode, key: str, def: [f32; 3]) -> [f32; 3] {
+    let .Some(arr) = node.get(key) else {
+        return def
+    }
+    if arr.len() < 3u64 {
+        return def
+    }
+    let x = match arr.at(0u64) { .Some(v) => (v.as_f64() ?? def[0u64].to_f64()).to_f32(), .None => def[0u64] }
+    let y = match arr.at(1u64) { .Some(v) => (v.as_f64() ?? def[1u64].to_f64()).to_f32(), .None => def[1u64] }
+    let z = match arr.at(2u64) { .Some(v) => (v.as_f64() ?? def[2u64].to_f64()).to_f32(), .None => def[2u64] }
+    [x, y, z]
+}
+
+priv fn read_f32_array4(node: std.json.DocNode, key: str, def: [f32; 4]) -> [f32; 4] {
+    let .Some(arr) = node.get(key) else {
+        return def
+    }
+    if arr.len() < 4u64 {
+        return def
+    }
+    let x = match arr.at(0u64) { .Some(v) => (v.as_f64() ?? def[0u64].to_f64()).to_f32(), .None => def[0u64] }
+    let y = match arr.at(1u64) { .Some(v) => (v.as_f64() ?? def[1u64].to_f64()).to_f32(), .None => def[1u64] }
+    let z = match arr.at(2u64) { .Some(v) => (v.as_f64() ?? def[2u64].to_f64()).to_f32(), .None => def[2u64] }
+    let w = match arr.at(3u64) { .Some(v) => (v.as_f64() ?? def[3u64].to_f64()).to_f32(), .None => def[3u64] }
+    [x, y, z, w]
+}
+
+priv fn read_f32_array2(node: std.json.DocNode, key: str, def: [f32; 2]) -> [f32; 2] {
+    let .Some(arr) = node.get(key) else {
+        return def
+    }
+    if arr.len() < 2u64 {
+        return def
+    }
+    let x = match arr.at(0u64) { .Some(v) => (v.as_f64() ?? def[0u64].to_f64()).to_f32(), .None => def[0u64] }
+    let y = match arr.at(1u64) { .Some(v) => (v.as_f64() ?? def[1u64].to_f64()).to_f32(), .None => def[1u64] }
+    [x, y]
+}
+
+priv fn read_tex_transform(tex_info: std.json.DocNode, mut uv_scale: [f32; 2], mut uv_offset: [f32; 2]) -> bool {
+    let .Some(exts) = tex_info.get("extensions") else {
+        return false
+    }
+    let .Some(xf) = exts.get("KHR_texture_transform") else {
+        return false
+    }
+    uv_scale = read_f32_array2(xf, "scale", [1.0f32, 1.0f32])
+    uv_offset = read_f32_array2(xf, "offset", [0.0f32, 0.0f32])
+    true
+}
+
+priv fn sqrt_f32_safe(x: f32) -> f32 {
+    if x <= 0.0f32 {
+        return 0.0f32
+    }
+    let d = x.to_f64()
+    let g = if d < 1.0f64 { 1.0f64 } else { d }
+    for _ in 0u64..20u64 {
+        g = 0.5f64 * (g + d / g)
+    }
+    g.to_f32()
+}
+
+priv fn is_webp_magic(data: [u8]) -> bool {
+    data.len() >= 12u64
+        && data[0u64] == 82u8
+        && data[1u64] == 73u8
+        && data[2u64] == 70u8
+        && data[3u64] == 70u8
+        && data[8u64] == 87u8
+        && data[9u64] == 69u8
+        && data[10u64] == 66u8
+        && data[11u64] == 80u8
+}
+
+priv fn has_barrel_cluster_ancestor(nodes: Vec<PackedNode>, start_idx: i32) -> bool {
+    let cur = start_idx
+    let hops: u64 = 0u64
+    while cur >= 0i32 && hops < 64u64 {
+        let u = cur.to_u64()
+        if u >= nodes.len() {
+            return false
+        }
+        let .Some(nd) = nodes.get_view(u) else {
+            return false
+        }
+        if (nd.flags & NODE_FLAG_BARREL_CLUSTER) != 0u32 {
+            return true
+        }
+        cur = nd.parent_idx
+        hops = hops + 1u64
+    }
+    false
+}
+
+pub fn parse_glb(bytes: [u8], stem: str) -> PackedAsset fails { PackError } {
+    if bytes.len() < 20u64 {
+        fail PackError.InvalidGlb { reason: "glb shorter than header" }
+    }
+    let magic = read_u32_le_glb(bytes, 0u64)
+    if magic != 0x46546C67u32 {
+        fail PackError.InvalidGlb { reason: "bad glb magic" }
+    }
+    let version = read_u32_le_glb(bytes, 4u64)
+    if version != 2u32 {
+        fail PackError.UnsupportedFormat { reason: "unsupported glb version" }
+    }
+    let total_len = read_u32_le_glb(bytes, 8u64).to_u64()
+    if total_len > bytes.len() {
+        fail PackError.InvalidGlb { reason: "glb length exceeds buffer" }
+    }
+
+    let json_len = read_u32_le_glb(bytes, 12u64).to_u64()
+    let json_type = read_u32_le_glb(bytes, 16u64)
+    if json_type != 0x4E4F534Au32 || 20u64 + json_len > total_len {
+        fail PackError.InvalidGlb { reason: "invalid JSON chunk" }
+    }
+    let json_slice = bytes[20u64..(20u64 + json_len)]
+
+    let bin_hdr = 20u64 + json_len
+    let bin_start: u64 = 0u64
+    let bin_end: u64 = 0u64
+    if bin_hdr + 8u64 <= total_len {
+        let bin_len = read_u32_le_glb(bytes, bin_hdr).to_u64()
+        let bin_type = read_u32_le_glb(bytes, bin_hdr + 4u64)
+        if bin_type != 0x004E4942u32 || bin_hdr + 8u64 + bin_len > total_len {
+            fail PackError.InvalidGlb { reason: "invalid BIN chunk" }
+        }
+        bin_start = bin_hdr + 8u64
+        bin_end = bin_start + bin_len
+    }
+    let bin_slice = bytes[bin_start..bin_end]
+
+    let doc = try {
+        std.json.Doc.parse_bytes(json_slice)?
+    } catch {
+        std.json.Bad { .. } => fail PackError.InvalidGlb { reason: "malformed glTF JSON" }
+    }
+    let root = doc.root()
+
+    let views = decode_all_buffer_views(root, bin_slice)?
+
+    let accessors: Vec<AccessorInfo> = []
+    if root.get("accessors") is .Some(accs_node) {
+        let acc_count = accs_node.len()
+        for i in 0u64..acc_count {
+            let .Some(acc) = accs_node.at(i) else {
+                fail PackError.InvalidGlb { reason: "invalid accessor" }
+            }
+            accessors.push(parse_accessor_info(acc)?)
+        }
+    }
+
+    let textures: Vec<PackedTexture> = []
+    if root.get("images") is .Some(imgs_node) {
+        let img_count = imgs_node.len()
+        for i in 0u64..img_count {
+            let .Some(img) = imgs_node.at(i) else {
+                fail PackError.InvalidGlb { reason: "invalid image entry" }
+            }
+            let bv_idx = match img.get("bufferView") {
+                .Some(b) => b.as_u64() ?? 0u64,
+                .None => fail PackError.InvalidGlb { reason: "image missing bufferView" },
+            }
+            if bv_idx >= views.len() {
+                fail PackError.InvalidGlb { reason: "image bufferView out of range" }
+            }
+            let .Some(bv) = views.get_view(bv_idx) else {
+                fail PackError.InvalidGlb { reason: "missing image bufferView" }
+            }
+            let mime = match img.get("mimeType") {
+                .Some(m) => m.as_str() ?? "image/webp",
+                .None => "image/webp",
+            }
+            if mime == "image/webp" && !is_webp_magic(bv.data.view_of()) {
+                fail PackError.InvalidGlb { reason: "image/webp missing RIFF WEBP magic" }
+            }
+            let ext = if is_webp_magic(bv.data.view_of()) { "webp" } else { "bin" }
+            let rel_path = "assets/tex/${stem}_${i}.${ext}"
+            let copy_data = bv.data.clone()
+            textures.push(PackedTexture { path: move rel_path, data: move copy_data })
+        }
+    }
+
+    let tex_to_img: Vec<i32> = []
+    if root.get("textures") is .Some(texs_node) {
+        let tc = texs_node.len()
+        for i in 0u64..tc {
+            let .Some(tex) = texs_node.at(i) else {
+                tex_to_img.push(-1i32)
+                continue
+            }
+            let img_idx: i32 = -1i32
+            if tex.get("extensions") is .Some(exts) {
+                if exts.get("EXT_texture_webp") is .Some(w) {
+                    if w.get("source") is .Some(s) {
+                        img_idx = (s.as_i64() ?? -1i64).to_i32()
+                    }
+                } else if exts.get("KHR_texture_webp") is .Some(w) {
+                    if w.get("source") is .Some(s) {
+                        img_idx = (s.as_i64() ?? -1i64).to_i32()
+                    }
+                }
+            }
+            if img_idx < 0i32 {
+                if tex.get("source") is .Some(s) {
+                    img_idx = (s.as_i64() ?? -1i64).to_i32()
+                }
+            }
+            tex_to_img.push(img_idx)
+        }
+    }
+
+    let materials: Vec<PackedMaterial> = []
+    let has_heat_tip = false
+    if root.get("materials") is .Some(mats_node) {
+        let mc = mats_node.len()
+        for i in 0u64..mc {
+            let .Some(mat) = mats_node.at(i) else {
+                fail PackError.InvalidGlb { reason: "invalid material" }
+            }
+            let mname = match mat.get("name") {
+                .Some(n) => n.as_str() ?? "",
+                .None => "",
+            }
+            let base_color: [f32; 4] = [1.0f32, 1.0f32, 1.0f32, 1.0f32]
+            let emissive = read_f32_array3(mat, "emissiveFactor", [0.0f32, 0.0f32, 0.0f32])
+            if mat.get("extensions") is .Some(mexts) {
+                if mexts.get("KHR_materials_emissive_strength") is .Some(es) {
+                    let strength = match es.get("emissiveStrength") {
+                        .Some(v) => (v.as_f64() ?? 1.0f64).to_f32(),
+                        .None => 1.0f32,
+                    }
+                    emissive = [emissive[0u64] * strength, emissive[1u64] * strength, emissive[2u64] * strength]
+                }
+            }
+            let metallic: f32 = 1.0f32
+            let roughness: f32 = 1.0f32
+            let albedo_tex: i32 = -1i32
+            let normal_tex: i32 = -1i32
+            let mr_tex: i32 = -1i32
+            let uv_scale: [f32; 2] = [1.0f32, 1.0f32]
+            let uv_offset: [f32; 2] = [0.0f32, 0.0f32]
+            let got_uv_xf = false
+
+            if mat.get("pbrMetallicRoughness") is .Some(pbr) {
+                base_color = read_f32_array4(pbr, "baseColorFactor", base_color)
+                if pbr.get("metallicFactor") is .Some(v) {
+                    metallic = (v.as_f64() ?? 1.0f64).to_f32()
+                }
+                if pbr.get("roughnessFactor") is .Some(v) {
+                    roughness = (v.as_f64() ?? 1.0f64).to_f32()
+                }
+                if pbr.get("baseColorTexture") is .Some(bt) {
+                    if bt.get("index") is .Some(ti) {
+                        let idx = ti.as_u64() ?? tex_to_img.len()
+                        if idx < tex_to_img.len() {
+                            albedo_tex = tex_to_img[idx]
+                        }
+                    }
+                    got_uv_xf = read_tex_transform(bt, mut uv_scale, mut uv_offset)
+                }
+                if pbr.get("metallicRoughnessTexture") is .Some(mrt) {
+                    if mrt.get("index") is .Some(ti) {
+                        let idx = ti.as_u64() ?? tex_to_img.len()
+                        if idx < tex_to_img.len() {
+                            mr_tex = tex_to_img[idx]
+                        }
+                    }
+                    if !got_uv_xf {
+                        got_uv_xf = read_tex_transform(mrt, mut uv_scale, mut uv_offset)
+                    }
+                }
+            }
+
+            if mat.get("normalTexture") is .Some(nt) {
+                if nt.get("index") is .Some(ti) {
+                    let idx = ti.as_u64() ?? tex_to_img.len()
+                    if idx < tex_to_img.len() {
+                        normal_tex = tex_to_img[idx]
+                    }
+                }
+                if !got_uv_xf {
+                    let _ = read_tex_transform(nt, mut uv_scale, mut uv_offset)
+                }
+            }
+
+            let mflags: u32 = 0u32
+            if mname == "MatHeatTip" {
+                mflags = mflags | MAT_FLAG_HEAT_TIP
+                has_heat_tip = true
+            }
+            if mat.get("alphaMode") is .Some(am) {
+                if (am.as_str() ?? "") == "BLEND" {
+                    mflags = mflags | MAT_FLAG_ALPHA_BLEND
+                }
+            }
+            if mat.get("doubleSided") is .Some(ds) {
+                if ds.as_bool() ?? false {
+                    mflags = mflags | MAT_FLAG_DOUBLE_SIDED
+                }
+            }
+
+            materials.push(PackedMaterial {
+                name: move mname,
+                base_color,
+                emissive,
+                metallic,
+                roughness,
+                albedo_tex,
+                normal_tex,
+                mr_tex,
+                flags: mflags,
+                uv_scale,
+                uv_offset,
+            })
+        }
+    }
+
+    let nodes: Vec<PackedNode> = []
+    let has_barrel_cluster = false
+    if root.get("nodes") is .Some(nodes_node) {
+        let nc = nodes_node.len()
+        for i in 0u64..nc {
+            let .Some(nd) = nodes_node.at(i) else {
+                fail PackError.InvalidGlb { reason: "invalid node entry" }
+            }
+            let nname = match nd.get("name") {
+                .Some(n) => n.as_str() ?? "",
+                .None => "",
+            }
+            let nhash = fnv1a_32(nname)
+            let rest_pos = read_f32_array3(nd, "translation", [0.0f32, 0.0f32, 0.0f32])
+            let rest_rot = read_f32_array4(nd, "rotation", [0.0f32, 0.0f32, 0.0f32, 1.0f32])
+            let rest_scale = read_f32_array3(nd, "scale", [1.0f32, 1.0f32, 1.0f32])
+            let nflags: u32 = 0u32
+            if nname == "BarrelCluster" {
+                nflags = nflags | NODE_FLAG_BARREL_CLUSTER
+                has_barrel_cluster = true
+            }
+            if is_muzzle_node(nname) {
+                nflags = nflags | NODE_FLAG_MUZZLE
+            }
+            nodes.push(PackedNode {
+                name: move nname,
+                parent_idx: -1i32,
+                joint_idx: -1i32,
+                name_hash: nhash,
+                flags: nflags,
+                rest_pos,
+                rest_rot,
+                rest_scale,
+                inv_bind: identity_mat4(),
+            })
+        }
+
+        for i in 0u64..nc {
+            let .Some(nd) = nodes_node.at(i) else {
+                continue
+            }
+            if nd.get("children") is .Some(ch) {
+                let cc = ch.len()
+                for j in 0u64..cc {
+                    let .Some(ci_node) = ch.at(j) else {
+                        continue
+                    }
+                    let ci = ci_node.as_u64() ?? nc
+                    if ci < nodes.len() {
+                        nodes[ci].parent_idx = i.to_i32()
+                    }
+                }
+            }
+        }
+    }
+
+    let joint_count: u32 = 0u32
+    if root.get("skins") is .Some(skins_node) {
+        if skins_node.len() > 0u64 {
+            let .Some(skin0) = skins_node.at(0u64) else {
+                fail PackError.InvalidGlb { reason: "invalid skin 0" }
+            }
+            let .Some(joints_node) = skin0.get("joints") else {
+                fail PackError.InvalidGlb { reason: "skin missing joints" }
+            }
+            let jc = joints_node.len()
+            if jc > 64u64 {
+                fail PackError.UnsupportedFormat { reason: "skin exceeds 64 joints" }
+            }
+            joint_count = jc.to_u32()
+
+            let ibm_floats: Vec<f32> = []
+            let has_ibm = false
+            if skin0.get("inverseBindMatrices") is .Some(ibm_acc_node) {
+                let ibm_idx = ibm_acc_node.as_u64() ?? accessors.len()
+                if ibm_idx >= accessors.len() {
+                    fail PackError.InvalidGlb { reason: "inverseBindMatrices accessor out of range" }
+                }
+                let .Some(acc) = accessors.get_view(ibm_idx) else {
+                    fail PackError.InvalidGlb { reason: "missing inverseBindMatrices accessor" }
+                }
+                ibm_floats = read_accessor_f32s(views, acc)?
+                has_ibm = true
+            }
+
+            for j in 0u64..jc {
+                let .Some(jn) = joints_node.at(j) else {
+                    fail PackError.InvalidGlb { reason: "invalid joint index" }
+                }
+                let node_i = jn.as_u64() ?? nodes.len()
+                if node_i >= nodes.len() {
+                    fail PackError.InvalidGlb { reason: "joint node out of range" }
+                }
+                nodes[node_i].joint_idx = j.to_i32()
+                if is_lower_body_bone(nodes[node_i].name) {
+                    nodes[node_i].flags = nodes[node_i].flags | NODE_FLAG_LOWER_BODY
+                } else {
+                    nodes[node_i].flags = nodes[node_i].flags | NODE_FLAG_UPPER_BODY
+                }
+                if has_ibm && (j + 1u64) * 16u64 <= ibm_floats.len() {
+                    let base = j * 16u64
+                    let m: [f32; 16] = [
+                        ibm_floats[base + 0u64], ibm_floats[base + 1u64], ibm_floats[base + 2u64], ibm_floats[base + 3u64],
+                        ibm_floats[base + 4u64], ibm_floats[base + 5u64], ibm_floats[base + 6u64], ibm_floats[base + 7u64],
+                        ibm_floats[base + 8u64], ibm_floats[base + 9u64], ibm_floats[base + 10u64], ibm_floats[base + 11u64],
+                        ibm_floats[base + 12u64], ibm_floats[base + 13u64], ibm_floats[base + 14u64], ibm_floats[base + 15u64],
+                    ]
+                    nodes[node_i].inv_bind = m
+                }
+            }
+        }
+    }
+
+    if joint_count > 0u32 {
+        for i in 0u64..nodes.len() {
+            if nodes[i].joint_idx < 0i32 && !nodes[i].name.is_empty() {
+                if is_lower_body_bone(nodes[i].name) {
+                    nodes[i].flags = nodes[i].flags | NODE_FLAG_LOWER_BODY
+                } else if nodes[i].name == "weapon_R" || nodes[i].name == "prop.grip" || nodes[i].name == "prop.spin" {
+                    nodes[i].flags = nodes[i].flags | NODE_FLAG_UPPER_BODY
+                }
+            }
+        }
+    }
+
+    let meshes: Vec<PackedMesh> = []
+    if root.get("nodes") is .Some(nodes_node) {
+        if root.get("meshes") is .Some(meshes_node) {
+            let nc = nodes_node.len()
+            for ni in 0u64..nc {
+                let .Some(nd) = nodes_node.at(ni) else {
+                    continue
+                }
+                let .Some(mesh_id_node) = nd.get("mesh") else {
+                    continue
+                }
+                let mesh_id = mesh_id_node.as_u64() ?? meshes_node.len()
+                let .Some(mesh_obj) = meshes_node.at(mesh_id) else {
+                    fail PackError.InvalidGlb { reason: "node mesh index out of range" }
+                }
+                let .Some(prims) = mesh_obj.get("primitives") else {
+                    continue
+                }
+                let pc = prims.len()
+                let under_barrel = has_barrel_cluster_ancestor(nodes, ni.to_i32())
+                for pi in 0u64..pc {
+                    let .Some(prim) = prims.at(pi) else {
+                        continue
+                    }
+                    let .Some(attrs) = prim.get("attributes") else {
+                        fail PackError.InvalidGlb { reason: "primitive missing attributes" }
+                    }
+                    let pos_acc_idx = match attrs.get("POSITION") {
+                        .Some(p) => p.as_u64() ?? accessors.len(),
+                        .None => fail PackError.InvalidGlb { reason: "primitive missing POSITION" },
+                    }
+                    if pos_acc_idx >= accessors.len() {
+                        fail PackError.InvalidGlb { reason: "POSITION accessor out of range" }
+                    }
+                    let .Some(pos_acc) = accessors.get_view(pos_acc_idx) else {
+                        fail PackError.InvalidGlb { reason: "missing POSITION accessor" }
+                    }
+                    let vcount = pos_acc.count
+                    let positions = read_accessor_f32s(views, pos_acc)?
+
+                    let normals: Vec<f32> = []
+                    if attrs.get("NORMAL") is .Some(n_node) {
+                        let n_idx = n_node.as_u64() ?? accessors.len()
+                        if n_idx < accessors.len() {
+                            if accessors.get_view(n_idx) is .Some(n_acc) {
+                                normals = read_accessor_f32s(views, n_acc)?
+                            }
+                        }
+                    }
+
+                    let uvs: Vec<f32> = []
+                    if attrs.get("TEXCOORD_0") is .Some(u_node) {
+                        let u_idx = u_node.as_u64() ?? accessors.len()
+                        if u_idx < accessors.len() {
+                            if accessors.get_view(u_idx) is .Some(u_acc) {
+                                uvs = read_accessor_f32s(views, u_acc)?
+                            }
+                        }
+                    }
+
+                    let joints_data: Vec<u32> = []
+                    let weights_data: Vec<f32> = []
+                    let is_skinned_mesh = false
+                    if joint_count > 0u32 {
+                        if attrs.get("JOINTS_0") is .Some(j_node) {
+                            if attrs.get("WEIGHTS_0") is .Some(w_node) {
+                                let j_idx = j_node.as_u64() ?? accessors.len()
+                                let w_idx = w_node.as_u64() ?? accessors.len()
+                                if j_idx < accessors.len() && w_idx < accessors.len() {
+                                    if accessors.get_view(j_idx) is .Some(j_acc) {
+                                        if accessors.get_view(w_idx) is .Some(w_acc) {
+                                            joints_data = read_accessor_u32s(views, j_acc)?
+                                            weights_data = read_accessor_f32s(views, w_acc)?
+                                            is_skinned_mesh = true
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    let stride_f32: u32 = if is_skinned_mesh { 16u32 } else { 8u32 }
+                    let verts = Vec.with_capacity<f32>(vcount * stride_f32.to_u64())
+                    let bmin: [f32; 3] = [std.f32.MAX, std.f32.MAX, std.f32.MAX]
+                    let bmax: [f32; 3] = [std.f32.MIN, std.f32.MIN, std.f32.MIN]
+
+                    for vi in 0u64..vcount {
+                        let px = positions[vi * 3u64]
+                        let py = positions[vi * 3u64 + 1u64]
+                        let pz = positions[vi * 3u64 + 2u64]
+                        if !std.f32.is_finite(px) || !std.f32.is_finite(py) || !std.f32.is_finite(pz) {
+                            fail PackError.InvalidGlb { reason: "non-finite vertex position" }
+                        }
+                        if px < bmin[0u64] { bmin[0u64] = px }
+                        if py < bmin[1u64] { bmin[1u64] = py }
+                        if pz < bmin[2u64] { bmin[2u64] = pz }
+                        if px > bmax[0u64] { bmax[0u64] = px }
+                        if py > bmax[1u64] { bmax[1u64] = py }
+                        if pz > bmax[2u64] { bmax[2u64] = pz }
+
+                        let nx: f32 = 0.0f32
+                        let ny: f32 = 1.0f32
+                        let nz: f32 = 0.0f32
+                        if (vi + 1u64) * 3u64 <= normals.len() {
+                            let rnx = normals[vi * 3u64]
+                            let rny = normals[vi * 3u64 + 1u64]
+                            let rnz = normals[vi * 3u64 + 2u64]
+                            let nlen = sqrt_f32_safe(rnx * rnx + rny * rny + rnz * rnz)
+                            if nlen > 1e-6f32 {
+                                nx = rnx / nlen
+                                ny = rny / nlen
+                                nz = rnz / nlen
+                            }
+                        }
+
+                        let u: f32 = 0.0f32
+                        let v: f32 = 0.0f32
+                        if (vi + 1u64) * 2u64 <= uvs.len() {
+                            u = uvs[vi * 2u64]
+                            v = uvs[vi * 2u64 + 1u64]
+                            if !std.f32.is_finite(u) || !std.f32.is_finite(v) {
+                                fail PackError.InvalidGlb { reason: "non-finite UV" }
+                            }
+                        }
+
+                        verts.push(px)
+                        verts.push(py)
+                        verts.push(pz)
+                        verts.push(nx)
+                        verts.push(ny)
+                        verts.push(nz)
+                        verts.push(u)
+                        verts.push(v)
+
+                        if is_skinned_mesh {
+                            let j0 = if joints_data[vi * 4u64] < joint_count { joints_data[vi * 4u64] } else { 0u32 }
+                            let j1 = if joints_data[vi * 4u64 + 1u64] < joint_count { joints_data[vi * 4u64 + 1u64] } else { 0u32 }
+                            let j2 = if joints_data[vi * 4u64 + 2u64] < joint_count { joints_data[vi * 4u64 + 2u64] } else { 0u32 }
+                            let j3 = if joints_data[vi * 4u64 + 3u64] < joint_count { joints_data[vi * 4u64 + 3u64] } else { 0u32 }
+                            let w0 = std.f32.max(0.0f32, weights_data[vi * 4u64])
+                            let w1 = std.f32.max(0.0f32, weights_data[vi * 4u64 + 1u64])
+                            let w2 = std.f32.max(0.0f32, weights_data[vi * 4u64 + 2u64])
+                            let w3 = std.f32.max(0.0f32, weights_data[vi * 4u64 + 3u64])
+                            let wsum = w0 + w1 + w2 + w3
+                            if wsum > 1e-6f32 {
+                                w0 = w0 / wsum
+                                w1 = w1 / wsum
+                                w2 = w2 / wsum
+                                w3 = w3 / wsum
+                            } else {
+                                w0 = 1.0f32
+                                w1 = 0.0f32
+                                w2 = 0.0f32
+                                w3 = 0.0f32
+                            }
+                            verts.push(j0.to_f32())
+                            verts.push(j1.to_f32())
+                            verts.push(j2.to_f32())
+                            verts.push(j3.to_f32())
+                            verts.push(w0)
+                            verts.push(w1)
+                            verts.push(w2)
+                            verts.push(w3)
+                        }
+                    }
+
+                    let indices: Vec<u32> = []
+                    if prim.get("indices") is .Some(idx_node) {
+                        let idx_acc_i = idx_node.as_u64() ?? accessors.len()
+                        if idx_acc_i >= accessors.len() {
+                            fail PackError.InvalidGlb { reason: "indices accessor out of range" }
+                        }
+                        let .Some(idx_acc) = accessors.get_view(idx_acc_i) else {
+                            fail PackError.InvalidGlb { reason: "missing indices accessor" }
+                        }
+                        indices = read_accessor_u32s(views, idx_acc)?
+                        for iv in indices {
+                            if iv.to_u64() >= vcount {
+                                fail PackError.InvalidGlb { reason: "triangle index out of vertex bounds" }
+                            }
+                        }
+                    } else {
+                        for vi in 0u64..vcount {
+                            indices.push(vi.to_u32())
+                        }
+                    }
+
+                    let mat_idx = match prim.get("material") {
+                        .Some(m) => (m.as_u64() ?? 0u64).to_u32(),
+                        .None => 0u32,
+                    }
+                    if under_barrel && mat_idx.to_u64() < materials.len() {
+                        materials[mat_idx.to_u64()].flags = materials[mat_idx.to_u64()].flags | MAT_FLAG_BARREL_CLUSTER
+                    }
+
+                    meshes.push(PackedMesh {
+                        material_idx: mat_idx,
+                        node_idx: ni.to_u32(),
+                        vertex_count: vcount.to_u32(),
+                        index_count: indices.len().to_u32(),
+                        vertex_stride_f32: stride_f32,
+                        bounds_min: bmin,
+                        bounds_max: bmax,
+                        vertices: move verts,
+                        indices: move indices,
+                    })
+                }
+            }
+        }
+    }
+
+    let clips: Vec<PackedClip> = []
+    if root.get("animations") is .Some(anims_node) {
+        let ac = anims_node.len()
+        for ai in 0u64..ac {
+            let .Some(anim) = anims_node.at(ai) else {
+                continue
+            }
+            let cname = match anim.get("name") {
+                .Some(n) => n.as_str() ?? "clip_${ai}",
+                .None => "clip_${ai}",
+            }
+            let channels: Vec<PackedChannel> = []
+            let duration: f32 = 0.0f32
+            if anim.get("channels") is .Some(ch_list) {
+                if anim.get("samplers") is .Some(sm_list) {
+                    let chc = ch_list.len()
+                    for ci in 0u64..chc {
+                        let .Some(ch) = ch_list.at(ci) else {
+                            continue
+                        }
+                        let .Some(target) = ch.get("target") else {
+                            continue
+                        }
+                        let .Some(tnode) = target.get("node") else {
+                            continue
+                        }
+                        let target_node_idx = (tnode.as_u64() ?? nodes.len()).to_u32()
+                        let path_str = match target.get("path") {
+                            .Some(p) => p.as_str() ?? "",
+                            .None => "",
+                        }
+                        let target_path: u32 = if path_str == "translation" {
+                            0u32
+                        } else if path_str == "rotation" {
+                            1u32
+                        } else if path_str == "scale" {
+                            2u32
+                        } else {
+                            continue
+                        }
+                        let sampler_idx = match ch.get("sampler") {
+                            .Some(s) => s.as_u64() ?? sm_list.len(),
+                            .None => continue,
+                        }
+                        let .Some(sampler) = sm_list.at(sampler_idx) else {
+                            continue
+                        }
+                        let in_acc_i = match sampler.get("input") {
+                            .Some(v) => v.as_u64() ?? accessors.len(),
+                            .None => continue,
+                        }
+                        let out_acc_i = match sampler.get("output") {
+                            .Some(v) => v.as_u64() ?? accessors.len(),
+                            .None => continue,
+                        }
+                        if in_acc_i >= accessors.len() || out_acc_i >= accessors.len() {
+                            fail PackError.InvalidGlb { reason: "animation accessor out of range" }
+                        }
+                        let .Some(in_acc) = accessors.get_view(in_acc_i) else {
+                            continue
+                        }
+                        let .Some(out_acc) = accessors.get_view(out_acc_i) else {
+                            continue
+                        }
+                        let times = read_accessor_f32s(views, in_acc)?
+                        let values = read_accessor_f32s(views, out_acc)?
+                        let kcount = times.len()
+                        let comps: u64 = if target_path == 1u32 { 4u64 } else { 3u64 }
+                        if values.len() < kcount * comps {
+                            fail PackError.InvalidGlb { reason: "animation output shorter than times" }
+                        }
+                        for t in times {
+                            if !std.f32.is_finite(t) {
+                                fail PackError.InvalidGlb { reason: "non-finite keyframe time" }
+                            }
+                            if t > duration {
+                                duration = t
+                            }
+                        }
+                        if target_path == 1u32 {
+                            for ki in 0u64..kcount {
+                                let base = ki * 4u64
+                                let qx = values[base]
+                                let qy = values[base + 1u64]
+                                let qz = values[base + 2u64]
+                                let qw = values[base + 3u64]
+                                let qlen = sqrt_f32_safe(qx * qx + qy * qy + qz * qz + qw * qw)
+                                if qlen > 1e-6f32 {
+                                    values[base] = qx / qlen
+                                    values[base + 1u64] = qy / qlen
+                                    values[base + 2u64] = qz / qlen
+                                    values[base + 3u64] = qw / qlen
+                                } else {
+                                    values[base] = 0.0f32
+                                    values[base + 1u64] = 0.0f32
+                                    values[base + 2u64] = 0.0f32
+                                    values[base + 3u64] = 1.0f32
+                                }
+                            }
+                        }
+                        for fv in values {
+                            if !std.f32.is_finite(fv) {
+                                fail PackError.InvalidGlb { reason: "non-finite keyframe value" }
+                            }
+                        }
+                        channels.push(PackedChannel {
+                            node_idx: target_node_idx,
+                            target_path,
+                            times: move times,
+                            values: move values,
+                        })
+                    }
+                }
+            }
+            clips.push(PackedClip {
+                name: move cname,
+                duration_sec: duration,
+                channels: move channels,
+            })
+        }
+    }
+
+    let hflags: u32 = 0u32
+    if joint_count > 0u32 {
+        hflags = hflags | HEADER_FLAG_SKINNED
+    }
+    if has_barrel_cluster {
+        hflags = hflags | HEADER_FLAG_HAS_BARREL_CLUSTER
+    }
+    if has_heat_tip {
+        hflags = hflags | HEADER_FLAG_HAS_HEAT_TIP
+    }
+
+    PackedAsset {
+        stem: stem.clone(),
+        joint_count,
+        flags: hflags,
+        textures: move textures,
+        materials: move materials,
+        meshes: move meshes,
+        nodes: move nodes,
+        clips: move clips,
+    }
+}

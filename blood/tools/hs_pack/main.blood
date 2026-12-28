@@ -1,0 +1,101 @@
+namespace hs_pack
+
+priv fn strip_glb_ext(filename: str) -> str {
+    if filename.ends_with(".glb") && filename.len() > 4u64 {
+        let end = filename.len() - 4u64
+        let out = std.bytes.Bytes.with_capacity(end)
+        for i in 0u64..end {
+            out.push_byte(filename.byte(i))
+        }
+        out.to_str() ?? filename.clone()
+    } else {
+        filename.clone()
+    }
+}
+
+priv fn pack_directory(in_dir: str, out_dir: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, PackError } {
+    std.sys.Fs.make_dir_all(out_dir)?
+    let tex_dir = std.path.join(out_dir, "assets/tex")
+    std.sys.Fs.make_dir_all(tex_dir)?
+
+    let dir_entries = std.sys.Fs.list(in_dir)?
+    let glb_names: Vec<str> = []
+    for entry in dir_entries {
+        if entry.name.ends_with(".glb") {
+            glb_names.push(entry.name.clone())
+        }
+    }
+    glb_names.sort()
+
+    let manifest_entries: Vec<ManifestEntry> = []
+    for filename in glb_names {
+        let stem = strip_glb_ext(filename)
+        let in_path = std.path.join(in_dir, filename)
+        let raw_bytes = std.sys.Fs.read(in_path)?
+        let asset = parse_glb(raw_bytes.view_of(), stem)?
+        let hsbin_bytes = encode_hsbin(asset)
+        let hsbin_name = "${stem}.hsbin"
+        let out_hsbin = std.path.join(out_dir, hsbin_name)
+        let hsbin_len = hsbin_bytes.len()
+        std.sys.Fs.write(out_hsbin, hsbin_bytes)?
+
+        let tex_paths: Vec<str> = []
+        for tex in asset.textures {
+            let out_tex = std.path.join(out_dir, tex.path)
+            std.sys.Fs.write(out_tex, tex.data)?
+            tex_paths.push(tex.path.clone())
+        }
+
+        manifest_entries.push(ManifestEntry {
+            name: move stem,
+            hsbin: move hsbin_name,
+            bytes: hsbin_len,
+            meshes: asset.meshes.len().to_u32(),
+            materials: asset.materials.len().to_u32(),
+            textures: asset.textures.len().to_u32(),
+            joints: asset.joint_count,
+            clips: asset.clips.len().to_u32(),
+            nodes: asset.nodes.len().to_u32(),
+            flags: asset.flags,
+            texture_paths: move tex_paths,
+        })
+    }
+
+    let count = manifest_entries.len()
+    let manifest_text = encode_manifest_json(move manifest_entries)
+    let manifest_path = std.path.join(out_dir, "pack_manifest.json")
+    std.sys.write_text(manifest_path, manifest_text)?
+    std.sys.Stdio.write_out("hs_pack: packed ${count} GLB assets into ${out_dir}\n")?
+    count
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() < 2u64 {
+            std.sys.Stdio.eprintln("usage: hs_pack <input_dir> <output_dir>")
+            return 2u8
+        }
+        try {
+            let _ = pack_directory(args[0u64], args[1u64])?
+            0u8
+        } catch {
+            std.sys.IoError { path, kind } => {
+                std.sys.Stdio.eprintln("hs_pack io error on ${path}: ${kind}")
+                1u8
+            }
+            PackError.InvalidGlb { reason } => {
+                std.sys.Stdio.eprintln("hs_pack invalid glb: ${reason}")
+                1u8
+            }
+            PackError.MeshoptFailed { reason } => {
+                std.sys.Stdio.eprintln("hs_pack meshopt failed: ${reason}")
+                1u8
+            }
+            PackError.UnsupportedFormat { reason } => {
+                std.sys.Stdio.eprintln("hs_pack unsupported format: ${reason}")
+                1u8
+            }
+        }
+    }
+}
