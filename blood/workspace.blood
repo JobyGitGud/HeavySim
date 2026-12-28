@@ -1,3 +1,15 @@
 Workspace {
-    members: ["sim", "render", "client", "api", "tools/hs_pack", "tools/hs_build"]
+    members: [
+        "vendor/blood-web/pkg/web",
+        "vendor/blood-web/pkg/web_build",
+        "sim",
+        "render",
+        "client",
+        "api",
+        "site_ui",
+        "site_wasm",
+        "site_gen",
+        "tools/hs_pack",
+        "tools/hs_build",
+    ]
 }

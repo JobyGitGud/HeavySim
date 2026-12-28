@@ -1,0 +1,744 @@
+namespace hs_site_ui
+
+pub const SETTINGS_STORAGE_KEY: str = "tf2_heavy_arena_settings_v1"
+pub const CALLSIGN_STORAGE_KEY: str = "heavysim_callsign_v1"
+pub const DEFAULT_M_YAW: f64 = 0.022
+
+@derive(Copy, Eq, Show)
+pub enum AppMode {
+    Menu
+    Playing
+    Paused
+    GameOver
+}
+
+@derive(Copy, Eq, Show)
+pub enum ModalKind {
+    None
+    Credits
+    Account
+    RunDetail
+}
+
+@derive(Copy, Eq, Show)
+pub enum AuthTab {
+    Register
+    Login
+}
+
+@derive(Copy, Eq, Show)
+pub enum LeaderboardSort {
+    Wave
+    Score
+    Kills
+}
+
+@derive(Copy, Eq, Show)
+pub enum LeaderboardScope {
+    Best
+    All
+}
+
+@derive(Copy, Eq, Show)
+pub enum CrosshairStyle {
+    Tf2Classic
+    Cross
+    Dot
+    CircleDot
+}
+
+@derive(Copy, Eq, Show)
+pub enum GraphicsQuality {
+    Fast
+    Balanced
+    High
+}
+
+@derive(Copy, Eq, Show)
+pub enum BannerTone {
+    Neutral
+    Ok
+    Warn
+    Error
+}
+
+@derive(Copy, Eq, Show)
+pub enum ReqTag {
+    StorageSettings
+    StorageCallsign
+    FetchLeaderboard(u32)
+    FetchAuthMe
+    FetchRunDetail(u32)
+    FetchAuthSubmit(bool)
+    FetchLogout
+    FetchProfileName(u8)
+    FetchRunStart(u32)
+    FetchRunSubmit(u32)
+    SubKeydown
+    SubResize
+    SubReducedMotion
+}
+
+@derive(Copy, Eq, Show)
+pub enum AppMsg {
+    Noop
+    LaunchPlay
+    LaunchSettings
+    PauseResume
+    PauseRestart
+    ReturnHome
+    ReturnLeaderboard
+    OpenCredits
+    OpenAccount
+    CloseModal
+    RefreshLeaderboard
+    SetLeaderboardSort(LeaderboardSort)
+    SetLeaderboardScope(LeaderboardScope)
+    OpenLeaderboardRun(u32)
+    OpenRecentRun(u32)
+    SetSensPreset(u8)
+    InputSensSlider
+    InputSensNumber
+    BlurSensNumber
+    InputMyaw
+    BlurMyaw
+    ResetMyaw
+    SetDpiPreset(u32)
+    InputFov
+    InputVmFov
+    ToggleDrawViewmodel
+    ToggleCombatTextBatching
+    ToggleScreenShake
+    SetGraphicsQuality(GraphicsQuality)
+    SetRefreshRate(u32)
+    SetCrosshairStyle(CrosshairStyle)
+    SetCrosshairColor(u8)
+    InputCrosshairSize
+    ToggleShowHitmarker
+    InputMasterVol
+    InputMinigunVol
+    ToggleHitsound
+    InputHitsoundVol
+    ToggleDeathSound
+    InputDeathSoundVol
+    ToggleAudioEnabled
+    InputMenuName
+    SubmitMenuName
+    InputGoName
+    SubmitGoName
+    InputProfileName
+    SubmitProfileName
+    SelectAuthTab(AuthTab)
+    InputAuthUsername
+    InputAuthDisplayName
+    InputAuthPassword
+    SubmitAuthForm
+    ClickLogout
+}
+
+pub struct Settings {
+    pub sensitivity: f64
+    pub m_yaw: f64
+    pub mouse_dpi: u32
+    pub fov_desired: u32
+    pub viewmodel_fov: u32
+    pub draw_viewmodel: bool
+    pub combat_text_batching: bool
+    pub screen_shake: bool
+    pub crosshair_style: CrosshairStyle
+    pub crosshair_color: str
+    pub crosshair_size: f64
+    pub show_hitmarker: bool
+    pub graphics_quality: GraphicsQuality
+    pub refresh_rate: str
+    pub audio_enabled: bool
+    pub master_volume: f64
+    pub minigun_volume: f64
+    pub hitsound_enabled: bool
+    pub hitsound_volume: f64
+    pub death_sound_enabled: bool
+    pub death_sound_volume: f64
+}
+
+pub fn default_settings() -> Settings {
+    Settings {
+        sensitivity: 1.75,
+        m_yaw: DEFAULT_M_YAW,
+        mouse_dpi: 800u32,
+        fov_desired: 90u32,
+        viewmodel_fov: 70u32,
+        draw_viewmodel: true,
+        combat_text_batching: true,
+        screen_shake: true,
+        crosshair_style: .Tf2Classic,
+        crosshair_color: "#5dff7b",
+        crosshair_size: 1.0,
+        show_hitmarker: true,
+        graphics_quality: .Balanced,
+        refresh_rate: "auto",
+        audio_enabled: true,
+        master_volume: 0.35,
+        minigun_volume: 0.35,
+        hitsound_enabled: true,
+        hitsound_volume: 0.45,
+        death_sound_enabled: true,
+        death_sound_volume: 0.6,
+    }
+}
+
+pub fn clamp_f64(v: f64, lo: f64, hi: f64) -> f64 {
+    if !std.f64.is_finite(v) { return lo }
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+pub fn clamp_u32(v: u32, lo: u32, hi: u32) -> u32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+pub fn crosshair_style_str(style: CrosshairStyle) -> str {
+    match style {
+        .Tf2Classic => "tf2-classic",
+        .Cross => "cross",
+        .Dot => "dot",
+        .CircleDot => "circle-dot",
+    }
+}
+
+pub fn parse_crosshair_style(s: str) -> Option<CrosshairStyle> {
+    if s == "tf2-classic" { .Some(.Tf2Classic) }
+    else if s == "cross" { .Some(.Cross) }
+    else if s == "dot" { .Some(.Dot) }
+    else if s == "circle-dot" { .Some(.CircleDot) }
+    else { .None }
+}
+
+pub fn graphics_quality_str(q: GraphicsQuality) -> str {
+    match q {
+        .Fast => "fast",
+        .Balanced => "balanced",
+        .High => "high",
+    }
+}
+
+pub fn parse_graphics_quality(s: str) -> Option<GraphicsQuality> {
+    if s == "fast" { .Some(.Fast) }
+    else if s == "balanced" { .Some(.Balanced) }
+    else if s == "high" { .Some(.High) }
+    else { .None }
+}
+
+pub fn graphics_resolution_label(q: GraphicsQuality) -> str {
+    match q {
+        .Fast => "Render scale up to 1×",
+        .Balanced => "Render scale up to 1.25×",
+        .High => "Render scale up to 1.5×",
+    }
+}
+
+pub fn leaderboard_sort_str(s: LeaderboardSort) -> str {
+    match s {
+        .Wave => "wave",
+        .Score => "score",
+        .Kills => "kills",
+    }
+}
+
+pub fn leaderboard_scope_str(s: LeaderboardScope) -> str {
+    match s {
+        .Best => "best",
+        .All => "all",
+    }
+}
+
+pub fn swatch_color_at(idx: u8) -> str {
+    match idx {
+        0u8 => "#5dff7b",
+        1u8 => "#5ce1e6",
+        2u8 => "#ffe44d",
+        3u8 => "#ffffff",
+        4u8 => "#ff5cf4",
+        _ => "#ff4d4d",
+    }
+}
+
+pub fn sens_preset_at(idx: u8) -> f64 {
+    match idx {
+        0u8 => 1.0,
+        1u8 => 1.5,
+        2u8 => 1.75,
+        _ => 2.0,
+    }
+}
+
+pub fn is_valid_hex_color(s: str) -> bool {
+    let n = s.len()
+    if n != 4u64 && n != 5u64 && n != 7u64 && n != 9u64 { return false }
+    if s.byte(0u64) != '#' { return false }
+    for i in 1u64..n {
+        let b = s.byte(i)
+        let ok = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+        if !ok { return false }
+    }
+    true
+}
+
+pub fn is_valid_refresh_rate(s: str) -> bool {
+    s == "auto" || s == "60" || s == "75" || s == "120" || s == "144" || s == "165" || s == "240" || s == "360"
+}
+
+pub fn sanitize_settings(move s: Settings) -> Settings {
+    s.sensitivity = clamp_f64(s.sensitivity, 0.05, 30.0)
+    s.m_yaw = clamp_f64(s.m_yaw, 0.005, 0.1)
+    s.mouse_dpi = clamp_u32(s.mouse_dpi, 100u32, 12800u32)
+    s.fov_desired = clamp_u32(s.fov_desired, 70u32, 90u32)
+    s.viewmodel_fov = clamp_u32(s.viewmodel_fov, 54u32, 90u32)
+    s.crosshair_size = clamp_f64(s.crosshair_size, 0.6, 2.0)
+    if !is_valid_hex_color(s.crosshair_color) {
+        s.crosshair_color = "#5dff7b"
+    }
+    if !is_valid_refresh_rate(s.refresh_rate) {
+        s.refresh_rate = "auto"
+    }
+    s.master_volume = clamp_f64(s.master_volume, 0.0, 1.0)
+    s.minigun_volume = clamp_f64(s.minigun_volume, 0.0, 1.0)
+    s.hitsound_volume = clamp_f64(s.hitsound_volume, 0.0, 1.0)
+    s.death_sound_volume = clamp_f64(s.death_sound_volume, 0.0, 1.0)
+    s
+}
+
+pub fn strip_guest_tag(name: str) -> str {
+    let n = name.len()
+    if n >= 5u64 && name.byte(n - 5u64) == '#' {
+        let all_digits = true
+        for i in (n - 4u64)..n {
+            let b = name.byte(i)
+            if b < '0' || b > '9' { all_digits = false }
+        }
+        if all_digits {
+            return name[0u64..(n - 5u64)].clone()
+        }
+    }
+    name.clone()
+}
+
+pub fn format_int_commas(val: i64) -> str {
+    let neg = val < 0i64
+    let mag: u64 = if neg {
+        if val == std.i64.MIN { 9223372036854775808u64 } else { (0i64 - val).to_u64() }
+    } else {
+        val.to_u64()
+    }
+    let digits = "$mag"
+    let n = digits.len()
+    let out = std.bytes.Bytes.with_capacity(n + n / 3u64 + 1u64)
+    if neg { out.push_byte('-') }
+    for i in 0u64..n {
+        let rem = n - i
+        if i > 0u64 && (rem % 3u64) == 0u64 {
+            out.push_byte(',')
+        }
+        out.push_byte(digits.byte(i))
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn format_fixed_1(val: f64) -> str {
+    let clean = if std.f64.is_finite(val) { val } else { 0.0 }
+    let neg = clean < 0.0
+    let scaled = std.f64.round((if neg { 0.0 - clean } else { clean }) * 10.0).to_u64()
+    let whole = scaled / 10u64
+    let frac = scaled % 10u64
+    if neg && scaled > 0u64 { "-$whole.$frac" } else { "$whole.$frac" }
+}
+
+pub fn format_fixed_2(val: f64) -> str {
+    let clean = if std.f64.is_finite(val) { val } else { 0.0 }
+    let neg = clean < 0.0
+    let scaled = std.f64.round((if neg { 0.0 - clean } else { clean }) * 100.0).to_u64()
+    let whole = scaled / 100u64
+    let frac = scaled % 100u64
+    let fstr = if frac < 10u64 { "0$frac" } else { "$frac" }
+    if neg && scaled > 0u64 { "-$whole.$fstr" } else { "$whole.$fstr" }
+}
+
+pub fn format_fixed_4_trim(val: f64) -> str {
+    let clean = if std.f64.is_finite(val) { val } else { 0.0 }
+    let scaled = std.f64.round(clean * 10000.0).to_u64()
+    let whole = scaled / 10000u64
+    let frac = scaled % 10000u64
+    let d1 = (frac / 1000u64) % 10u64
+    let d2 = (frac / 100u64) % 10u64
+    let d3 = (frac / 10u64) % 10u64
+    let d4 = frac % 10u64
+    if d4 != 0u64 { "$whole.$d1$d2$d3$d4" }
+    else if d3 != 0u64 { "$whole.$d1$d2$d3" }
+    else if d2 != 0u64 { "$whole.$d1$d2" }
+    else if d1 != 0u64 { "$whole.$d1" }
+    else { "$whole" }
+}
+
+pub fn format_percent(val: f64) -> str {
+    let pct = std.f64.round(clamp_f64(val, 0.0, 1.0) * 100.0).to_u64()
+    "$pct%"
+}
+
+pub fn format_accuracy(val: f64) -> str {
+    let s = format_fixed_1(val)
+    "$s%"
+}
+
+pub fn format_duration(sec: f64) -> str {
+    let clean = if std.f64.is_finite(sec) && sec > 0.0 { sec } else { 0.0 }
+    let total = std.f64.floor(clean).to_u64()
+    let mins = total / 60u64
+    let rem = total % 60u64
+    let sstr = if rem < 10u64 { "0$rem" } else { "$rem" }
+    "$mins:$sstr"
+}
+
+pub fn format_cm360(s: Settings) -> str {
+    let denom = s.sensitivity * s.m_yaw * s.mouse_dpi.to_f64()
+    let cm = if denom > 0.0 { (360.0 * 2.54) / denom } else { 0.0 }
+    let txt = format_fixed_1(cm)
+    "$txt cm/360°"
+}
+
+pub fn format_date_short(raw: str) -> str {
+    let trimmed = raw.trim()
+    if trimmed.len() >= 10u64 && trimmed.byte(4u64) == '-' && trimmed.byte(7u64) == '-' {
+        return trimmed[0u64..10u64].clone()
+    }
+    trimmed
+}
+
+pub struct LeaderboardEntry {
+    pub id: str
+    pub rank: u64
+    pub player_name: str
+    pub wave: u64
+    pub kills: i64
+    pub accuracy_pct: f64
+    pub total_damage: i64
+    pub score: i64
+    pub duration_sec: f64
+    pub created_at: str
+    pub is_account: bool
+    pub is_self: bool
+}
+
+@derive(Copy, Eq)
+pub struct LeaderboardTotals {
+    pub highest_wave: u64
+    pub total_runs: i64
+    pub total_kills: i64
+    pub total_players: i64
+}
+
+@derive(Copy)
+pub struct RunCheckpoint {
+    pub wave: u64
+    pub elapsed_sec: f64
+    pub kills: i64
+    pub damage: i64
+    pub shots_hit: i64
+    pub shots_fired: i64
+}
+
+pub struct RunDetail {
+    pub id: str
+    pub player_name: str
+    pub is_account: bool
+    pub created_at: str
+    pub wave: u64
+    pub score: i64
+    pub kills: i64
+    pub total_damage: i64
+    pub accuracy_pct: f64
+    pub best_streak: u64
+    pub avg_dps: i64
+    pub duration_sec: f64
+    pub shots_hit: i64
+    pub shots_fired: i64
+    pub checkpoints: Vec<RunCheckpoint>
+}
+
+@derive(Copy)
+pub struct CareerStats {
+    pub games_played: i64
+    pub best_wave: u64
+    pub best_score: i64
+    pub total_kills: i64
+    pub total_damage: i64
+    pub avg_accuracy_pct: f64
+    pub best_streak: u64
+}
+
+pub fn empty_career() -> CareerStats {
+    CareerStats {
+        games_played: 0i64,
+        best_wave: 0u64,
+        best_score: 0i64,
+        total_kills: 0i64,
+        total_damage: 0i64,
+        avg_accuracy_pct: 0.0,
+        best_streak: 0u64,
+    }
+}
+
+pub struct RecentRun {
+    pub id: str
+    pub wave: u64
+    pub kills: i64
+    pub accuracy_pct: f64
+    pub score: i64
+    pub created_at: str
+}
+
+pub struct AuthInfo {
+    pub loaded: bool
+    pub authenticated: bool
+    pub account_display_name: str
+    pub has_google: bool
+    pub guest_display_name: str
+    pub google_enabled: bool
+    pub turnstile_site_key: str
+    pub career: CareerStats
+    pub recent_runs: Vec<RecentRun>
+}
+
+pub fn empty_auth() -> AuthInfo {
+    AuthInfo {
+        loaded: false,
+        authenticated: false,
+        account_display_name: "",
+        has_google: false,
+        guest_display_name: "",
+        google_enabled: false,
+        turnstile_site_key: "",
+        career: empty_career(),
+        recent_runs: [],
+    }
+}
+
+pub struct KillfeedEntry {
+    pub killer: str
+    pub victim: str
+    pub weapon: str
+}
+
+@derive(Copy)
+pub struct DamageIndicator {
+    pub angle_rad: f64
+    pub alpha: f64
+}
+
+@derive(Copy)
+pub struct DamageNumber {
+    pub x: f64
+    pub y: f64
+    pub amount: i64
+    pub crit: bool
+    pub alpha: f64
+}
+
+pub struct HudState {
+    pub hp: i64
+    pub max_hp: i64
+    pub overheal_max: i64
+    pub wave: u64
+    pub enemies_remaining: u64
+    pub score: i64
+    pub kills: u64
+    pub streak: u64
+    pub best_streak: u64
+    pub accuracy: f64
+    pub dps: i64
+    pub elapsed_sec: f64
+    pub fps: i64
+    pub fps_level: u32
+    pub target_hz: u32
+    pub detected_hz: u32
+    pub spin_progress: f64
+    pub heat: f64
+    pub is_firing: bool
+    pub is_spun_up: bool
+    pub wave_banner_title: str
+    pub wave_banner_sub: str
+    pub wave_banner_alpha: f64
+    pub hit_marker_alpha: f64
+    pub kill_marker_alpha: f64
+    pub damage_flash: f64
+    pub heal_flash: f64
+    pub medkit_ready: Vec<bool>
+    pub killfeed: Vec<KillfeedEntry>
+    pub damage_indicators: Vec<DamageIndicator>
+    pub damage_numbers: Vec<DamageNumber>
+}
+
+pub fn default_hud() -> HudState {
+    HudState {
+        hp: 300i64,
+        max_hp: 300i64,
+        overheal_max: 450i64,
+        wave: 1u64,
+        enemies_remaining: 0u64,
+        score: 0i64,
+        kills: 0u64,
+        streak: 0u64,
+        best_streak: 0u64,
+        accuracy: 0.0,
+        dps: 0i64,
+        elapsed_sec: 0.0,
+        fps: 0i64,
+        fps_level: 0u32,
+        target_hz: 0u32,
+        detected_hz: 0u32,
+        spin_progress: 0.0,
+        heat: 0.0,
+        is_firing: false,
+        is_spun_up: false,
+        wave_banner_title: "WAVE 1",
+        wave_banner_sub: "",
+        wave_banner_alpha: 0.0,
+        hit_marker_alpha: 0.0,
+        kill_marker_alpha: 0.0,
+        damage_flash: 0.0,
+        heal_flash: 0.0,
+        medkit_ready: [],
+        killfeed: [],
+        damage_indicators: [],
+        damage_numbers: [],
+    }
+}
+
+pub struct ArenaAudioEvent {
+    pub kind: str
+    pub volume: f64
+    pub pitch: f64
+    pub x: f64
+    pub y: f64
+    pub z: f64
+}
+
+@derive(Copy)
+pub struct AudioCam {
+    pub px: f64
+    pub py: f64
+    pub pz: f64
+    pub rx: f64
+    pub ry: f64
+    pub rz: f64
+}
+
+pub fn default_audio_cam() -> AudioCam {
+    AudioCam { px: 0.0, py: 0.0, pz: 0.0, rx: 1.0, ry: 0.0, rz: 0.0 }
+}
+
+@derive(Copy)
+pub struct AudioRuntime {
+    pub unlocked: bool
+    pub preloaded: bool
+    pub spin_active: bool
+    pub fire_active: bool
+    pub trans_active: bool
+    pub spin_gain: f64
+    pub fire_gain: f64
+    pub spin_vol: f64
+    pub fire_vol: f64
+    pub next_voice: u32
+    pub death_toggle: u32
+    pub last_heal_sec: f64
+}
+
+pub fn default_audio_runtime() -> AudioRuntime {
+    AudioRuntime {
+        unlocked: false,
+        preloaded: false,
+        spin_active: false,
+        fire_active: false,
+        trans_active: false,
+        spin_gain: 0.0,
+        fire_gain: 0.0,
+        spin_vol: 1.0,
+        fire_vol: 1.0,
+        next_voice: 100u32,
+        death_toggle: 0u32,
+        last_heal_sec: -10.0,
+    }
+}
+
+pub struct RunSubmitResult {
+    pub player_name: str
+    pub trust_status: str
+    pub rank: u64
+    pub total_verified_players: u64
+    pub is_personal_best: bool
+}
+
+pub struct AppState {
+    pub mode: AppMode
+    pub arena_active: bool
+    pub arena_loading: bool
+    pub arena_ready: bool
+    pub hook_ready: bool
+    pub pending_play: bool
+    pub pending_resume: bool
+    pub pending_settings_sync: bool
+    pub input_raw: Option<bool>
+    pub notice: str
+    pub viewport_w: f64
+    pub viewport_h: f64
+    pub settings: Settings
+    pub sens_input_text: str
+    pub myaw_input_text: str
+    pub hud: HudState
+    pub audio: AudioRuntime
+    pub callsign: str
+    pub menu_name_input: str
+    pub menu_name_hint: str
+    pub menu_name_busy: bool
+    pub go_name_input: str
+    pub go_name_hint: str
+    pub go_name_busy: bool
+    pub profile_name_input: str
+    pub profile_name_hint: str
+    pub profile_name_busy: bool
+    pub lb_sort: LeaderboardSort
+    pub lb_scope: LeaderboardScope
+    pub lb_loading: bool
+    pub lb_error: str
+    pub lb_seq: u32
+    pub lb_totals: LeaderboardTotals
+    pub lb_has_totals: bool
+    pub lb_entries: Vec<LeaderboardEntry>
+    pub modal: ModalKind
+    pub detail_loading: bool
+    pub detail_error: str
+    pub detail_seq: u32
+    pub detail_run: Option<RunDetail>
+    pub auth: AuthInfo
+    pub auth_tab: AuthTab
+    pub auth_username: str
+    pub auth_display_name: str
+    pub auth_password: str
+    pub auth_status: str
+    pub auth_busy: bool
+    pub turnstile_token: str
+    pub run_seq: u32
+    pub run_token: str
+    pub go_total_damage: Option<i64>
+    pub go_lb_status: str
+    pub go_lb_tone: BannerTone
+    pub go_personal_best: bool
+    pub effects: web.EffectTable<ReqTag>
+}
+
+pub fn active_display_name(s: AppState) -> str {
+    if s.auth.authenticated && !s.auth.account_display_name.is_empty() {
+        return s.auth.account_display_name.clone()
+    }
+    if !s.callsign.is_empty() {
+        return s.callsign.clone()
+    }
+    s.auth.guest_display_name.clone()
+}

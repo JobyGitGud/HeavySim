@@ -1,0 +1,205 @@
+namespace hs_site_gen
+
+pub const SITE_ORIGIN: str = "https://playheavysim.com"
+
+pub const FAVICON_SVG: str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\"><circle cx=\"32\" cy=\"32\" r=\"30\" fill=\"#c84b31\" stroke=\"#f2c14e\" stroke-width=\"4\"/><circle cx=\"32\" cy=\"32\" r=\"22\" fill=\"#1e1b18\"/><circle cx=\"47.5\" cy=\"32\" r=\"4.6\" fill=\"#ece3d2\"/><circle cx=\"39.75\" cy=\"45.4\" r=\"4.6\" fill=\"#ece3d2\"/><circle cx=\"24.25\" cy=\"45.4\" r=\"4.6\" fill=\"#ece3d2\"/><circle cx=\"16.5\" cy=\"32\" r=\"4.6\" fill=\"#ece3d2\"/><circle cx=\"24.25\" cy=\"18.6\" r=\"4.6\" fill=\"#ece3d2\"/><circle cx=\"39.75\" cy=\"18.6\" r=\"4.6\" fill=\"#ece3d2\"/><circle cx=\"47.5\" cy=\"32\" r=\"2.3\" fill=\"#1e1b18\"/><circle cx=\"39.75\" cy=\"45.4\" r=\"2.3\" fill=\"#1e1b18\"/><circle cx=\"24.25\" cy=\"45.4\" r=\"2.3\" fill=\"#1e1b18\"/><circle cx=\"16.5\" cy=\"32\" r=\"2.3\" fill=\"#1e1b18\"/><circle cx=\"24.25\" cy=\"18.6\" r=\"2.3\" fill=\"#1e1b18\"/><circle cx=\"39.75\" cy=\"18.6\" r=\"2.3\" fill=\"#1e1b18\"/><circle cx=\"32\" cy=\"32\" r=\"4.2\" fill=\"#f2c14e\"/></svg>\n"
+
+pub fn videogame_json_ld() -> str {
+    "{\"@context\":\"https://schema.org\",\"@type\":\"VideoGame\",\"name\":\"HeavySim\",\"url\":\"https://playheavysim.com/\",\"image\":\"https://playheavysim.com/images/og-card.jpg\",\"description\":\"Free 3D browser Heavy Minigun tracking arena featuring Source-engine style movement, 1:1 m_yaw raw mouse input, 450 HP overheal sustain, 6-class stock-loadout enemy squads with Medics, and a Blood / WebAssembly simulation engine.\",\"genre\":[\"First-Person Shooter\",\"Aim Trainer\",\"Arena Shooter\"],\"playMode\":\"SinglePlayer\",\"applicationCategory\":\"Game\",\"operatingSystem\":\"Web Browser (Desktop)\",\"gamePlatform\":\"Web Browser\",\"offers\":{\"@type\":\"Offer\",\"price\":\"0\",\"priceCurrency\":\"USD\",\"availability\":\"https://schema.org/InStock\"}}"
+}
+
+pub fn cloudflare_headers() -> str {
+    "/*\n  Strict-Transport-Security: max-age=31536000; includeSubDomains\n  X-Content-Type-Options: nosniff\n  X-Frame-Options: DENY\n  Referrer-Policy: strict-origin-when-cross-origin\n  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()\n  Cross-Origin-Opener-Policy: same-origin-allow-popups\n  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self' blob: https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self' https://accounts.google.com\n\n/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n\n/*.wasm\n  Content-Type: application/wasm\n  Cache-Control: public, max-age=3600\n\n/wasm/*.wasm\n  Content-Type: application/wasm\n  Cache-Control: public, max-age=3600\n"
+}
+
+pub fn home_document(css_url: str, audio_url: str, canonical: str) -> web.Document {
+    let v = web.View.new<web.NoMsg>()
+    v.island_of<web.NoMsg, hs_site_ui.AppState, hs_site_ui.AppMsg>(
+        web.IslandSpec {
+            name: "heavysim-app",
+            src: "/wasm/heavysim_site.wasm",
+            trigger: .Load,
+            state: "",
+            class_name: "",
+            resume: true,
+            entry: "heavysim-app",
+        },
+        hs_site_ui.init_state,
+        hs_site_ui.draw,
+    )
+
+    let h = web.Head.new("HeavySim — Free 3D Heavy Minigun Tracking Arena in Your Browser")
+    h.description = "Play HeavySim free in your browser: a fast 3D Heavy Minigun tracking arena with 1:1 Source-style sensitivity and raw mouse input, 450 HP overheal sustain, 6-class enemy squads with Medics, and a Blood / WebAssembly physics engine."
+    h.canonical = canonical.clone()
+    h.theme_color = "#1a1410"
+    h.meta(
+        "keywords",
+        "HeavySim, heavy minigun trainer, rotary minigun tracking trainer, browser FPS aim trainer, minigun arena, Source engine sensitivity, raw input aim practice, 3D browser shooter",
+    )
+    h.og = web.OgMeta {
+        title: "HeavySim — Free 3D Heavy Minigun Tracking Arena",
+        description: "Spin up the Ironclad rotary minigun in your browser. Exact Source-style movement, 1:1 m_yaw raw input, 450 HP overheal sustain, Medics, and 6-class enemy squads.",
+        kind: "website",
+        site_name: "HeavySim",
+        locale: "en_US",
+        url: canonical.clone(),
+        image: "https://playheavysim.com/images/og-card.jpg",
+        image_type: "image/jpeg",
+        image_width: "1200",
+        image_height: "630",
+        image_alt: "HeavySim painterly key art of a heavy gunner firing a rotary minigun across an industrial desert arena against blue squad classes and a field medic",
+    }
+    h.twitter = web.TwitterMeta {
+        card: "summary_large_image",
+        site: "",
+        title: "HeavySim — Free 3D Heavy Minigun Tracking Arena",
+        description: "1:1 Source-style Heavy minigun tracking arena in your browser. Zero download, raw mouse input, 450 HP overheal, and Blood / WebAssembly physics.",
+        image: "https://playheavysim.com/images/og-card.jpg",
+        image_alt: "HeavySim painterly key art",
+    }
+    h.links.push(web.LinkTag {
+        rel: "preload",
+        href: "/images/hero-art.webp",
+        type_attr: "image/webp",
+        as_attr: "image",
+    })
+    h.favicon_svg("/favicon.svg")
+    h.stylesheet(css_url)
+    h.add_json_ld(videogame_json_ld())
+    h.module_script(audio_url)
+    h.strict_csp = true
+    h.view_transitions = false
+    web.Document.from_view(move h, v)
+}
+
+pub fn not_found_document(css_url: str) -> web.Document {
+    let v = web.View.new<web.NoMsg>()
+    v.div { v =>
+        v.class("landing-page")
+        v.header { v =>
+            v.class("lp-nav")
+            v.a("/") { v =>
+                v.class("lp-brand")
+                v.span { v => v.class("lp-brand-mark"); v.aria_hidden() }
+                v.span { v => v.text("HEAVYSIM") }
+            }
+            v.div { v =>
+                v.class("lp-nav-actions")
+                v.a("/") { v =>
+                    v.class("tf2-btn tf2-btn-primary lp-nav-cta lp-btn-link")
+                    v.text("BACK TO ARENA")
+                }
+            }
+        }
+        v.main_el { v =>
+            v.section { v =>
+                v.class("lp-section")
+                v.style_attr("padding-top:96px;padding-bottom:96px;text-align:center")
+                v.span { v => v.class("lp-kicker"); v.text("ERROR 404 · SECTOR NOT FOUND") }
+                v.h1 { v => v.class("lp-title"); v.text("POINT NOT FOUND") }
+                v.p { v =>
+                    v.class("lp-lead")
+                    v.style_attr("margin:16px auto 28px;max-width:520px")
+                    v.text("That route does not exist on playheavysim.com. Return to the main arena to spin up the Ironclad minigun.")
+                }
+                v.a("/") { v =>
+                    v.class("tf2-btn tf2-btn-primary lp-btn-lg lp-btn-link")
+                    v.text("RETURN TO HEAVYSIM")
+                }
+            }
+        }
+    }
+
+    let h = web.Head.new("404 — HeavySim")
+    h.description = "Page not found on HeavySim."
+    h.theme_color = "#1a1410"
+    h.robots = "noindex"
+    h.favicon_svg("/favicon.svg")
+    h.stylesheet(css_url)
+    h.strict_csp = true
+    h.view_transitions = false
+    let doc = web.Document.from_view(move h, v)
+    doc.in_sitemap = false
+    doc
+}
+
+pub struct GenOptions {
+    pub root: str
+    pub out_dir: str
+}
+
+priv fn slice_tail(text: str, start: u64) -> str {
+    if start >= text.len() { return "" }
+    text[start..text.len()].clone()
+}
+
+pub fn parse_gen_args(args: [str]) -> GenOptions {
+    let root = "."
+    let out_dir = ""
+    let i: u64 = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--root" && i + 1u64 < args.len() {
+            root = args[i + 1u64].clone()
+            i += 2u64
+        } else if arg.starts_with("--root=") {
+            root = slice_tail(arg, 7u64)
+            i += 1u64
+        } else if arg == "--out" && i + 1u64 < args.len() {
+            out_dir = args[i + 1u64].clone()
+            i += 2u64
+        } else if arg.starts_with("--out=") {
+            out_dir = slice_tail(arg, 6u64)
+            i += 1u64
+        } else {
+            i += 1u64
+        }
+    }
+    let resolved_out = if out_dir.is_empty() { std.path.join(root, "dist") } else { out_dir }
+    GenOptions { root: move root, out_dir: move resolved_out }
+}
+
+pub fn generate_site(root: str, out_dir: str) -> web_build.BuildReport needs { std.sys.Fs } fails { std.sys.IoError } {
+    let site = web_build.Site.new(out_dir)
+    site.origin = SITE_ORIGIN
+    site.runtime_file = std.path.join(root, "blood/vendor/blood-web/js/blood-dom.min.js")
+    site.emit_sitemap = true
+    site.emit_robots = true
+    site.emit_cf_headers = false
+    site.emit_manifest = true
+
+    let css_src = std.path.join(root, "web/style.css")
+    let audio_src = std.path.join(root, "blood/vendor/blood-web/js/blood-audio.min.js")
+    let css_url = site.add_asset("style.css", css_src)?
+    let audio_url = site.add_asset("blood-audio.min.js", audio_src)?
+
+    site.add_raw("favicon.svg", FAVICON_SVG)
+    site.add_raw("_headers", cloudflare_headers())
+    site.add_page("/", home_document(css_url, audio_url, site.canonical("/")))
+    site.add_page("/404.html", not_found_document(css_url))
+
+    site.build()?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let opts = parse_gen_args(args.view_of())
+        try {
+            let abs_root = std.sys.Fs.resolve(opts.root)?
+            let out_dir = if opts.out_dir.starts_with("/") {
+                opts.out_dir.clone()
+            } else {
+                std.path.join(abs_root, "dist")
+            }
+            let rep = generate_site(abs_root, out_dir)?
+            std.sys.Stdio.write_out(rep.format_table())?
+            0u8
+        } catch {
+            std.sys.IoError { path, kind } => {
+                std.sys.Stdio.eprintln("hs_site_gen io error on ${path}: ${kind}")
+                1u8
+            }
+        }
+    }
+}

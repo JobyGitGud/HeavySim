@@ -38,10 +38,19 @@ body {
   overflow-x: clip;
 }
 
-body.is-arena-active {
+body.is-arena-active,
+html[data-arena-active] body {
   height: 100%;
   overflow: hidden;
   user-select: none;
+}
+
+#game-viewport {
+  position: absolute;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
 }
 
 #app {
@@ -1971,10 +1980,18 @@ body.is-arena-active {
   padding: 18px 20px;
 }
 
-.lp-faq-item h3 {
+.lp-faq-item h3,
+.lp-faq-item summary {
   margin: 0 0 8px 0;
   font-size: 17px;
+  font-weight: 700;
   color: #fff6e6;
+  cursor: pointer;
+  list-style: none;
+}
+
+.lp-faq-item summary::-webkit-details-marker {
+  display: none;
 }
 
 .lp-faq-item p {
@@ -3292,7 +3309,8 @@ dialog::backdrop {
   backdrop-filter: blur(8px);
 }
 
-body:has(dialog[open]) {
+body:has(dialog[open]),
+html[data-modal-open] body {
   overflow: hidden;
 }
 

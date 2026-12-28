@@ -1,0 +1,82 @@
+namespace hs_site_gen
+
+test "home_document renders Tier 2 SSR island with SEO and zero inline scripts" {
+    let doc = home_document("/assets/style.abc123.css", "/assets/blood-audio.min.def456.js", "https://playheavysim.com/")
+    assert doc.tier is .Wasm
+    assert doc.in_sitemap
+    let html = doc.render()
+    assert html.contains("<!doctype html>")
+    assert html.contains("https://playheavysim.com/")
+    assert html.contains("application/ld+json")
+    assert html.contains("VideoGame")
+    assert html.contains("/assets/style.abc123.css")
+    assert html.contains("/assets/blood-audio.min.def456.js")
+    assert html.contains("data-bw-island=\"heavysim-app\"")
+    assert html.contains("data-bw-src=\"/wasm/heavysim_site.wasm\"")
+    assert html.contains("data-bw-on=\"load\"")
+    assert html.contains("id=\"landing-page\"")
+    assert html.contains("id=\"game-viewport\"")
+    assert !html.contains("window.__bw_q")
+}
+
+test "not_found_document is Tier 0 with zero script tags and excluded from sitemap" {
+    let doc = not_found_document("/assets/style.abc123.css")
+    assert doc.tier is .Static
+    assert !doc.in_sitemap
+    let html = doc.render()
+    assert !html.contains("<script")
+    assert html.contains("noindex")
+    assert html.contains("RETURN TO HEAVYSIM")
+}
+
+test "cloudflare_headers includes CSP, wasm MIME, and immutable assets" {
+    let hdr = cloudflare_headers()
+    assert hdr.contains("Content-Security-Policy:")
+    assert hdr.contains("'wasm-unsafe-eval'")
+    assert hdr.contains("Content-Type: application/wasm")
+    assert hdr.contains("max-age=31536000, immutable")
+    assert hdr.contains("X-Frame-Options: DENY")
+}
+
+priv fn write_file_rel(root: str, rel: str, content: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let full = std.path.join(root, rel)
+    let parent_opt = try { std.path.parent(full)? }.ok()
+    if parent_opt is .Some(p) {
+        if !p.is_empty() { std.sys.Fs.make_dir_all(p)? }
+    }
+    std.sys.write_text(full, content)?
+}
+
+test "generate_site writes dist index, 404, sitemap, robots, headers, manifest, and hashed assets" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("hs_site_gen_test")?
+        let root = tmp.path()
+        let ok = try {
+            write_file_rel(root, "web/style.css", "body{background:#16120f}")?
+            write_file_rel(root, "blood/vendor/blood-web/js/blood-dom.min.js", "export const dom=1;")?
+            write_file_rel(root, "blood/vendor/blood-web/js/blood-audio.min.js", "export const aud=1;")?
+            let out = std.path.join(root, "dist")
+            let rep = generate_site(root, out)?
+            assert rep.runtime_emitted
+            assert rep.pages.len() == 2u64
+            assert std.sys.Fs.exists(std.path.join(out, "index.html"))?
+            assert std.sys.Fs.exists(std.path.join(out, "404.html"))?
+            assert std.sys.Fs.exists(std.path.join(out, "sitemap.xml"))?
+            assert std.sys.Fs.exists(std.path.join(out, "robots.txt"))?
+            assert std.sys.Fs.exists(std.path.join(out, "_headers"))?
+            assert std.sys.Fs.exists(std.path.join(out, "build-manifest.json"))?
+            assert std.sys.Fs.exists(std.path.join(out, "favicon.svg"))?
+            let html404 = std.sys.Fs.read_text(std.path.join(out, "404.html"))?
+            assert !html404.contains("<script")
+            let index_html = std.sys.Fs.read_text(std.path.join(out, "index.html"))?
+            assert index_html.contains("/assets/style.")
+            assert index_html.contains("/assets/blood-audio.min.")
+            assert index_html.contains("/assets/blood-dom.")
+            true
+        } catch {
+            std.sys.IoError { .. } | std.Malformed { .. } => false
+        }
+        tmp.close()?
+        assert ok
+    }
+}

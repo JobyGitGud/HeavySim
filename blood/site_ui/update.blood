@@ -1,0 +1,963 @@
+namespace hs_site_ui
+
+pub fn init_state(_raw: str) -> AppState {
+    let settings = default_settings()
+    AppState {
+        mode: .Menu,
+        arena_active: false,
+        arena_loading: false,
+        arena_ready: false,
+        hook_ready: false,
+        pending_play: false,
+        pending_resume: false,
+        pending_settings_sync: false,
+        input_raw: .None,
+        notice: "6-barrel rotary minigun tracking arena with 1:1 raw mouse input & heal-on-hit sustain.",
+        viewport_w: 1280.0,
+        viewport_h: 720.0,
+        sens_input_text: format_fixed_2(settings.sensitivity),
+        myaw_input_text: format_fixed_4_trim(settings.m_yaw),
+        settings: move settings,
+        hud: default_hud(),
+        audio: default_audio_runtime(),
+        callsign: "",
+        menu_name_input: "",
+        menu_name_hint: "Auto-submits on run end",
+        menu_name_busy: false,
+        go_name_input: "",
+        go_name_hint: "Guests get a #xxxx tag. Sign in to claim your name and track career stats.",
+        go_name_busy: false,
+        profile_name_input: "",
+        profile_name_hint: "",
+        profile_name_busy: false,
+        lb_sort: .Wave,
+        lb_scope: .Best,
+        lb_loading: false,
+        lb_error: "",
+        lb_seq: 0u32,
+        lb_totals: LeaderboardTotals {
+            highest_wave: 0u64,
+            total_runs: 0i64,
+            total_kills: 0i64,
+            total_players: 0i64,
+        },
+        lb_has_totals: false,
+        lb_entries: [],
+        modal: .None,
+        detail_loading: false,
+        detail_error: "",
+        detail_seq: 0u32,
+        detail_run: .None,
+        auth: empty_auth(),
+        auth_tab: .Register,
+        auth_username: "",
+        auth_display_name: "",
+        auth_password: "",
+        auth_status: "",
+        auth_busy: false,
+        turnstile_token: "",
+        run_seq: 0u32,
+        run_token: "",
+        go_total_damage: .None,
+        go_lb_status: "Auto-submitting run to global leaderboard...",
+        go_lb_tone: .Neutral,
+        go_personal_best: false,
+        effects: web.EffectTable.new<ReqTag>(),
+    }
+}
+
+priv fn try_parse_f64(raw: str) -> Option<f64> {
+    try { std.num.parse_f64(raw.trim())? }.ok()
+}
+
+priv fn try_parse_u64(raw: str) -> Option<u64> {
+    try { std.num.parse_u64(raw.trim())? }.ok()
+}
+
+priv fn api_get(mut s: AppState, tag: ReqTag, path: str, mut cmds: web.Cmds<AppMsg>) {
+    let req_id = s.effects.once(tag)
+    let req = web.FetchReq.new("GET", path)
+    req.header("Accept", "application/json")
+    cmds.fetch(req_id, req)
+}
+
+priv fn api_post(mut s: AppState, tag: ReqTag, path: str, body: str, mut cmds: web.Cmds<AppMsg>) {
+    let req_id = s.effects.once(tag)
+    let req = web.FetchReq.new("POST", path)
+    req.header("Content-Type", "application/json")
+    req.header("Accept", "application/json")
+    req.body = body.clone()
+    cmds.fetch(req_id, req)
+}
+
+priv fn request_leaderboard(mut s: AppState, mut cmds: web.Cmds<AppMsg>) {
+    s.lb_seq = s.lb_seq + 1u32
+    s.lb_loading = true
+    s.lb_error = ""
+    let sort_q = leaderboard_sort_str(s.lb_sort)
+    let scope_q = leaderboard_scope_str(s.lb_scope)
+    api_get(mut s, .FetchLeaderboard(s.lb_seq), "/api/leaderboard?sort=$sort_q&scope=$scope_q&limit=25", mut cmds)
+}
+
+priv fn request_auth_me(mut s: AppState, mut cmds: web.Cmds<AppMsg>) {
+    api_get(mut s, .FetchAuthMe, "/api/auth/me", mut cmds)
+}
+
+priv fn request_run_detail(mut s: AppState, run_id: str, mut cmds: web.Cmds<AppMsg>) {
+    if run_id.is_empty() { return }
+    s.modal = .RunDetail
+    s.detail_seq = s.detail_seq + 1u32
+    s.detail_loading = true
+    s.detail_error = ""
+    s.detail_run = .None
+    cmds.set_doc_attr("data-modal-open", "1")
+    let enc = web.percent_encode(run_id)
+    api_get(mut s, .FetchRunDetail(s.detail_seq), "/api/runs/detail?id=$enc", mut cmds)
+}
+
+priv fn sync_callsign_inputs(mut s: AppState, value: str, mut cmds: web.Cmds<AppMsg>) {
+    s.callsign = value.clone()
+    cmds.storage_set(CALLSIGN_STORAGE_KEY, value)
+    let clean = strip_guest_tag(value)
+    s.menu_name_input = clean.clone()
+    s.go_name_input = clean.clone()
+    s.profile_name_input = clean
+}
+
+priv fn persist_and_sync_settings(mut s: AppState, mut cmds: web.Cmds<AppMsg>) {
+    let encoded = encode_settings_json(s.settings)
+    cmds.storage_set(SETTINGS_STORAGE_KEY, encoded)
+    if s.hook_ready {
+        cmds.port("game-viewport", "settings\n$encoded")
+        s.pending_settings_sync = false
+    } else {
+        s.pending_settings_sync = true
+    }
+    audio_sync_gain(s.audio, s.settings, s.mode, mut cmds)
+}
+
+priv fn send_arena_port(mut s: AppState, payload: str, mut cmds: web.Cmds<AppMsg>) {
+    if s.hook_ready {
+        cmds.port("game-viewport", payload)
+    }
+}
+
+priv fn enter_arena(mut s: AppState, mut cmds: web.Cmds<AppMsg>) {
+    s.arena_active = true
+    cmds.set_doc_attr("data-arena-active", "1")
+}
+
+priv fn start_arena_play(mut s: AppState, is_resume: bool, mut cmds: web.Cmds<AppMsg>) {
+    if s.pending_play { return }
+    s.pending_play = true
+    s.pending_resume = is_resume
+    s.arena_loading = !s.arena_ready
+    enter_arena(mut s, mut cmds)
+    s.notice = "Loading the arena…"
+    audio_unlock_and_preload(mut s.audio, s.settings, .Playing, mut cmds)
+    let encoded = encode_settings_json(s.settings)
+    if is_resume {
+        send_arena_port(mut s, "resume\n$encoded", mut cmds)
+    } else {
+        s.run_seq = s.run_seq + 1u32
+        s.run_token = ""
+        s.go_total_damage = .None
+        s.go_lb_tone = .Neutral
+        s.go_personal_best = false
+        s.go_lb_status = "Submitting run…"
+        send_arena_port(mut s, "prepare\n$encoded", mut cmds)
+        api_post(mut s, .FetchRunStart(s.run_seq), "/api/runs/start", "{}", mut cmds)
+    }
+}
+
+priv fn leave_arena(mut s: AppState, to_leaderboard: bool, mut cmds: web.Cmds<AppMsg>) {
+    if s.pending_play { return }
+    s.arena_active = false
+    s.arena_loading = false
+    s.mode = .Menu
+    s.notice = "6-barrel rotary minigun tracking arena with 1:1 raw mouse input & heal-on-hit sustain."
+    cmds.remove_doc_attr("data-arena-active")
+    send_arena_port(mut s, "home\n", mut cmds)
+    audio_stop_all(mut s.audio, s.settings, mut cmds)
+    if to_leaderboard {
+        cmds.scroll_to_sel("#leaderboard", true)
+    } else {
+        cmds.scroll_to_y(0i32)
+    }
+}
+
+priv fn close_active_modal(mut s: AppState, mut cmds: web.Cmds<AppMsg>) {
+    if s.modal is .None { return }
+    s.modal = .None
+    s.auth_password = ""
+    s.auth_status = ""
+    s.turnstile_token = ""
+    cmds.remove_doc_attr("data-modal-open")
+}
+
+pub fn on_init(mut s: AppState, mut cmds: web.Cmds<AppMsg>) {
+    let settings_req = s.effects.once(.StorageSettings)
+    cmds.storage_get(settings_req, SETTINGS_STORAGE_KEY)
+    let callsign_req = s.effects.once(.StorageCallsign)
+    cmds.storage_get(callsign_req, CALLSIGN_STORAGE_KEY)
+    let key_sub = s.effects.sub(.SubKeydown)
+    cmds.subscribe(key_sub, "keydown")
+    let resize_sub = s.effects.sub(.SubResize)
+    cmds.subscribe(resize_sub, "resize")
+    let motion_sub = s.effects.sub(.SubReducedMotion)
+    cmds.match_media(motion_sub, "(prefers-reduced-motion: reduce)")
+    request_leaderboard(mut s, mut cmds)
+    request_auth_me(mut s, mut cmds)
+}
+
+pub fn on(mut s: AppState, move msg: AppMsg, ev: web.Event, mut cmds: web.Cmds<AppMsg>) -> bool {
+    match msg {
+        .Noop => {
+            cmds.stop_propagation()
+            false
+        }
+        .LaunchPlay => {
+            start_arena_play(mut s, false, mut cmds)
+            true
+        }
+        .LaunchSettings => {
+            enter_arena(mut s, mut cmds)
+            s.mode = .Menu
+            let encoded = encode_settings_json(s.settings)
+            send_arena_port(mut s, "settings\n$encoded", mut cmds)
+            true
+        }
+        .PauseResume => {
+            start_arena_play(mut s, true, mut cmds)
+            true
+        }
+        .PauseRestart => {
+            start_arena_play(mut s, false, mut cmds)
+            true
+        }
+        .ReturnHome => {
+            leave_arena(mut s, false, mut cmds)
+            true
+        }
+        .ReturnLeaderboard => {
+            leave_arena(mut s, true, mut cmds)
+            true
+        }
+        .OpenCredits => {
+            s.modal = .Credits
+            cmds.set_doc_attr("data-modal-open", "1")
+            true
+        }
+        .OpenAccount => {
+            s.modal = .Account
+            s.auth_status = ""
+            cmds.set_doc_attr("data-modal-open", "1")
+            if !s.auth.loaded {
+                request_auth_me(mut s, mut cmds)
+            }
+            true
+        }
+        .CloseModal => {
+            close_active_modal(mut s, mut cmds)
+            true
+        }
+        .RefreshLeaderboard => {
+            request_leaderboard(mut s, mut cmds)
+            true
+        }
+        .SetLeaderboardSort(sort) => {
+            s.lb_sort = sort
+            request_leaderboard(mut s, mut cmds)
+            true
+        }
+        .SetLeaderboardScope(scope) => {
+            s.lb_scope = scope
+            request_leaderboard(mut s, mut cmds)
+            true
+        }
+        .OpenLeaderboardRun(idx) => {
+            let i = idx.to_u64()
+            if i < s.lb_entries.len() {
+                let id = s.lb_entries[i].id.clone()
+                request_run_detail(mut s, id, mut cmds)
+                return true
+            }
+            false
+        }
+        .OpenRecentRun(idx) => {
+            let i = idx.to_u64()
+            if i < s.auth.recent_runs.len() {
+                let id = s.auth.recent_runs[i].id.clone()
+                request_run_detail(mut s, id, mut cmds)
+                return true
+            }
+            false
+        }
+        .SetSensPreset(idx) => {
+            s.settings.sensitivity = sens_preset_at(idx)
+            s.sens_input_text = format_fixed_2(s.settings.sensitivity)
+            persist_and_sync_settings(mut s, mut cmds)
+            true
+        }
+        .InputSensSlider => {
+            if try_parse_f64(ev.value) is .Some(v) {
+                s.settings.sensitivity = clamp_f64(v, 0.05, 30.0)
+                s.sens_input_text = format_fixed_2(s.settings.sensitivity)
+                persist_and_sync_settings(mut s, mut cmds)
+                return true
+            }
+            false
+        }
+        .InputSensNumber => {
+            s.sens_input_text = ev.value.clone()
+            if try_parse_f64(ev.value) is .Some(v) {
+                if v >= 0.05 && v <= 30.0 {
+                    s.settings.sensitivity = v
+                    persist_and_sync_settings(mut s, mut cmds)
+                }
+            }
+            true
+        }
+        .BlurSensNumber => {
+            s.sens_input_text = format_fixed_2(s.settings.sensitivity)
+            true
+        }
+        .InputMyaw => {
+            s.myaw_input_text = ev.value.clone()
+            if try_parse_f64(ev.value) is .Some(v) {
+                if v >= 0.005 && v <= 0.1 {
+                    s.settings.m_yaw = v
+                    persist_and_sync_settings(mut s, mut cmds)
+                }
+            }
+            true
+        }
+        .BlurMyaw => {
+            s.myaw_input_text = format_fixed_4_trim(s.settings.m_yaw)
+            true
+        }
+        .ResetMyaw => {
+            s.settings.m_yaw = DEFAULT_M_YAW
+            s.myaw_input_text = format_fixed_4_trim(DEFAULT_M_YAW)
+            persist_and_sync_settings(mut s, mut cmds)
+            true
+        }
+        .SetDpiPreset(dpi) => {
+            s.settings.mouse_dpi = clamp_u32(dpi, 100u32, 12800u32)
+            persist_and_sync_settings(mut s, mut cmds)
+            true
+        }
+        .InputFov => {
+            if try_parse_u64(ev.value) is .Some(v) {
+                s.settings.fov_desired = clamp_u32(v.to_u32(), 70u32, 90u32)
+                persist_and_sync_settings(mut s, mut cmds)
+                return true
+            }
+            false
+        }
+        .InputVmFov => {
+            if try_parse_u64(ev.value) is .Some(v) {
+                s.settings.viewmodel_fov = clamp_u32(v.to_u32(), 54u32, 90u32)
+                persist_and_sync_settings(mut s, mut cmds)
+                return true
+            }
+            false
+        }
+        .ToggleDrawViewmodel => {
+            s.settings.draw_viewmodel = ev.value == "1"
+            persist_and_sync_settings(mut s, mut cmds)
+            true
+        }
+        .ToggleCombatTextBatching => {
+            s.settings.combat_text_batching = ev.value == "1"
+            persist_and_sync_settings(mut s, mut cmds)
+            true
+        }
+        .ToggleScreenShake => {
+            s.settings.screen_shake = ev.value == "1"
+            persist_and_sync_settings(mut s, mut cmds)
+            true
+        }
+        .SetGraphicsQuality(q) => {
+            s.settings.graphics_quality = q
+            persist_and_sync_settings(mut s, mut cmds)
+            true
+        }
+        .SetRefreshRate(hz) => {
+            s.settings.refresh_rate = if hz == 0u32 { "auto" } else { "$hz" }
+            persist_and_sync_settings(mut s, mut cmds)
+            true
+        }
+        .SetCrosshairStyle(style) => {
+            s.settings.crosshair_style = style
+            persist_and_sync_settings(mut s, mut cmds)
+            true
+        }
+        .SetCrosshairColor(idx) => {
+            s.settings.crosshair_color = swatch_color_at(idx)
+            persist_and_sync_settings(mut s, mut cmds)
+            true
+        }
+        .InputCrosshairSize => {
+            if try_parse_f64(ev.value) is .Some(v) {
+                s.settings.crosshair_size = clamp_f64(v, 0.6, 2.0)
+                persist_and_sync_settings(mut s, mut cmds)
+                return true
+            }
+            false
+        }
+        .ToggleShowHitmarker => {
+            s.settings.show_hitmarker = ev.value == "1"
+            persist_and_sync_settings(mut s, mut cmds)
+            true
+        }
+        .InputMasterVol => {
+            if try_parse_f64(ev.value) is .Some(v) {
+                s.settings.master_volume = clamp_f64(v, 0.0, 1.0)
+                persist_and_sync_settings(mut s, mut cmds)
+                return true
+            }
+            false
+        }
+        .InputMinigunVol => {
+            if try_parse_f64(ev.value) is .Some(v) {
+                s.settings.minigun_volume = clamp_f64(v, 0.0, 1.0)
+                persist_and_sync_settings(mut s, mut cmds)
+                return true
+            }
+            false
+        }
+        .ToggleHitsound => {
+            s.settings.hitsound_enabled = ev.value == "1"
+            persist_and_sync_settings(mut s, mut cmds)
+            true
+        }
+        .InputHitsoundVol => {
+            if try_parse_f64(ev.value) is .Some(v) {
+                s.settings.hitsound_volume = clamp_f64(v, 0.0, 1.0)
+                persist_and_sync_settings(mut s, mut cmds)
+                return true
+            }
+            false
+        }
+        .ToggleDeathSound => {
+            s.settings.death_sound_enabled = ev.value == "1"
+            persist_and_sync_settings(mut s, mut cmds)
+            true
+        }
+        .InputDeathSoundVol => {
+            if try_parse_f64(ev.value) is .Some(v) {
+                s.settings.death_sound_volume = clamp_f64(v, 0.0, 1.0)
+                persist_and_sync_settings(mut s, mut cmds)
+                return true
+            }
+            false
+        }
+        .ToggleAudioEnabled => {
+            s.settings.audio_enabled = ev.value == "1"
+            persist_and_sync_settings(mut s, mut cmds)
+            true
+        }
+        .InputMenuName => {
+            s.menu_name_input = ev.value.clone()
+            true
+        }
+        .SubmitMenuName => {
+            cmds.prevent_default()
+            let trimmed = s.menu_name_input.trim()
+            if trimmed.len() < 2u64 { return false }
+            s.menu_name_busy = true
+            api_post(mut s, .FetchProfileName(0u8), "/api/profile/name", encode_profile_name_json(trimmed), mut cmds)
+            true
+        }
+        .InputGoName => {
+            s.go_name_input = ev.value.clone()
+            true
+        }
+        .SubmitGoName => {
+            cmds.prevent_default()
+            let trimmed = s.go_name_input.trim()
+            if trimmed.len() < 2u64 { return false }
+            s.go_name_busy = true
+            api_post(mut s, .FetchProfileName(1u8), "/api/profile/name", encode_profile_name_json(trimmed), mut cmds)
+            true
+        }
+        .InputProfileName => {
+            s.profile_name_input = ev.value.clone()
+            true
+        }
+        .SubmitProfileName => {
+            cmds.prevent_default()
+            let trimmed = s.profile_name_input.trim()
+            if trimmed.len() < 2u64 { return false }
+            s.profile_name_busy = true
+            api_post(mut s, .FetchProfileName(2u8), "/api/profile/name", encode_profile_name_json(trimmed), mut cmds)
+            true
+        }
+        .SelectAuthTab(tab) => {
+            s.auth_tab = tab
+            s.auth_status = ""
+            true
+        }
+        .InputAuthUsername => {
+            s.auth_username = ev.value.clone()
+            true
+        }
+        .InputAuthDisplayName => {
+            s.auth_display_name = ev.value.clone()
+            true
+        }
+        .InputAuthPassword => {
+            s.auth_password = ev.value.clone()
+            true
+        }
+        .SubmitAuthForm => {
+            cmds.prevent_default()
+            if s.auth_busy { return false }
+            if !s.auth.turnstile_site_key.is_empty() && s.turnstile_token.is_empty() {
+                s.auth_status = "Complete verification first."
+                return true
+            }
+            let is_reg = s.auth_tab is .Register
+            let path = if is_reg { "/api/auth/register" } else { "/api/auth/login" }
+            let body = encode_auth_submit_json(AuthSubmitParams {
+                is_register: is_reg,
+                username: s.auth_username.clone(),
+                password: s.auth_password.clone(),
+                display_name: s.auth_display_name.clone(),
+                turnstile_token: s.turnstile_token.clone(),
+            })
+            s.auth_busy = true
+            s.auth_status = ""
+            api_post(mut s, .FetchAuthSubmit(is_reg), path, body, mut cmds)
+            true
+        }
+        .ClickLogout => {
+            if s.auth_busy { return false }
+            s.auth_busy = true
+            api_post(mut s, .FetchLogout, "/api/auth/logout", "{}", mut cmds)
+            true
+        }
+    }
+}
+
+priv fn handle_arena_port(mut s: AppState, event: str, data: str, mut cmds: web.Cmds<AppMsg>) -> bool {
+    if event == "hook_ready" {
+        s.hook_ready = true
+        let encoded = encode_settings_json(s.settings)
+        cmds.port("game-viewport", "settings\n$encoded")
+        s.pending_settings_sync = false
+        if s.pending_play {
+            if s.pending_resume {
+                cmds.port("game-viewport", "resume\n$encoded")
+            } else {
+                cmds.port("game-viewport", "prepare\n$encoded")
+            }
+        }
+        return false
+    }
+    if event == "input_mode" {
+        s.input_raw = .Some(data == "raw")
+        return true
+    }
+    if event == "ready" {
+        s.arena_ready = true
+        s.arena_loading = false
+        s.pending_play = false
+        s.mode = .Playing
+        audio_sync_gain(s.audio, s.settings, .Playing, mut cmds)
+        return true
+    }
+    if event == "paused" {
+        s.arena_loading = false
+        s.pending_play = false
+        s.mode = .Paused
+        if !data.is_empty() {
+            s.notice = data.clone()
+        } else {
+            s.notice = "Adjust your settings or resume to lock the pointer."
+        }
+        audio_stop_all(mut s.audio, s.settings, mut cmds)
+        return true
+    }
+    if event == "hud" {
+        let .Some(frame) = parse_arena_hud_frame(data, mut s.hud, s.mode) else { return false }
+        let prev_mode = s.mode
+        s.mode = frame.mode
+        if s.mode is .Playing {
+            audio_process_frame(mut s.audio, s.settings, s.hud, frame.audio_events.view_of(), frame.cam, mut cmds)
+        } else if prev_mode is .Playing {
+            audio_stop_all(mut s.audio, s.settings, mut cmds)
+        }
+        return true
+    }
+    if event == "gameover" {
+        s.mode = .GameOver
+        s.pending_play = false
+        s.arena_loading = false
+        audio_stop_all(mut s.audio, s.settings, mut cmds)
+        let .Some(parsed) = parse_gameover_payload(data) else {
+            s.go_lb_status = "Submission failed · invalid run telemetry"
+            s.go_lb_tone = .Error
+            return true
+        }
+        s.hud.wave = parsed.wave
+        s.hud.kills = parsed.kills
+        s.hud.score = parsed.score
+        s.hud.best_streak = parsed.best_streak
+        s.go_total_damage = .Some(parsed.total_damage)
+        if s.run_token.is_empty() {
+            s.go_lb_status = "Offline run · score not submitted"
+            s.go_lb_tone = .Neutral
+            return true
+        }
+        if parsed.canonical_payload.is_empty() {
+            s.go_lb_status = "Submission failed · Missing run payload"
+            s.go_lb_tone = .Error
+            return true
+        }
+        let digest = sha256_hex(parsed.canonical_payload)
+        let body = encode_run_submit_request(parsed, s.run_token, s.callsign, digest)
+        s.go_lb_status = "Auto-submitting run to global leaderboard..."
+        s.go_lb_tone = .Neutral
+        api_post(mut s, .FetchRunSubmit(s.run_seq), "/api/runs/submit", body, mut cmds)
+        return true
+    }
+    if event == "error" {
+        s.arena_loading = false
+        s.pending_play = false
+        if !s.pending_resume {
+            s.mode = .Menu
+        } else {
+            s.mode = .Paused
+        }
+        s.notice = if data.is_empty() { "Arena error." } else { data.clone() }
+        audio_stop_all(mut s.audio, s.settings, mut cmds)
+        return true
+    }
+    false
+}
+
+priv fn handle_fetch_ok(mut s: AppState, tag: ReqTag, reply: web.FetchReply, mut cmds: web.Cmds<AppMsg>) -> bool {
+    let ok = reply.status >= 200u32 && reply.status < 300u32
+    match tag {
+        .FetchLeaderboard(seq) => {
+            if seq != s.lb_seq { return false }
+            s.lb_loading = false
+            if !ok {
+                s.lb_error = parse_api_error(reply.body, reply.status)
+                return true
+            }
+            match parse_leaderboard_json(reply.body) {
+                .Some((entries, totals)) => {
+                    s.lb_entries = move entries
+                    s.lb_totals = totals
+                    s.lb_has_totals = true
+                    s.lb_error = ""
+                }
+                .None => {
+                    s.lb_error = "Leaderboard unavailable (${reply.status})"
+                }
+            }
+            true
+        }
+        .FetchAuthMe => {
+            if !ok {
+                s.auth_status = parse_api_error(reply.body, reply.status)
+                return true
+            }
+            if parse_auth_me_json(reply.body) is .Some(info) {
+                s.auth = move info
+                let name = active_display_name(s)
+                if !name.is_empty() {
+                    sync_callsign_inputs(mut s, name, mut cmds)
+                }
+            }
+            true
+        }
+        .FetchRunDetail(seq) => {
+            if seq != s.detail_seq { return false }
+            s.detail_loading = false
+            if !ok {
+                s.detail_error = parse_api_error(reply.body, reply.status)
+                return true
+            }
+            match parse_run_detail_json(reply.body) {
+                .Some(run) => {
+                    s.detail_run = .Some(move run)
+                    s.detail_error = ""
+                }
+                .None => {
+                    s.detail_error = "Run details unavailable."
+                }
+            }
+            true
+        }
+        .FetchAuthSubmit(_is_reg) => {
+            s.auth_busy = false
+            if !ok {
+                s.auth_status = parse_api_error(reply.body, reply.status)
+                s.turnstile_token = ""
+                cmds.port("challenge", "reset")
+                return true
+            }
+            s.auth_username = ""
+            s.auth_display_name = ""
+            s.auth_password = ""
+            s.turnstile_token = ""
+            s.callsign = ""
+            s.auth_status = "Signed in."
+            request_auth_me(mut s, mut cmds)
+            request_leaderboard(mut s, mut cmds)
+            true
+        }
+        .FetchLogout => {
+            s.auth_busy = false
+            if !ok {
+                s.auth_status = parse_api_error(reply.body, reply.status)
+                return true
+            }
+            s.callsign = ""
+            s.auth_status = "Signed out."
+            request_auth_me(mut s, mut cmds)
+            request_leaderboard(mut s, mut cmds)
+            true
+        }
+        .FetchProfileName(which) => {
+            if which == 0u8 { s.menu_name_busy = false }
+            else if which == 1u8 { s.go_name_busy = false }
+            else { s.profile_name_busy = false }
+            if !ok {
+                let err = parse_api_error(reply.body, reply.status)
+                if which == 0u8 { s.menu_name_hint = err }
+                else if which == 1u8 { s.go_name_hint = err }
+                else { s.profile_name_hint = err }
+                return true
+            }
+            if parse_profile_name_json(reply.body) is .Some(name) {
+                sync_callsign_inputs(mut s, name.clone(), mut cmds)
+                let saved = "Saved as $name"
+                if which == 0u8 { s.menu_name_hint = saved }
+                else if which == 1u8 { s.go_name_hint = saved }
+                else { s.profile_name_hint = saved }
+                request_auth_me(mut s, mut cmds)
+                request_leaderboard(mut s, mut cmds)
+            }
+            true
+        }
+        .FetchRunStart(seq) => {
+            if seq != s.run_seq { return false }
+            let nonce = if ok {
+                match parse_run_start_json(reply.body) {
+                    .Some((tok, n)) => {
+                        s.run_token = move tok
+                        n
+                    }
+                    .None => {
+                        s.run_token = ""
+                        ""
+                    }
+                }
+            } else {
+                s.run_token = ""
+                ""
+            }
+            s.go_lb_status = if !s.run_token.is_empty() { "Submitting run…" } else { "Offline run" }
+            send_arena_port(mut s, "start\n$nonce", mut cmds)
+            true
+        }
+        .FetchRunSubmit(seq) => {
+            if seq != s.run_seq { return false }
+            if !ok {
+                s.go_lb_status = "Submission failed · ${parse_api_error(reply.body, reply.status)}"
+                s.go_lb_tone = .Error
+                return true
+            }
+            if parse_run_submit_result_json(reply.body) is .Some(res) {
+                if !res.player_name.is_empty() {
+                    sync_callsign_inputs(mut s, res.player_name, mut cmds)
+                }
+                let verified = res.trust_status == "verified"
+                let rank_txt = if res.rank > 0u64 {
+                    " · #${res.rank} of ${res.total_verified_players}"
+                } else {
+                    ""
+                }
+                s.go_lb_status = if verified { "Verified$rank_txt" } else { "Run flagged for review" }
+                s.go_lb_tone = if verified { .Ok } else { .Warn }
+                s.go_personal_best = res.is_personal_best
+                request_auth_me(mut s, mut cmds)
+                request_leaderboard(mut s, mut cmds)
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+priv fn handle_fetch_err(mut s: AppState, tag: ReqTag, err: str, mut cmds: web.Cmds<AppMsg>) -> bool {
+    match tag {
+        .FetchLeaderboard(seq) => {
+            if seq != s.lb_seq { return false }
+            s.lb_loading = false
+            s.lb_error = err.clone()
+            true
+        }
+        .FetchAuthMe => {
+            s.auth_status = err.clone()
+            true
+        }
+        .FetchRunDetail(seq) => {
+            if seq != s.detail_seq { return false }
+            s.detail_loading = false
+            s.detail_error = err.clone()
+            true
+        }
+        .FetchAuthSubmit(_) => {
+            s.auth_busy = false
+            s.auth_status = err.clone()
+            s.turnstile_token = ""
+            cmds.port("challenge", "reset")
+            true
+        }
+        .FetchLogout => {
+            s.auth_busy = false
+            s.auth_status = err.clone()
+            true
+        }
+        .FetchProfileName(which) => {
+            if which == 0u8 {
+                s.menu_name_busy = false
+                s.menu_name_hint = err.clone()
+            } else if which == 1u8 {
+                s.go_name_busy = false
+                s.go_name_hint = err.clone()
+            } else {
+                s.profile_name_busy = false
+                s.profile_name_hint = err.clone()
+            }
+            true
+        }
+        .FetchRunStart(seq) => {
+            if seq != s.run_seq { return false }
+            s.run_token = ""
+            s.go_lb_status = "Offline run"
+            send_arena_port(mut s, "start\n", mut cmds)
+            true
+        }
+        .FetchRunSubmit(seq) => {
+            if seq != s.run_seq { return false }
+            s.go_lb_status = "Submission failed · $err"
+            s.go_lb_tone = .Error
+            true
+        }
+        _ => false,
+    }
+}
+
+pub fn on_notify(
+    mut s: AppState,
+    kind: u32,
+    req_id: u32,
+    payload: str,
+    mut cmds: web.Cmds<AppMsg>,
+) -> bool {
+    match web.HostEvent.decode(kind, req_id, payload) {
+        .Storage(id, val) => {
+            let .Some(tag) = s.effects.take(id) else { return false }
+            match tag {
+                .StorageSettings => {
+                    if !val.is_empty() {
+                        s.settings = parse_settings_json(val, s.settings)
+                        s.sens_input_text = format_fixed_2(s.settings.sensitivity)
+                        s.myaw_input_text = format_fixed_4_trim(s.settings.m_yaw)
+                        let encoded = encode_settings_json(s.settings)
+                        send_arena_port(mut s, "settings\n$encoded", mut cmds)
+                        return true
+                    }
+                    false
+                }
+                .StorageCallsign => {
+                    if !val.is_empty() && s.callsign.is_empty() {
+                        s.callsign = val.clone()
+                        let clean = strip_guest_tag(val)
+                        s.menu_name_input = clean.clone()
+                        s.go_name_input = clean.clone()
+                        s.profile_name_input = clean
+                        return true
+                    }
+                    false
+                }
+                _ => false,
+            }
+        }
+        .FetchOk(id, reply) => {
+            let .Some(tag) = s.effects.take(id) else { return false }
+            handle_fetch_ok(mut s, tag, reply, mut cmds)
+        }
+        .FetchErr(id, err) => {
+            let .Some(tag) = s.effects.take(id) else { return false }
+            handle_fetch_err(mut s, tag, err, mut cmds)
+        }
+        .WindowKey(_id, kev) => {
+            if kev.code == "Escape" || kev.key == "Escape" {
+                if !(s.modal is .None) {
+                    close_active_modal(mut s, mut cmds)
+                    return true
+                }
+                if s.arena_active && !s.pending_play {
+                    if s.mode is .Menu {
+                        leave_arena(mut s, false, mut cmds)
+                        return true
+                    }
+                    if s.mode is .Playing {
+                        send_arena_port(mut s, "pause\n", mut cmds)
+                        return false
+                    }
+                }
+            }
+            false
+        }
+        .WindowResize(re) => {
+            if re.width > 0.0 && re.height > 0.0 {
+                s.viewport_w = re.width
+                s.viewport_h = re.height
+            }
+            send_arena_port(mut s, "window_resize\n", mut cmds)
+            false
+        }
+        .Media(_id, reduced) => {
+            if reduced {
+                s.settings.screen_shake = false
+                return true
+            }
+            false
+        }
+        .Port(pe) => {
+            if pe.id == "game-viewport" {
+                return handle_arena_port(mut s, pe.event, pe.data, mut cmds)
+            }
+            if pe.id == "challenge" {
+                if pe.event == "token" {
+                    s.turnstile_token = pe.data.clone()
+                    return true
+                }
+                if pe.event == "error" {
+                    s.auth_status = pe.data.clone()
+                    return true
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+pub fn draw(s: AppState, mut v: web.View<AppMsg>) {
+    v.div { v =>
+        v.id("heavysim-root")
+        draw_landing_page(s, mut v)
+        draw_game_shell(s, mut v)
+        draw_modals(s, mut v)
+    }
+}

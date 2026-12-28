@@ -1,0 +1,7 @@
+Package {
+    name: "hs_site_ui"
+    src: "."
+    deps: [Dep { name: "web", caps: [] }]
+    caps: []
+    test_caps: []
+}

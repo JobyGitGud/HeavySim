@@ -1,0 +1,625 @@
+namespace hs_site_ui
+
+priv fn j_f64(node: std.json.DocNode, key: str, fallback: f64) -> f64 {
+    if node.get(key) is .Some(v) {
+        if v.as_f64() is .Some(n) {
+            if std.f64.is_finite(n) { return n }
+        }
+    }
+    fallback
+}
+
+priv fn j_i64(node: std.json.DocNode, key: str, fallback: i64) -> i64 {
+    if node.get(key) is .Some(v) {
+        if v.as_i64() is .Some(n) { return n }
+        if v.as_f64() is .Some(f) {
+            if std.f64.is_finite(f) { return std.f64.round(f).to_i64() }
+        }
+    }
+    fallback
+}
+
+priv fn j_u64(node: std.json.DocNode, key: str, fallback: u64) -> u64 {
+    let n = j_i64(node, key, fallback.to_i64())
+    if n < 0i64 { 0u64 } else { n.to_u64() }
+}
+
+priv fn j_u32(node: std.json.DocNode, key: str, fallback: u32) -> u32 {
+    j_u64(node, key, fallback.to_u64()).to_u32()
+}
+
+priv fn j_bool(node: std.json.DocNode, key: str, fallback: bool) -> bool {
+    if node.get(key) is .Some(v) {
+        if v.as_bool() is .Some(b) { return b }
+    }
+    fallback
+}
+
+priv fn j_str(node: std.json.DocNode, key: str, fallback: str) -> str {
+    if node.get(key) is .Some(v) {
+        if v.as_str() is .Some(s) { return s }
+    }
+    fallback.clone()
+}
+
+pub fn encode_settings_json(s: Settings) -> str {
+    let w = std.json.Writer.with_capacity(512u64)
+    w.object { mut w =>
+        w.field_f64("sensitivity", s.sensitivity)
+        w.field_f64("mYaw", s.m_yaw)
+        w.field_u64("mouseDpi", s.mouse_dpi.to_u64())
+        w.field_u64("fovDesired", s.fov_desired.to_u64())
+        w.field_u64("viewmodelFov", s.viewmodel_fov.to_u64())
+        w.field_bool("drawViewmodel", s.draw_viewmodel)
+        w.field_bool("combatTextBatching", s.combat_text_batching)
+        w.field_bool("screenShake", s.screen_shake)
+        w.field_str("crosshairStyle", crosshair_style_str(s.crosshair_style))
+        w.field_str("crosshairColor", s.crosshair_color)
+        w.field_f64("crosshairSize", s.crosshair_size)
+        w.field_bool("showHitmarker", s.show_hitmarker)
+        w.field_str("graphicsQuality", graphics_quality_str(s.graphics_quality))
+        w.field_str("refreshRate", s.refresh_rate)
+        w.field_bool("audioEnabled", s.audio_enabled)
+        w.field_f64("masterVolume", s.master_volume)
+        w.field_f64("minigunVolume", s.minigun_volume)
+        w.field_bool("hitsoundEnabled", s.hitsound_enabled)
+        w.field_f64("hitsoundVolume", s.hitsound_volume)
+        w.field_bool("deathSoundEnabled", s.death_sound_enabled)
+        w.field_f64("deathSoundVolume", s.death_sound_volume)
+    }
+    w.finish()
+}
+
+priv fn copy_settings(s: Settings) -> Settings {
+    Settings {
+        sensitivity: s.sensitivity,
+        m_yaw: s.m_yaw,
+        mouse_dpi: s.mouse_dpi,
+        fov_desired: s.fov_desired,
+        viewmodel_fov: s.viewmodel_fov,
+        draw_viewmodel: s.draw_viewmodel,
+        combat_text_batching: s.combat_text_batching,
+        screen_shake: s.screen_shake,
+        crosshair_style: s.crosshair_style,
+        crosshair_color: s.crosshair_color.clone(),
+        crosshair_size: s.crosshair_size,
+        show_hitmarker: s.show_hitmarker,
+        graphics_quality: s.graphics_quality,
+        refresh_rate: s.refresh_rate.clone(),
+        audio_enabled: s.audio_enabled,
+        master_volume: s.master_volume,
+        minigun_volume: s.minigun_volume,
+        hitsound_enabled: s.hitsound_enabled,
+        hitsound_volume: s.hitsound_volume,
+        death_sound_enabled: s.death_sound_enabled,
+        death_sound_volume: s.death_sound_volume,
+    }
+}
+
+pub fn parse_settings_json(raw: str, current: Settings) -> Settings {
+    if raw.trim().is_empty() { return copy_settings(current) }
+    let bytes = std.bytes.of_str(raw)
+    let doc = try {
+        std.json.Doc.parse_bytes(bytes.view_of())?
+    } catch {
+        std.json.Bad { .. } => return copy_settings(current)
+    }
+    let root = doc.root()
+    let obj = match root.get("settings") {
+        .Some(inner) if inner.is_object() => inner,
+        _ => root,
+    }
+    if !obj.is_object() { return copy_settings(current) }
+    let style = match parse_crosshair_style(j_str(obj, "crosshairStyle", "")) {
+        .Some(st) => st,
+        .None => current.crosshair_style,
+    }
+    let quality = match parse_graphics_quality(j_str(obj, "graphicsQuality", "")) {
+        .Some(q) => q,
+        .None => current.graphics_quality,
+    }
+    let refresh = match obj.get("refreshRate") {
+        .Some(rn) => {
+            if rn.as_str() is .Some(rs) {
+                rs
+            } else if rn.as_i64() is .Some(ri) {
+                "$ri"
+            } else {
+                current.refresh_rate.clone()
+            }
+        }
+        .None => current.refresh_rate.clone(),
+    }
+    let parsed = Settings {
+        sensitivity: j_f64(obj, "sensitivity", current.sensitivity),
+        m_yaw: j_f64(obj, "mYaw", current.m_yaw),
+        mouse_dpi: j_u32(obj, "mouseDpi", current.mouse_dpi),
+        fov_desired: j_u32(obj, "fovDesired", current.fov_desired),
+        viewmodel_fov: j_u32(obj, "viewmodelFov", current.viewmodel_fov),
+        draw_viewmodel: j_bool(obj, "drawViewmodel", current.draw_viewmodel),
+        combat_text_batching: j_bool(obj, "combatTextBatching", current.combat_text_batching),
+        screen_shake: j_bool(obj, "screenShake", current.screen_shake),
+        crosshair_style: style,
+        crosshair_color: j_str(obj, "crosshairColor", current.crosshair_color),
+        crosshair_size: j_f64(obj, "crosshairSize", current.crosshair_size),
+        show_hitmarker: j_bool(obj, "showHitmarker", current.show_hitmarker),
+        graphics_quality: quality,
+        refresh_rate: refresh,
+        audio_enabled: j_bool(obj, "audioEnabled", current.audio_enabled),
+        master_volume: j_f64(obj, "masterVolume", current.master_volume),
+        minigun_volume: j_f64(obj, "minigunVolume", current.minigun_volume),
+        hitsound_enabled: j_bool(obj, "hitsoundEnabled", current.hitsound_enabled),
+        hitsound_volume: j_f64(obj, "hitsoundVolume", current.hitsound_volume),
+        death_sound_enabled: j_bool(obj, "deathSoundEnabled", current.death_sound_enabled),
+        death_sound_volume: j_f64(obj, "deathSoundVolume", current.death_sound_volume),
+    }
+    sanitize_settings(move parsed)
+}
+
+pub fn parse_api_error(raw: str, status: u32) -> str {
+    let bytes = std.bytes.of_str(raw)
+    let doc_opt = try {
+        std.json.Doc.parse_bytes(bytes.view_of())?
+    }.ok()
+    if doc_opt is .Some(doc) {
+        let msg = j_str(doc.root(), "error", "")
+        if !msg.is_empty() { return msg }
+    }
+    "Leaderboard unavailable ($status)"
+}
+
+pub fn parse_leaderboard_json(raw: str) -> Option<(Vec<LeaderboardEntry>, LeaderboardTotals)> {
+    let bytes = std.bytes.of_str(raw)
+    let doc = try {
+        std.json.Doc.parse_bytes(bytes.view_of())?
+    } catch {
+        std.json.Bad { .. } => return .None
+    }
+    let root = doc.root()
+    if !root.is_object() { return .None }
+    let entries: Vec<LeaderboardEntry> = []
+    if root.get("entries") is .Some(arr) {
+        let n = arr.len()
+        for i in 0u64..n {
+            let .Some(item) = arr.at(i) else { continue }
+            entries.push(LeaderboardEntry {
+                id: j_str(item, "id", ""),
+                rank: j_u64(item, "rank", i + 1u64),
+                player_name: j_str(item, "playerName", "Player"),
+                wave: j_u64(item, "wave", 1u64),
+                kills: j_i64(item, "kills", 0i64),
+                accuracy_pct: j_f64(item, "accuracyPct", 0.0),
+                total_damage: j_i64(item, "totalDamage", 0i64),
+                score: j_i64(item, "score", 0i64),
+                duration_sec: j_f64(item, "durationSec", 0.0),
+                created_at: j_str(item, "createdAt", ""),
+                is_account: j_bool(item, "isAccount", false),
+                is_self: j_bool(item, "isSelf", false),
+            })
+        }
+    }
+    let totals = match root.get("totals") {
+        .Some(t) => LeaderboardTotals {
+            highest_wave: j_u64(t, "highestWave", 0u64),
+            total_runs: j_i64(t, "totalRuns", 0i64),
+            total_kills: j_i64(t, "totalKills", 0i64),
+            total_players: j_i64(t, "totalPlayers", 0i64),
+        },
+        .None => LeaderboardTotals {
+            highest_wave: 0u64,
+            total_runs: 0i64,
+            total_kills: 0i64,
+            total_players: 0i64,
+        },
+    }
+    .Some((move entries, totals))
+}
+
+pub fn parse_run_detail_json(raw: str) -> Option<RunDetail> {
+    let bytes = std.bytes.of_str(raw)
+    let doc = try {
+        std.json.Doc.parse_bytes(bytes.view_of())?
+    } catch {
+        std.json.Bad { .. } => return .None
+    }
+    let .Some(run) = doc.root().get("run") else { return .None }
+    if !run.is_object() { return .None }
+    let cps: Vec<RunCheckpoint> = []
+    if run.get("checkpoints") is .Some(arr) {
+        for i in 0u64..arr.len() {
+            let .Some(cp) = arr.at(i) else { continue }
+            cps.push(RunCheckpoint {
+                wave: j_u64(cp, "wave", 0u64),
+                elapsed_sec: j_f64(cp, "elapsedSec", 0.0),
+                kills: j_i64(cp, "kills", 0i64),
+                damage: j_i64(cp, "damage", 0i64),
+                shots_hit: j_i64(cp, "shotsHit", 0i64),
+                shots_fired: j_i64(cp, "shotsFired", 0i64),
+            })
+        }
+    }
+    .Some(RunDetail {
+        id: j_str(run, "id", ""),
+        player_name: j_str(run, "playerName", "Player"),
+        is_account: j_bool(run, "isAccount", false),
+        created_at: j_str(run, "createdAt", ""),
+        wave: j_u64(run, "wave", 1u64),
+        score: j_i64(run, "score", 0i64),
+        kills: j_i64(run, "kills", 0i64),
+        total_damage: j_i64(run, "totalDamage", 0i64),
+        accuracy_pct: j_f64(run, "accuracyPct", 0.0),
+        best_streak: j_u64(run, "bestStreak", 0u64),
+        avg_dps: j_i64(run, "avgDps", 0i64),
+        duration_sec: j_f64(run, "durationSec", 0.0),
+        shots_hit: j_i64(run, "shotsHit", 0i64),
+        shots_fired: j_i64(run, "shotsFired", 0i64),
+        checkpoints: move cps,
+    })
+}
+
+pub fn parse_auth_me_json(raw: str) -> Option<AuthInfo> {
+    let bytes = std.bytes.of_str(raw)
+    let doc = try {
+        std.json.Doc.parse_bytes(bytes.view_of())?
+    } catch {
+        std.json.Bad { .. } => return .None
+    }
+    let root = doc.root()
+    if !root.is_object() { return .None }
+    let authenticated = j_bool(root, "authenticated", false)
+    let acc_name = match root.get("account") {
+        .Some(a) => j_str(a, "displayName", ""),
+        .None => "",
+    }
+    let has_google = match root.get("account") {
+        .Some(a) => j_bool(a, "hasGoogle", false),
+        .None => false,
+    }
+    let guest_name = match root.get("guest") {
+        .Some(g) => j_str(g, "displayName", ""),
+        .None => "",
+    }
+    let career = match root.get("career") {
+        .Some(c) => CareerStats {
+            games_played: j_i64(c, "gamesPlayed", 0i64),
+            best_wave: j_u64(c, "bestWave", 0u64),
+            best_score: j_i64(c, "bestScore", 0i64),
+            total_kills: j_i64(c, "totalKills", 0i64),
+            total_damage: j_i64(c, "totalDamage", 0i64),
+            avg_accuracy_pct: j_f64(c, "avgAccuracyPct", 0.0),
+            best_streak: j_u64(c, "bestStreak", 0u64),
+        },
+        .None => empty_career(),
+    }
+    let recent: Vec<RecentRun> = []
+    if root.get("recentRuns") is .Some(arr) {
+        for i in 0u64..arr.len() {
+            let .Some(r) = arr.at(i) else { continue }
+            recent.push(RecentRun {
+                id: j_str(r, "id", ""),
+                wave: j_u64(r, "wave", 1u64),
+                kills: j_i64(r, "kills", 0i64),
+                accuracy_pct: j_f64(r, "accuracyPct", 0.0),
+                score: j_i64(r, "score", 0i64),
+                created_at: j_str(r, "createdAt", ""),
+            })
+        }
+    }
+    .Some(AuthInfo {
+        loaded: true,
+        authenticated,
+        account_display_name: move acc_name,
+        has_google,
+        guest_display_name: move guest_name,
+        google_enabled: j_bool(root, "googleEnabled", false),
+        turnstile_site_key: j_str(root, "turnstileSiteKey", ""),
+        career,
+        recent_runs: move recent,
+    })
+}
+
+pub struct AuthSubmitParams {
+    pub is_register: bool
+    pub username: str
+    pub password: str
+    pub display_name: str
+    pub turnstile_token: str
+}
+
+pub fn encode_auth_submit_json(p: AuthSubmitParams) -> str {
+    let w = std.json.Writer.with_capacity(256u64)
+    w.object { mut w =>
+        w.field_str("username", p.username)
+        w.field_str("password", p.password)
+        if p.is_register {
+            let dn = p.display_name.trim()
+            if !dn.is_empty() {
+                w.field_str("displayName", dn)
+            }
+        } else {
+            w.field_bool("claimGuestRuns", true)
+        }
+        if !p.turnstile_token.is_empty() {
+            w.field_str("turnstileToken", p.turnstile_token)
+        }
+    }
+    w.finish()
+}
+
+pub fn encode_profile_name_json(display_name: str) -> str {
+    let w = std.json.Writer.with_capacity(64u64)
+    w.object { mut w =>
+        w.field_str("displayName", display_name.trim())
+    }
+    w.finish()
+}
+
+pub fn parse_profile_name_json(raw: str) -> Option<str> {
+    let bytes = std.bytes.of_str(raw)
+    let doc = try {
+        std.json.Doc.parse_bytes(bytes.view_of())?
+    } catch {
+        std.json.Bad { .. } => return .None
+    }
+    let name = j_str(doc.root(), "displayName", "")
+    if name.is_empty() { .None } else { .Some(move name) }
+}
+
+pub fn parse_run_start_json(raw: str) -> Option<(str, str)> {
+    let bytes = std.bytes.of_str(raw)
+    let doc = try {
+        std.json.Doc.parse_bytes(bytes.view_of())?
+    } catch {
+        std.json.Bad { .. } => return .None
+    }
+    let root = doc.root()
+    let token = j_str(root, "runToken", "")
+    let nonce = j_str(root, "nonce", "")
+    if token.is_empty() { .None } else { .Some((move token, move nonce)) }
+}
+
+pub struct ParsedGameoverPayload {
+    pub wave: u64
+    pub kills: u64
+    pub score: i64
+    pub total_damage: i64
+    pub shots_fired: u64
+    pub shots_hit: u64
+    pub best_streak: u64
+    pub duration_sec: f64
+    pub checkpoints: Vec<RunCheckpoint>
+    pub canonical_payload: str
+}
+
+pub fn parse_gameover_payload(raw: str) -> Option<ParsedGameoverPayload> {
+    let bytes = std.bytes.of_str(raw)
+    let doc = try {
+        std.json.Doc.parse_bytes(bytes.view_of())?
+    } catch {
+        std.json.Bad { .. } => return .None
+    }
+    let root = doc.root()
+    if !root.is_object() { return .None }
+    let cps: Vec<RunCheckpoint> = []
+    if root.get("checkpoints") is .Some(arr) {
+        for i in 0u64..arr.len() {
+            let .Some(cp) = arr.at(i) else { continue }
+            cps.push(RunCheckpoint {
+                wave: j_u64(cp, "wave", 0u64),
+                elapsed_sec: j_f64(cp, "elapsedSec", 0.0),
+                kills: j_i64(cp, "kills", 0i64),
+                damage: j_i64(cp, "damage", 0i64),
+                shots_hit: j_i64(cp, "shotsHit", 0i64),
+                shots_fired: j_i64(cp, "shotsFired", 0i64),
+            })
+        }
+    }
+    .Some(ParsedGameoverPayload {
+        wave: j_u64(root, "wave", 1u64),
+        kills: j_u64(root, "kills", 0u64),
+        score: j_i64(root, "score", 0i64),
+        total_damage: j_i64(root, "totalDamage", 0i64),
+        shots_fired: j_u64(root, "shotsFired", 0u64),
+        shots_hit: j_u64(root, "shotsHit", 0u64),
+        best_streak: j_u64(root, "bestStreak", 0u64),
+        duration_sec: j_f64(root, "durationSec", 0.0),
+        checkpoints: move cps,
+        canonical_payload: j_str(root, "canonicalPayload", ""),
+    })
+}
+
+pub fn encode_run_submit_request(
+    p: ParsedGameoverPayload,
+    run_token: str,
+    callsign: str,
+    digest: str,
+) -> str {
+    let w = std.json.Writer.with_capacity(512u64)
+    w.object { mut w =>
+        w.field_u64("wave", p.wave)
+        w.field_u64("kills", p.kills)
+        w.field_i64("score", p.score)
+        w.field_i64("totalDamage", p.total_damage)
+        w.field_u64("shotsFired", p.shots_fired)
+        w.field_u64("shotsHit", p.shots_hit)
+        w.field_u64("bestStreak", p.best_streak)
+        w.field_f64("durationSec", p.duration_sec)
+        w.field_array("checkpoints") { mut w =>
+            for i in 0u64..p.checkpoints.len() {
+                let cp = p.checkpoints[i]
+                w.object { mut w =>
+                    w.field_u64("wave", cp.wave)
+                    w.field_f64("elapsedSec", cp.elapsed_sec)
+                    w.field_i64("kills", cp.kills)
+                    w.field_i64("damage", cp.damage)
+                    w.field_i64("shotsFired", cp.shots_fired)
+                    w.field_i64("shotsHit", cp.shots_hit)
+                }
+            }
+        }
+        w.field_str("runToken", run_token)
+        if !callsign.is_empty() {
+            w.field_str("playerName", callsign)
+        }
+        w.field_str("digest", digest)
+    }
+    w.finish()
+}
+
+pub fn parse_run_submit_result_json(raw: str) -> Option<RunSubmitResult> {
+    let bytes = std.bytes.of_str(raw)
+    let doc = try {
+        std.json.Doc.parse_bytes(bytes.view_of())?
+    } catch {
+        std.json.Bad { .. } => return .None
+    }
+    let root = doc.root()
+    if !root.is_object() { return .None }
+    .Some(RunSubmitResult {
+        player_name: j_str(root, "playerName", ""),
+        trust_status: j_str(root, "trustStatus", ""),
+        rank: j_u64(root, "rank", 0u64),
+        total_verified_players: j_u64(root, "totalVerifiedPlayers", 0u64),
+        is_personal_best: j_bool(root, "isPersonalBest", false),
+    })
+}
+
+pub struct ParsedHudFrame {
+    pub mode: AppMode
+    pub audio_events: Vec<ArenaAudioEvent>
+    pub cam: AudioCam
+}
+
+priv fn parse_mode_str(s: str, fallback: AppMode) -> AppMode {
+    if s == "menu" { .Menu }
+    else if s == "playing" { .Playing }
+    else if s == "paused" { .Paused }
+    else if s == "gameover" { .GameOver }
+    else { fallback }
+}
+
+pub fn parse_arena_hud_frame(raw: str, mut hud: HudState, cur_mode: AppMode) -> Option<ParsedHudFrame> {
+    let bytes = std.bytes.of_str(raw)
+    let doc = try {
+        std.json.Doc.parse_bytes(bytes.view_of())?
+    } catch {
+        std.json.Bad { .. } => return .None
+    }
+    let root = doc.root()
+    if !root.is_object() { return .None }
+    let h_node = match root.get("hud") {
+        .Some(n) if n.is_object() => n,
+        _ => root,
+    }
+    let next_mode = parse_mode_str(j_str(h_node, "mode", ""), cur_mode)
+    hud.hp = j_i64(h_node, "hp", hud.hp)
+    hud.max_hp = j_i64(h_node, "maxHp", hud.max_hp)
+    hud.overheal_max = j_i64(h_node, "overhealMax", hud.overheal_max)
+    hud.wave = j_u64(h_node, "wave", hud.wave)
+    hud.enemies_remaining = j_u64(h_node, "enemiesRemaining", hud.enemies_remaining)
+    hud.score = j_i64(h_node, "score", hud.score)
+    hud.kills = j_u64(h_node, "kills", hud.kills)
+    hud.streak = j_u64(h_node, "streak", hud.streak)
+    hud.best_streak = j_u64(h_node, "bestStreak", hud.best_streak)
+    hud.accuracy = j_f64(h_node, "accuracy", hud.accuracy)
+    hud.dps = j_i64(h_node, "dps", hud.dps)
+    hud.elapsed_sec = j_f64(h_node, "elapsedSec", hud.elapsed_sec)
+    hud.fps = j_i64(h_node, "fps", hud.fps)
+    hud.fps_level = j_u32(h_node, "fpsLevel", hud.fps_level)
+    hud.target_hz = j_u32(h_node, "targetHz", hud.target_hz)
+    hud.detected_hz = j_u32(h_node, "detectedHz", hud.detected_hz)
+    hud.spin_progress = clamp_f64(j_f64(h_node, "spinProgress", hud.spin_progress), 0.0, 1.0)
+    hud.heat = clamp_f64(j_f64(h_node, "heat", hud.heat), 0.0, 1.0)
+    hud.is_firing = j_bool(h_node, "isFiring", hud.is_firing)
+    hud.is_spun_up = j_bool(h_node, "isSpunUp", hud.is_spun_up)
+    hud.wave_banner_title = j_str(h_node, "waveBannerTitle", hud.wave_banner_title)
+    hud.wave_banner_sub = j_str(h_node, "waveBannerSub", hud.wave_banner_sub)
+    hud.wave_banner_alpha = clamp_f64(j_f64(h_node, "waveBannerAlpha", hud.wave_banner_alpha), 0.0, 1.0)
+    hud.hit_marker_alpha = clamp_f64(j_f64(h_node, "hitMarkerAlpha", hud.hit_marker_alpha), 0.0, 1.0)
+    hud.kill_marker_alpha = clamp_f64(j_f64(h_node, "killMarkerAlpha", hud.kill_marker_alpha), 0.0, 1.0)
+    hud.damage_flash = clamp_f64(j_f64(h_node, "damageFlash", hud.damage_flash), 0.0, 1.0)
+    hud.heal_flash = clamp_f64(j_f64(h_node, "healFlash", hud.heal_flash), 0.0, 1.0)
+
+    hud.medkit_ready.clear()
+    if h_node.get("medkitReady") is .Some(arr) {
+        for i in 0u64..arr.len() {
+            let ready = match arr.at(i) {
+                .Some(b) => b.as_bool() ?? false,
+                .None => false,
+            }
+            hud.medkit_ready.push(ready)
+        }
+    }
+    hud.killfeed.clear()
+    if h_node.get("killfeed") is .Some(arr) {
+        for i in 0u64..arr.len() {
+            let .Some(kf) = arr.at(i) else { continue }
+            hud.killfeed.push(KillfeedEntry {
+                killer: j_str(kf, "killer", ""),
+                victim: j_str(kf, "victim", ""),
+                weapon: j_str(kf, "weapon", ""),
+            })
+        }
+    }
+    hud.damage_indicators.clear()
+    if h_node.get("damageIndicators") is .Some(arr) {
+        for i in 0u64..arr.len() {
+            let .Some(di) = arr.at(i) else { continue }
+            hud.damage_indicators.push(DamageIndicator {
+                angle_rad: j_f64(di, "angleRad", 0.0),
+                alpha: clamp_f64(j_f64(di, "alpha", 0.0), 0.0, 1.0),
+            })
+        }
+    }
+    hud.damage_numbers.clear()
+    if h_node.get("damageNumbers") is .Some(arr) {
+        for i in 0u64..arr.len() {
+            let .Some(dn) = arr.at(i) else { continue }
+            hud.damage_numbers.push(DamageNumber {
+                x: j_f64(dn, "x", 0.5),
+                y: j_f64(dn, "y", 0.5),
+                amount: j_i64(dn, "amount", 0i64),
+                crit: j_bool(dn, "crit", false),
+                alpha: clamp_f64(j_f64(dn, "alpha", 0.0), 0.0, 1.0),
+            })
+        }
+    }
+
+    let events: Vec<ArenaAudioEvent> = []
+    if root.get("audio") is .Some(arr) {
+        for i in 0u64..arr.len() {
+            let .Some(ev) = arr.at(i) else { continue }
+            let kind = j_str(ev, "kind", "")
+            if !kind.is_empty() {
+                events.push(ArenaAudioEvent {
+                    kind: move kind,
+                    volume: j_f64(ev, "volume", 1.0),
+                    pitch: j_f64(ev, "pitch", 1.0),
+                    x: j_f64(ev, "x", 0.0),
+                    y: j_f64(ev, "y", 0.0),
+                    z: j_f64(ev, "z", 0.0),
+                })
+            }
+        }
+    }
+
+    let cam = default_audio_cam()
+    if root.get("cam") is .Some(c) {
+        if c.len() >= 6u64 {
+            cam = AudioCam {
+                px: match c.at(0u64) { .Some(v) => v.as_f64() ?? 0.0, .None => 0.0 },
+                py: match c.at(1u64) { .Some(v) => v.as_f64() ?? 0.0, .None => 0.0 },
+                pz: match c.at(2u64) { .Some(v) => v.as_f64() ?? 0.0, .None => 0.0 },
+                rx: match c.at(3u64) { .Some(v) => v.as_f64() ?? 1.0, .None => 1.0 },
+                ry: match c.at(4u64) { .Some(v) => v.as_f64() ?? 0.0, .None => 0.0 },
+                rz: match c.at(5u64) { .Some(v) => v.as_f64() ?? 0.0, .None => 0.0 },
+            }
+        }
+    }
+
+    .Some(ParsedHudFrame {
+        mode: next_mode,
+        audio_events: move events,
+        cam,
+    })
+}

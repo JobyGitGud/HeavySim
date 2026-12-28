@@ -1,0 +1,76 @@
+namespace hs_site_wasm
+
+@export("bw_open_entry")
+pub fn bw_open_entry(_entry_bytes: [u8], state_bytes: [u8]) -> u64 {
+    let init = std.text.from_utf8_lossy(state_bytes)
+    let state = hs_site_ui.init_state(init)
+    std.hot.box_new<web.IslandHost<hs_site_ui.AppState, hs_site_ui.AppMsg>>(
+        web.IslandHost.new<hs_site_ui.AppState, hs_site_ui.AppMsg>(move state),
+    )
+}
+
+@export("bw_close")
+pub fn bw_close(handle: u64) -> u32 {
+    if std.hot.try_box_drop<web.IslandHost<hs_site_ui.AppState, hs_site_ui.AppMsg>>(handle) { 1u32 } else { 0u32 }
+}
+
+@export("bw_mount")
+pub fn bw_mount(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<web.IslandHost<hs_site_ui.AppState, hs_site_ui.AppMsg>>(handle) else { return 0u32 }
+    let n = h.mount_with(hs_site_ui.on_init, hs_site_ui.draw, mut out)
+    let _ = std.hot.try_box_put<web.IslandHost<hs_site_ui.AppState, hs_site_ui.AppMsg>>(handle, move h)
+    n
+}
+
+@export("bw_resume")
+pub fn bw_resume(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<web.IslandHost<hs_site_ui.AppState, hs_site_ui.AppMsg>>(handle) else { return 0u32 }
+    let n = h.resume_with(hs_site_ui.on_init, hs_site_ui.draw, mut out)
+    let _ = std.hot.try_box_put<web.IslandHost<hs_site_ui.AppState, hs_site_ui.AppMsg>>(handle, move h)
+    n
+}
+
+@export("bw_event")
+pub fn bw_event(handle: u64, slot_idx: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<web.IslandHost<hs_site_ui.AppState, hs_site_ui.AppMsg>>(handle) else { return 0u32 }
+    let val = std.text.from_utf8_lossy(payload)
+    let n = h.dispatch(slot_idx, val, hs_site_ui.on, hs_site_ui.draw, mut out)
+    let _ = std.hot.try_box_put<web.IslandHost<hs_site_ui.AppState, hs_site_ui.AppMsg>>(handle, move h)
+    n
+}
+
+@export("bw_notify")
+pub fn bw_notify(handle: u64, kind: u32, req_id: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<web.IslandHost<hs_site_ui.AppState, hs_site_ui.AppMsg>>(handle) else { return 0u32 }
+    let data = std.text.from_utf8_lossy(payload)
+    h.cmds.clear()
+    let dirty = hs_site_ui.on_notify(mut h.state, kind, req_id, data, mut h.cmds)
+    let n = h.settle(dirty, hs_site_ui.on, hs_site_ui.draw, mut out)
+    let _ = std.hot.try_box_put<web.IslandHost<hs_site_ui.AppState, hs_site_ui.AppMsg>>(handle, move h)
+    n
+}
+
+@export("bw_flush")
+pub fn bw_flush(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<web.IslandHost<hs_site_ui.AppState, hs_site_ui.AppMsg>>(handle) else { return 0u32 }
+    let n = h.flush(mut out)
+    let _ = std.hot.try_box_put<web.IslandHost<hs_site_ui.AppState, hs_site_ui.AppMsg>>(handle, move h)
+    n
+}
+
+@export("bw_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == 0x4257_4f50u32 {
+        let entry: [u8; 4] = ['s', 'i', 't', 'e']
+        let empty: [u8; 1] = [' ']
+        let scratch: [u8; 64] = [0u8; 64]
+        let h = bw_open_entry(entry, empty)
+        let _ = bw_mount(h, mut scratch)
+        let _ = bw_resume(h, mut scratch)
+        let _ = bw_event(h, 0u32, empty, mut scratch)
+        let _ = bw_notify(h, 0u32, 0u32, empty, mut scratch)
+        let _ = bw_flush(h, mut scratch)
+        let _ = bw_close(h)
+    }
+    0x4257_4f50u32
+}

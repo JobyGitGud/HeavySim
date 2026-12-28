@@ -17,9 +17,6 @@ priv fn populate_public_fixture(root: str) needs { std.sys.Fs } fails { std.sys.
     write_fixture_file(root, "public/textures/decals/crater.webp", "decal-bytes")?
     write_fixture_file(root, "public/textures/props/crate.webp", "prop-bytes")?
     write_fixture_file(root, "public/privacy/index.html", "<html>privacy</html>")?
-    write_fixture_file(root, "public/_headers", "/*\n  X-Frame-Options: DENY\n")?
-    write_fixture_file(root, "public/robots.txt", "User-agent: *\n")?
-    write_fixture_file(root, "public/sitemap.xml", "<urlset/>")?
     write_fixture_file(root, "public/models/arena_lightmap.webp", "lightmap")?
     write_fixture_file(root, "public/models/arena_ao.webp", "ao")?
     write_fixture_file(root, "public/models/scout.glb", "raw-glb")?
@@ -106,6 +103,30 @@ test "command builders emit expected targets and output paths" {
         "/repo/dist/wasm/heavysim_client.wasm",
     ]
 
+    let c_site = build_site_wasm_cmd("/bin/blood", "/repo", env.view_of())
+    assert c_site.cwd == "/repo/blood/site_wasm"
+    assert c_site.args == [
+        "build",
+        "hs_site_wasm.root",
+        "--target",
+        "wasm32-unknown-unknown",
+        "--emit",
+        "cdylib",
+        "--opt",
+        "z",
+        "-o",
+        "/repo/dist/wasm/heavysim_site.wasm",
+    ]
+
+    let c_gen_build = build_site_gen_cmd("/bin/blood", "/repo", env.view_of())
+    assert c_gen_build.cwd == "/repo/blood/site_gen"
+    assert c_gen_build.args == ["build", "hs_site_gen.main", "--release", "-o", "/repo/.blood-build/hs_site_gen"]
+
+    let c_gen_run = run_site_gen_cmd("/repo", env.view_of())
+    assert c_gen_run.program == "/repo/.blood-build/hs_site_gen"
+    assert c_gen_run.cwd == "/repo"
+    assert c_gen_run.args == ["--root", "/repo", "--out", "/repo/dist"]
+
     let c_api = build_api_wasm_cmd("/bin/blood", "/repo", env.view_of())
     assert c_api.cwd == "/repo/blood/api"
     assert c_api.args == [
@@ -122,8 +143,8 @@ test "command builders emit expected targets and output paths" {
 }
 
 test "parse_manifest_asset_count validates pack_manifest json" {
-    let ok = parse_manifest_asset_count("pack_manifest.json", "{\"version\":1,\"asset_count\":16,\"assets\":[]}")?
-    assert ok == 16u64
+    let ok = parse_manifest_asset_count("pack_manifest.json", "{\"version\":1,\"asset_count\":20,\"assets\":[]}")?
+    assert ok == 20u64
 
     let bad_failed = try {
         let _ = parse_manifest_asset_count("pack_manifest.json", "{\"version\":1}")?
@@ -139,9 +160,8 @@ test "parse_manifest_asset_count validates pack_manifest json" {
 
 priv fn verify_stage_tree(root: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, BuildError } {
     write_fixture_file(root, "blood/cf-shim/functions/[[path]].js", "export const onRequest = () => {};")?
-    write_fixture_file(root, "web/index.html", "<!doctype html>")?
     write_fixture_file(root, "web/style.css", "body{}")?
-    write_fixture_file(root, "web/host.js", "console.log(1);")?
+    write_fixture_file(root, "web/arena-hook.js", "export const ok = 1;")?
     write_fixture_file(root, "web/shaders/mesh.vert.glsl", "void main(){}")?
     write_fixture_file(root, "web/shaders/mesh.frag.glsl", "void main(){}")?
     populate_public_fixture(root)?
@@ -153,12 +173,11 @@ priv fn verify_stage_tree(root: str) needs { std.sys.Fs } fails { std.sys.IoErro
 
     let staged = stage_static_assets(root, false)?
     assert !staged.web_skipped
-    assert staged.web_files_copied == 5u64
-    assert staged.public_files_copied == 10u64
+    assert staged.web_files_copied == 3u64
+    assert staged.public_files_copied == 7u64
 
-    assert std.sys.Fs.exists(std.path.join(root, "dist/index.html"))?
-    assert std.sys.Fs.exists(std.path.join(root, "dist/style.css"))?
-    assert std.sys.Fs.exists(std.path.join(root, "dist/host.js"))?
+    assert !std.sys.Fs.exists(std.path.join(root, "dist/style.css"))?
+    assert std.sys.Fs.exists(std.path.join(root, "dist/arena-hook.js"))?
     assert std.sys.Fs.exists(std.path.join(root, "dist/shaders/mesh.vert.glsl"))?
     assert std.sys.Fs.exists(std.path.join(root, "dist/shaders/mesh.frag.glsl"))?
     assert std.sys.Fs.exists(std.path.join(root, "dist/audio/hitsound.mp3"))?
@@ -166,9 +185,6 @@ priv fn verify_stage_tree(root: str) needs { std.sys.Fs } fails { std.sys.IoErro
     assert std.sys.Fs.exists(std.path.join(root, "dist/textures/decals/crater.webp"))?
     assert std.sys.Fs.exists(std.path.join(root, "dist/textures/props/crate.webp"))?
     assert std.sys.Fs.exists(std.path.join(root, "dist/privacy/index.html"))?
-    assert std.sys.Fs.exists(std.path.join(root, "dist/_headers"))?
-    assert std.sys.Fs.exists(std.path.join(root, "dist/robots.txt"))?
-    assert std.sys.Fs.exists(std.path.join(root, "dist/sitemap.xml"))?
     assert std.sys.Fs.exists(std.path.join(root, "dist/models/arena_lightmap.webp"))?
     assert std.sys.Fs.exists(std.path.join(root, "dist/models/arena_ao.webp"))?
 
@@ -177,7 +193,7 @@ priv fn verify_stage_tree(root: str) needs { std.sys.Fs } fails { std.sys.IoErro
 
     let staged_skip = stage_static_assets(root, true)?
     assert !staged_skip.web_skipped
-    assert staged_skip.web_files_copied == 5u64
+    assert staged_skip.web_files_copied == 3u64
 }
 
 priv fn verify_missing_web_behavior(root: str) needs { std.sys.Fs } fails { std.sys.IoError, BuildError } {
@@ -198,7 +214,7 @@ priv fn verify_missing_web_behavior(root: str) needs { std.sys.Fs } fails { std.
     let staged = stage_static_assets(root, true)?
     assert staged.web_skipped
     assert staged.web_files_copied == 0u64
-    assert staged.public_files_copied == 10u64
+    assert staged.public_files_copied == 7u64
     assert std.sys.Fs.exists(std.path.join(root, "dist/models/arena_lightmap.webp"))?
     assert !std.sys.Fs.exists(std.path.join(root, "dist/models/scout.glb"))?
 }
@@ -258,25 +274,29 @@ test "collect_child_env includes toolchain dir in PATH" {
 
 test "format_summary renders metrics and skipped client state" {
     let full = format_summary(BuildSummary {
-        packed_assets: 16u64,
+        packed_assets: 20u64,
         client_wasm_bytes: .Some(123456u64),
+        site_wasm_bytes: .Some(98765u64),
         api_wasm_bytes: 845000u64,
-        web_files_copied: 5u64,
-        public_files_copied: 49u64,
+        web_files_copied: 9u64,
+        public_files_copied: 46u64,
         web_skipped: false,
     })
-    assert full.contains("packed_assets: 16")
+    assert full.contains("packed_assets: 20")
     assert full.contains("heavysim_client.wasm: 123456 bytes")
+    assert full.contains("heavysim_site.wasm: 98765 bytes")
     assert full.contains("heavysim_api.wasm: 845000 bytes")
 
     let skipped = format_summary(BuildSummary {
-        packed_assets: 16u64,
+        packed_assets: 20u64,
         client_wasm_bytes: .None,
+        site_wasm_bytes: .None,
         api_wasm_bytes: 845000u64,
         web_files_copied: 0u64,
-        public_files_copied: 49u64,
+        public_files_copied: 46u64,
         web_skipped: true,
     })
     assert skipped.contains("heavysim_client.wasm: skipped (--skip-client)")
+    assert skipped.contains("heavysim_site.wasm: skipped (--skip-client)")
     assert skipped.contains("web_assets: skipped (--skip-client)")
 }
