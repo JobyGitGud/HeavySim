@@ -1,4 +1,8 @@
 Package {
     name: "hs_pack"
     entry: "hs_pack.main"
+    deps: [
+        Dep { name: "hs_sim", source: .Path { path: "../../sim" }, allow_ffi: true }
+        Dep { name: "hs_render", source: .Path { path: "../../render" }, allow_ffi: true }
+    ]
 }

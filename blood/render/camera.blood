@@ -88,6 +88,7 @@ pub struct PovMinigunTransform {
     pub root_matrix: Mat4
     pub barrel_angle: f32
     pub heat_tip_emissive: f32
+    pub barrel_emissive: f32
     pub muzzle_flash_alpha: f32
     pub viewmodel_proj: Mat4
     pub active_shells: u32
@@ -284,11 +285,17 @@ pub fn PovMinigunState.step(mut vm: PovMinigunState, input: PovMinigunInput) -> 
     PovMinigunTransform {
         root_matrix,
         barrel_angle: input.barrel_angle,
-        heat_tip_emissive: vm.fire_heat * 2.1f32,
+        heat_tip_emissive: vm.fire_heat * 3.4f32,
+        barrel_emissive: vm.fire_heat * vm.fire_heat * 1.35f32,
         muzzle_flash_alpha: clamp_f32(input.muzzle_flash_alpha, 0.0f32, 1.0f32),
         viewmodel_proj: vm_proj,
         active_shells,
     }
+}
+
+pub fn ShellCasing.matrix(sh: ShellCasing) -> Mat4 {
+    let q = Quat.from_euler_xyz(sh.rot.x, sh.rot.y, sh.rot.z)
+    Mat4.from_trs(sh.pos, q, Vec3.one())
 }
 
 pub fn PovMinigunState.shell_matrices(vm: PovMinigunState) -> Vec<Mat4> {
@@ -296,8 +303,7 @@ pub fn PovMinigunState.shell_matrices(vm: PovMinigunState) -> Vec<Mat4> {
     for i in 0u64..SHELL_POOL_SIZE {
         let sh = vm.shells[i]
         if sh.active {
-            let q = Quat.from_euler_xyz(sh.rot.x, sh.rot.y, sh.rot.z)
-            out.push(Mat4.from_trs(sh.pos, q, Vec3.one()))
+            out.push(sh.matrix())
         } else {
             out.push(Mat4.zero())
         }

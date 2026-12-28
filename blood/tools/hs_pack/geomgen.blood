@@ -1,0 +1,299 @@
+namespace hs_pack
+
+priv const OVERLAY: u32 = MAT_FLAG_ALPHA_BLEND | MAT_FLAG_DECAL | MAT_FLAG_NO_SHADOW
+
+priv fn point(x: f64, y: f64, z: f64) -> hs_sim.math3d.Vec3 {
+    hs_sim.math3d.Vec3.new(x, y, z)
+}
+
+priv fn append_root(mut asset: PackedAsset) {
+    asset.nodes.push(PackedNode {
+        name: asset.stem.clone(),
+        parent_idx: -1i32,
+        joint_idx: -1i32,
+        name_hash: fnv1a_32(asset.stem),
+        flags: 0u32,
+        rest_pos: [0.0f32, 0.0f32, 0.0f32],
+        rest_rot: [0.0f32, 0.0f32, 0.0f32, 1.0f32],
+        rest_scale: [1.0f32, 1.0f32, 1.0f32],
+        inv_bind: identity_mat4(),
+    })
+}
+
+priv fn batch(mut asset: PackedAsset, key: str, flags: u32) -> PackedMesh {
+    let mat = find_or_insert_arena_material(mut asset.materials, key)
+    asset.materials[mat.to_u64()].flags = asset.materials[mat.to_u64()].flags | flags
+    PackedMesh {
+        material_idx: mat,
+        node_idx: asset.nodes.len().to_u32() - 1u32,
+        vertex_count: 0u32,
+        index_count: 0u32,
+        vertex_stride_f32: 8u32,
+        bounds_min: [std.f32.MAX, std.f32.MAX, std.f32.MAX],
+        bounds_max: [std.f32.MIN, std.f32.MIN, std.f32.MIN],
+        vertices: [],
+        indices: [],
+    }
+}
+
+priv fn vertex(mut mesh: PackedMesh, p: hs_sim.math3d.Vec3, normal: hs_sim.math3d.Vec3, u: f64, v: f64) {
+    let pos: [f32; 3] = [p.x.to_f32(), p.y.to_f32(), p.z.to_f32()]
+    for k in 0u64..3u64 {
+        mesh.bounds_min[k] = std.f32.min(mesh.bounds_min[k], pos[k])
+        mesh.bounds_max[k] = std.f32.max(mesh.bounds_max[k], pos[k])
+        mesh.vertices.push(pos[k])
+    }
+    mesh.vertices.push(normal.x.to_f32())
+    mesh.vertices.push(normal.y.to_f32())
+    mesh.vertices.push(normal.z.to_f32())
+    mesh.vertices.push(u.to_f32())
+    mesh.vertices.push(v.to_f32())
+    mesh.vertex_count = mesh.vertex_count + 1u32
+}
+
+priv fn triangle(mut mesh: PackedMesh, a: u32, b: u32, c: u32) {
+    mesh.indices.push(a)
+    mesh.indices.push(b)
+    mesh.indices.push(c)
+    mesh.index_count = mesh.index_count + 3u32
+}
+
+priv fn face(
+    mut mesh: PackedMesh, center: hs_sim.math3d.Vec3, right: hs_sim.math3d.Vec3,
+    up: hs_sim.math3d.Vec3, tiles_u: f64, tiles_v: f64,
+) {
+    let n = right.cross(up).normalize()
+    let start = mesh.vertex_count
+    vertex(mut mesh, center.sub(right).sub(up), n, 0.0, tiles_v)
+    vertex(mut mesh, center.add(right).sub(up), n, tiles_u, tiles_v)
+    vertex(mut mesh, center.add(right).add(up), n, tiles_u, 0.0)
+    vertex(mut mesh, center.sub(right).add(up), n, 0.0, 0.0)
+    triangle(mut mesh, start, start + 1u32, start + 2u32)
+    triangle(mut mesh, start, start + 2u32, start + 3u32)
+}
+
+priv fn cuboid(mut mesh: PackedMesh, center: hs_sim.math3d.Vec3, w: f64, h: f64, d: f64) {
+    let x = point(w * 0.5, 0.0, 0.0)
+    let y = point(0.0, h * 0.5, 0.0)
+    let z = point(0.0, 0.0, d * 0.5)
+    let u = std.f64.max(1.0, w / 256.0)
+    let v = std.f64.max(1.0, h / 256.0)
+    let t = std.f64.max(1.0, d / 256.0)
+    face(mut mesh, center.add(z), x, y, u, v)
+    face(mut mesh, center.sub(z), x.scale(-1.0), y, u, v)
+    face(mut mesh, center.add(x), z.scale(-1.0), y, t, v)
+    face(mut mesh, center.sub(x), z, y, t, v)
+    face(mut mesh, center.add(y), x, z.scale(-1.0), u, t)
+    face(mut mesh, center.sub(y), x, z, u, t)
+}
+
+priv fn radial(t: f64) -> hs_sim.math3d.Vec3 {
+    point(std.f64.cos(t * std.f64.TAU), 0.0, -std.f64.sin(t * std.f64.TAU))
+}
+
+priv fn disc(mut mesh: PackedMesh, center: hs_sim.math3d.Vec3, radius: f64, segments: u32, sign: f64) {
+    let start = mesh.vertex_count
+    let normal = point(0.0, sign, 0.0)
+    vertex(mut mesh, center, normal, 0.5, 0.5)
+    for i in 0u32..segments {
+        let dir = radial(sign * i.to_f64() / segments.to_f64())
+        vertex(mut mesh, center.add_scaled(dir, radius), normal, 0.5 + dir.x * 0.5, 0.5 + dir.z * 0.5)
+        triangle(mut mesh, start, start + 1u32 + i, start + 1u32 + (i + 1u32) % segments)
+    }
+}
+
+priv fn cylinder(
+    mut mesh: PackedMesh, center: hs_sim.math3d.Vec3, bottom_r: f64, top_r: f64, h: f64, segments: u32,
+) {
+    let base = center.sub(point(0.0, h * 0.5, 0.0))
+    let top = center.add(point(0.0, h * 0.5, 0.0))
+    let incline = point(0.0, (bottom_r - top_r) / h, 0.0)
+    let tiles = std.f64.max(1.0, std.f64.floor(bottom_r * std.f64.TAU / 164.0 + 0.5))
+    for i in 0u32..(segments + 1u32) {
+        let t = i.to_f64() / segments.to_f64()
+        let dir = radial(t)
+        let normal = dir.add(incline).normalize()
+        let idx = mesh.vertex_count
+        vertex(mut mesh, base.add_scaled(dir, bottom_r), normal, tiles * t, std.f64.max(1.0, h / 164.0))
+        vertex(mut mesh, top.add_scaled(dir, top_r), normal, tiles * t, 0.0)
+        if i > 0u32 {
+            triangle(mut mesh, idx - 2u32, idx, idx - 1u32)
+            if top_r > 0.0 { triangle(mut mesh, idx, idx + 1u32, idx - 1u32) }
+        }
+    }
+    disc(mut mesh, base, bottom_r, segments, -1.0)
+    if top_r > 0.0 { disc(mut mesh, top, top_r, segments, 1.0) }
+}
+
+priv fn mesa(mut mesh: PackedMesh, x: f64, z: f64, w: f64, h: f64, d: f64) {
+    cuboid(mut mesh, point(x, h * 0.5 - 10.0, z), w, h, d)
+    cuboid(mut mesh, point(x + 30.0, h * 1.14 - 10.0, z - 20.0), w * 0.68, h * 0.28, d * 0.68)
+}
+
+priv fn skyline(mut asset: PackedAsset) {
+    let sand = batch(mut asset, "outerDesert", MAT_FLAG_NO_SHADOW)
+    face(mut sand, point(0.0, -10.0, 0.0), point(2600.0, 0.0, 0.0), point(0.0, 0.0, -2600.0), 16.25, 16.25)
+    asset.meshes.push(move sand)
+
+    let near = batch(mut asset, "mesa", MAT_FLAG_NO_SHADOW)
+    let far = batch(mut asset, "farMesa", MAT_FLAG_NO_SHADOW)
+    mesa(mut near, -1650.0, -1550.0, 720.0, 480.0, 420.0)
+    mesa(mut far, 1550.0, -1680.0, 840.0, 560.0, 480.0)
+    mesa(mut far, -1850.0, 1480.0, 760.0, 440.0, 460.0)
+    mesa(mut near, 1720.0, 1600.0, 680.0, 520.0, 420.0)
+    mesa(mut far, 0.0, -2100.0, 1100.0, 620.0, 380.0)
+    mesa(mut far, 0.0, 2150.0, 960.0, 510.0, 380.0)
+    mesa(mut near, -2150.0, 120.0, 460.0, 540.0, 860.0)
+    mesa(mut far, 2150.0, -180.0, 440.0, 580.0, 920.0)
+    asset.meshes.push(move near)
+    asset.meshes.push(move far)
+
+    let silo = batch(mut asset, "silo", MAT_FLAG_NO_SHADOW)
+    let steel = batch(mut asset, "towerSteel", MAT_FLAG_NO_SHADOW)
+    cylinder(mut silo, point(-1240.0, 250.0, -1180.0), 110.0, 110.0, 520.0, 16u32)
+    cylinder(mut silo, point(-1080.0, 250.0, -1310.0), 110.0, 110.0, 520.0, 16u32)
+    cylinder(mut steel, point(-1240.0, 545.0, -1180.0), 114.0, 0.0, 70.0, 16u32)
+    cylinder(mut steel, point(-1080.0, 545.0, -1310.0), 114.0, 0.0, 70.0, 16u32)
+    cylinder(mut steel, point(1220.0, 340.0, -1160.0), 42.0, 28.0, 680.0, 12u32)
+    cylinder(mut steel, point(1340.0, 295.0, -1240.0), 42.0, 28.0, 590.0, 12u32)
+    asset.meshes.push(move silo)
+
+    let tank = batch(mut asset, "tank", MAT_FLAG_NO_SHADOW)
+    cylinder(mut tank, point(1260.0, 470.0, 1180.0), 96.0, 96.0, 170.0, 16u32)
+    cylinder(mut steel, point(1260.0, 586.0, 1180.0), 106.0, 0.0, 65.0, 16u32)
+    for i in 0u32..4u32 {
+        let x = if i < 2u32 { 1198.0 } else { 1322.0 }
+        let z = if i % 2u32 == 0u32 { 1118.0 } else { 1242.0 }
+        cuboid(mut steel, point(x, 195.0, z), 16.0, 400.0, 16.0)
+    }
+    asset.meshes.push(move tank)
+    asset.meshes.push(move steel)
+}
+
+priv fn ao_strip(mut mesh: PackedMesh, x: f64, z: f64, length: f64, depth: f64, yaw: f64) {
+    let c = std.f64.cos(yaw)
+    let s = std.f64.sin(yaw)
+    let right = point(c, 0.0, -s).scale(length * 0.5)
+    let up = point(-s, 0.0, -c).scale(depth * 0.5)
+    face(mut mesh, point(x, 0.45, z), right, up, 1.0, 1.0)
+}
+
+priv fn contact_strips(mut mesh: PackedMesh, arena: hs_sim.arena.ArenaData) {
+    for b in arena.boxes {
+        let cp = b.tag_id == 2u32
+        let container = b.tag_id >= 20u32 && b.tag_id <= 26u32 && b.tag_id % 2u32 == 0u32
+        let prop = b.tag_id >= 60u32 && b.tag_id <= 63u32
+        if !cp && !container && !prop { continue }
+        let offset = if cp { 12.0 } else if container { 10.0 } else { 6.0 }
+        let x = (b.min_x + b.max_x) * 0.5
+        let z = (b.min_z + b.max_z) * 0.5
+        let w = b.max_x - b.min_x + 4.0
+        let d = b.max_z - b.min_z + 4.0
+        ao_strip(mut mesh, x, b.min_z - offset, w, offset * 2.0, std.f64.PI)
+        ao_strip(mut mesh, x, b.max_z + offset, w, offset * 2.0, 0.0)
+        ao_strip(mut mesh, b.min_x - offset, z, d, offset * 2.0, -std.f64.HALF_PI)
+        ao_strip(mut mesh, b.max_x + offset, z, d, offset * 2.0, std.f64.HALF_PI)
+    }
+    ao_strip(mut mesh, 0.0, -486.0, 424.0, 28.0, 0.0)
+    ao_strip(mut mesh, 0.0, 486.0, 424.0, 28.0, std.f64.PI)
+}
+
+priv fn decal(
+    mut mesh: PackedMesh, pos: hs_sim.math3d.Vec3, normal: hs_sim.math3d.Vec3, diameter: f64, roll: f64,
+) {
+    let x = point(if normal.z < 0.0 { -1.0 } else { 1.0 }, 0.0, 0.0)
+    let y = normal.cross(x)
+    let c = std.f64.cos(roll) * diameter * 0.5
+    let s = std.f64.sin(roll) * diameter * 0.5
+    face(mut mesh, pos.add_scaled(normal, 0.25), x.scale(c).add_scaled(y, s), y.scale(c).add_scaled(x, -s), 1.0, 1.0)
+}
+
+priv fn decal_batch(mut asset: PackedAsset, key: str) -> PackedMesh {
+    let mesh = batch(mut asset, key, OVERLAY)
+    asset.materials[mesh.material_idx.to_u64()].metallic = 0.0f32
+    mesh
+}
+
+priv fn arena_decals(mut asset: PackedAsset) {
+    let floor = point(0.0, 1.0, 0.0)
+    let north = point(0.0, 0.0, 1.0)
+    let south = point(0.0, 0.0, -1.0)
+    let crater = decal_batch(mut asset, "arena_crater")
+    decal(mut crater, point(-120.0, 0.42, -264.0), floor, 94.0, 0.28)
+    decal(mut crater, point(168.0, 0.42, -312.0), floor, 96.0, 2.1)
+    decal(mut crater, point(-240.0, 0.42, -96.0), floor, 102.0, 4.76)
+    decal(mut crater, point(264.0, 0.42, 120.0), floor, 86.0, 1.44)
+    decal(mut crater, point(48.0, 32.0, 92.0), floor, 62.0, 3.52)
+    asset.meshes.push(move crater)
+    let scorch = decal_batch(mut asset, "wall_scorch")
+    decal(mut scorch, point(-128.0, 54.0, -500.0), north, 76.0, 0.82)
+    decal(mut scorch, point(124.0, 52.0, 500.0), south, 68.0, 3.95)
+    asset.meshes.push(move scorch)
+    let stencil = decal_batch(mut asset, "wall_stencil")
+    decal(mut stencil, point(0.0, 62.0, -500.0), north, 88.0, 0.0)
+    decal(mut stencil, point(0.0, 62.0, 500.0), south, 88.0, 0.0)
+    asset.meshes.push(move stencil)
+}
+
+priv fn append_arena(mut asset: PackedAsset) {
+    append_root(mut asset)
+    skyline(mut asset)
+    let arena = hs_sim.arena.build_saltworks_arena()
+    let pads = batch(mut asset, "darkSteel", 0u32)
+    for mk in arena.medkits {
+        cylinder(mut pads, point(mk.x, mk.y + 1.5, mk.z), 38.0, 34.0, 3.0, 24u32)
+    }
+    asset.meshes.push(move pads)
+    let plate = batch(mut asset, "cp_emblem", OVERLAY)
+    disc(mut plate, point(0.0, 32.35, 0.0), 108.0, 48u32, 1.0)
+    asset.meshes.push(move plate)
+    let ao = batch(mut asset, "contact_ao", OVERLAY)
+    contact_strips(mut ao, arena)
+    asset.meshes.push(move ao)
+    arena_decals(mut asset)
+}
+
+priv fn medkit(mut asset: PackedAsset) {
+    let body = batch(mut asset, "enamel", 0u32)
+    cuboid(mut body, point(0.0, 0.0, 0.0), 30.0, 20.0, 20.0)
+    asset.meshes.push(move body)
+    let trim = batch(mut asset, "darkSteel", 0u32)
+    cuboid(mut trim, point(0.0, 0.0, 0.0), 30.6, 2.2, 20.6)
+    cuboid(mut trim, point(0.0, 12.6, 0.0), 12.0, 2.4, 3.0)
+    let cross = batch(mut asset, "cross", 0u32)
+    for i in 0u32..2u32 {
+        let sign = if i == 0u32 { -1.0 } else { 1.0 }
+        cuboid(mut trim, point(sign * 5.0, 11.1, 0.0), 2.2, 3.2, 3.0)
+        cuboid(mut cross, point(0.0, 0.0, sign * 10.3), 4.2, 12.6, 0.8)
+        cuboid(mut cross, point(sign * 15.3, 0.0, 0.0), 0.8, 11.4, 3.8)
+        for j in 0u32..2u32 {
+            let side = if j == 0u32 { -1.0 } else { 1.0 }
+            cuboid(mut cross, point(side * 4.2, 0.0, sign * 10.3), 4.2, 4.2, 0.8)
+            cuboid(mut cross, point(sign * 15.3, 0.0, side * 3.8), 0.8, 3.8, 3.8)
+        }
+    }
+    asset.meshes.push(move trim)
+    asset.meshes.push(move cross)
+}
+
+priv fn procedural_asset(stem: str) -> PackedAsset {
+    let asset = PackedAsset {
+        stem: stem.clone(), joint_count: 0u32, flags: 0u32,
+        textures: [], materials: [], meshes: [], nodes: [], clips: [],
+    }
+    append_root(mut asset)
+    if stem == "medkit_3d" {
+        medkit(mut asset)
+    } else if stem == "shell_3d" {
+        let brass = batch(mut asset, "brass", MAT_FLAG_NO_SHADOW)
+        cylinder(mut brass, point(0.0, 0.0, 0.0), 0.0076, 0.007, 0.034, 8u32)
+        cylinder(mut brass, point(0.0, 0.0205, 0.0), 0.007, 0.0052, 0.007, 8u32)
+        asset.meshes.push(move brass)
+    } else {
+        let key = if stem == "bullet_decal_a" { "bullet_impact" } else { "bullet_impact_b" }
+        let impact = decal_batch(mut asset, key)
+        face(mut impact, point(0.0, 0.0, 0.0), point(0.5, 0.0, 0.0), point(0.0, 0.5, 0.0), 1.0, 1.0)
+        asset.meshes.push(move impact)
+    }
+    asset
+}

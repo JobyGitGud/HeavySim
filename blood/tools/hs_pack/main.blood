@@ -13,6 +13,38 @@ priv fn strip_glb_ext(filename: str) -> str {
     }
 }
 
+priv fn write_asset(asset: PackedAsset, out_dir: str) -> ManifestEntry needs { std.sys.Fs } fails { std.sys.IoError } {
+    let stem = asset.stem.clone()
+    let hsbin_bytes = encode_hsbin(asset)
+    let hsbin_name = "${stem}.hsbin"
+    let out_hsbin = std.path.join(out_dir, hsbin_name)
+    let hsbin_len = hsbin_bytes.len()
+    std.sys.Fs.write(out_hsbin, hsbin_bytes)?
+
+    let tex_paths: Vec<str> = []
+    for tex in asset.textures {
+        if !tex.data.is_empty() {
+            let out_tex = std.path.join(out_dir, tex.path)
+            std.sys.Fs.write(out_tex, tex.data)?
+        }
+        tex_paths.push(tex.path.clone())
+    }
+
+    ManifestEntry {
+        name: move stem,
+        hsbin: move hsbin_name,
+        bytes: hsbin_len,
+        meshes: asset.meshes.len().to_u32(),
+        materials: asset.materials.len().to_u32(),
+        textures: asset.textures.len().to_u32(),
+        joints: asset.joint_count,
+        clips: asset.clips.len().to_u32(),
+        nodes: asset.nodes.len().to_u32(),
+        flags: asset.flags,
+        texture_paths: move tex_paths,
+    }
+}
+
 priv fn pack_directory(in_dir: str, out_dir: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, PackError } {
     std.sys.Fs.make_dir_all(out_dir)?
     let tex_dir = std.path.join(out_dir, "assets/tex")
@@ -28,46 +60,30 @@ priv fn pack_directory(in_dir: str, out_dir: str) -> u64 needs { std.sys.Fs, std
     glb_names.sort()
 
     let manifest_entries: Vec<ManifestEntry> = []
+    let generated: Vec<str> = []
     for filename in glb_names {
         let stem = strip_glb_ext(filename)
         let in_path = std.path.join(in_dir, filename)
         let raw_bytes = std.sys.Fs.read(in_path)?
         let asset = parse_glb(raw_bytes.view_of(), stem)?
-        let hsbin_bytes = encode_hsbin(asset)
-        let hsbin_name = "${stem}.hsbin"
-        let out_hsbin = std.path.join(out_dir, hsbin_name)
-        let hsbin_len = hsbin_bytes.len()
-        std.sys.Fs.write(out_hsbin, hsbin_bytes)?
-
-        let tex_paths: Vec<str> = []
-        for tex in asset.textures {
-            if !tex.data.is_empty() {
-                let out_tex = std.path.join(out_dir, tex.path)
-                std.sys.Fs.write(out_tex, tex.data)?
-            }
-            tex_paths.push(tex.path.clone())
+        if stem == "arena_static" {
+            append_arena(mut asset)
+            bind_maps(mut asset, in_dir, mut generated)?
         }
-
-        manifest_entries.push(ManifestEntry {
-            name: move stem,
-            hsbin: move hsbin_name,
-            bytes: hsbin_len,
-            meshes: asset.meshes.len().to_u32(),
-            materials: asset.materials.len().to_u32(),
-            textures: asset.textures.len().to_u32(),
-            joints: asset.joint_count,
-            clips: asset.clips.len().to_u32(),
-            nodes: asset.nodes.len().to_u32(),
-            flags: asset.flags,
-            texture_paths: move tex_paths,
-        })
+        manifest_entries.push(write_asset(asset, out_dir)?)
+    }
+    let extras: Vec<str> = ["medkit_3d", "shell_3d", "bullet_decal_a", "bullet_decal_b"]
+    for stem in extras {
+        let asset = procedural_asset(stem)
+        bind_maps(mut asset, in_dir, mut generated)?
+        manifest_entries.push(write_asset(asset, out_dir)?)
     }
 
     let count = manifest_entries.len()
     let manifest_text = encode_manifest_json(move manifest_entries)
     let manifest_path = std.path.join(out_dir, "pack_manifest.json")
     std.sys.write_text(manifest_path, manifest_text)?
-    std.sys.Stdio.write_out("hs_pack: packed ${count} GLB assets into ${out_dir}\n")?
+    std.sys.Stdio.write_out("hs_pack: packed ${count} assets into ${out_dir}\n")?
     count
 }
 
