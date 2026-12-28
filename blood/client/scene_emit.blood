@@ -197,27 +197,6 @@ priv fn emit_static_props(
     }
 }
 
-priv fn emit_static_arena_decals(mut fb: hs_render.SceneFrameBuffers) {
-    let floor_n = hs_render.Vec3.new(0.0f32, 1.0f32, 0.0f32)
-    let north_n = hs_render.Vec3.new(0.0f32, 0.0f32, 1.0f32)
-    let south_n = hs_render.Vec3.new(0.0f32, 0.0f32, -1.0f32)
-    let crater_col = hs_render.Vec4 { x: 0.14f32, y: 0.11f32, z: 0.09f32, w: 0.72f32 }
-    let scorch_col = hs_render.Vec4 { x: 0.10f32, y: 0.08f32, z: 0.07f32, w: 0.78f32 }
-    let stencil_col = hs_render.Vec4 { x: 0.85f32, y: 0.74f32, z: 0.42f32, w: 0.65f32 }
-
-    fb.push_world_decal(hs_render.Vec3.new(-120.0f32, 0.42f32, -264.0f32), floor_n, 94.0f32, 0.28f32, crater_col)
-    fb.push_world_decal(hs_render.Vec3.new(168.0f32, 0.42f32, -312.0f32), floor_n, 96.0f32, 2.10f32, crater_col)
-    fb.push_world_decal(hs_render.Vec3.new(-240.0f32, 0.42f32, -96.0f32), floor_n, 102.0f32, 4.76f32, crater_col)
-    fb.push_world_decal(hs_render.Vec3.new(264.0f32, 0.42f32, 120.0f32), floor_n, 86.0f32, 1.44f32, crater_col)
-    fb.push_world_decal(hs_render.Vec3.new(48.0f32, 32.0f32, 92.0f32), floor_n, 62.0f32, 3.52f32, crater_col)
-
-    fb.push_world_decal(hs_render.Vec3.new(-128.0f32, 54.0f32, -500.0f32), north_n, 76.0f32, 0.82f32, scorch_col)
-    fb.push_world_decal(hs_render.Vec3.new(124.0f32, 52.0f32, 500.0f32), south_n, 68.0f32, 3.95f32, scorch_col)
-
-    fb.push_world_decal(hs_render.Vec3.new(0.0f32, 62.0f32, -500.0f32), north_n, 88.0f32, 0.0f32, stencil_col)
-    fb.push_world_decal(hs_render.Vec3.new(0.0f32, 62.0f32, 500.0f32), south_n, 88.0f32, 0.0f32, stencil_col)
-}
-
 priv fn emit_medkits(
     mut fb: hs_render.SceneFrameBuffers,
     medkits: [hs_sim.arena.MedkitSlot],
@@ -357,6 +336,20 @@ priv fn emit_enemies(
 
         if assets.get_view(a_slot.to_u64()) is .Some(actor_opt) {
             if actor_opt is .Some(actor_asset) {
+                let shadow_alpha = if e.state == hs_sim.enemies.EnemyState.Dying {
+                    alpha * 0.35f32
+                } else if e.grounded {
+                    0.54f32
+                } else {
+                    0.22f32
+                }
+                fb.push_world_decal(
+                    hs_render.Vec3.new(e.pos.x.to_f32(), e.pos.y.to_f32() + 0.35f32, e.pos.z.to_f32()),
+                    hs_render.Vec3.new(0.0f32, 1.0f32, 0.0f32),
+                    (spec.radius * 2.55).to_f32(),
+                    0.0f32,
+                    hs_render.Vec4 { x: 0.04f32, y: 0.03f32, z: 0.03f32, w: shadow_alpha },
+                )
                 let palette = enemy_anims[anim_idx].eval.evaluate(actor_asset, anim_in)
                 fb.push_skinned_asset(a_slot, actor_asset, entity_world, palette, params)
 
@@ -420,19 +413,19 @@ priv fn emit_pov_and_shells(
 
         if pov_xf.muzzle_flash_alpha > 0.01f32 {
             let a = pov_xf.muzzle_flash_alpha
-            let muzzle_local = pov_xf.root_matrix.transform_point(hs_render.Vec3.new(0.0f32, 0.0f32, -0.54f32))
+            let muzzle_local = pov_xf.root_matrix.transform_point(hs_render.Vec3.new(0.02f32, -0.01f32, -0.82f32))
             let muzzle_world = cam_world.transform_point(muzzle_local.scale(HU_PER_METER_F32))
             fb.push_camera_billboard(
                 muzzle_world,
                 cam,
-                26.0f32,
-                hs_render.Vec4 { x: 1.0f32, y: 0.65f32, z: 0.22f32, w: a * 0.95f32 },
+                16.0f32,
+                hs_render.Vec4 { x: 1.0f32, y: 0.58f32, z: 0.14f32, w: a * 0.85f32 },
             )
             fb.push_camera_billboard(
                 muzzle_world,
                 cam,
-                13.0f32,
-                hs_render.Vec4 { x: 1.0f32, y: 0.96f32, z: 0.78f32, w: a },
+                8.0f32,
+                hs_render.Vec4 { x: 1.0f32, y: 0.96f32, z: 0.78f32, w: a * 0.95f32 },
             )
         }
     }
@@ -648,7 +641,6 @@ pub fn emit_full_scene(
 ) {
     fb.clear()
     emit_static_props(mut fb, assets, prop_min_y)
-    emit_static_arena_decals(mut fb)
     emit_medkits(mut fb, snap.medkits.view_of(), cam)
     emit_enemies(
         mut fb,

@@ -68,7 +68,11 @@ test "meshopt rejects invalid headers" {
 
 test "pack and validate all shipped GLB assets" {
     provide { std.sys.Host } {
-        let models_dir = "../../../public/models"
+        let models_dir = if std.sys.Fs.exists("../../../public/models")? {
+            "../../../public/models"
+        } else {
+            "../public/models"
+        }
         let dir_entries = std.sys.Fs.list(models_dir)?
         let glb_count: u64 = 0u64
         let blu_classes_seen: u64 = 0u64

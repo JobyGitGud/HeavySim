@@ -1,15 +1,19 @@
-# HeavySim — 3D Heavy Minigun Tracking Arena
+# HeavySim — 3D Heavy Minigun Tracking Arena (Blood)
 
-An independent high-FPS WebGL 3D FPS arena built with **Three.js + TypeScript + Vite** — featuring Source-compatible raw-input aiming, free-roam Heavy movement, sculpted 6-class enemy waves, heal-on-hit tracking sustain, and ear-safe CC0 / CC-BY 3.0 sound effects. Not affiliated with or endorsed by Valve Corporation.
+An independent high-FPS WebGL2 3D FPS arena written in **Blood (`0.0.25`)** — featuring a pure-Blood `wasm32` 200 Hz simulation and skeletal render engine, pure-Blood GLB/meshopt asset packer (`hs_pack`), pure-Blood build driver (`hs_build`), pure-Blood Cloudflare Pages API backend (`heavysim_api.wasm`), Source-compatible raw-input aiming, free-roam Heavy movement, sculpted 6-class enemy waves, heal-on-hit tracking sustain, and ear-safe audio. Not affiliated with or endorsed by Valve Corporation.
 
 ## Highlights
 
-- **1:1 Source Raw Input Aiming**: Pointer Lock with `unadjustedMovement: true`, `m_yaw = 0.022°/count`, zero mouse smoothing/acceleration, default sensitivity `1.75` (`1.0 / 1.5 / 1.75 / 2.0` presets), live `cm/360° @ 800 DPI`, and 4:3 Hor+ `fov_desired 90` vertical FOV (`73.74°`).
-- **Source-Scale Heavy Physics**: `230 HU/s` walk, `110 HU/s` revved, `76.67 HU/s` crouch, `800 HU/s²` gravity, `289 HU/s` jump, mid-air **jump-rev momentum preservation**, `18 HU` step-up, and smooth ramp/wall sliding.
-- **Ironclad 6-Barrel Rotary Minigun**: Infinite ammo, `0.87s` spin-up / spin-down (interruptible), **RMB pre-rev**, **LMB spin & fire**, `10 volleys/s × 4 hitscan bullets` (`40 bullets/s`), `1.0s` accuracy & damage ramp-up, `30:1` spread, and distance falloff (`540 DPS` point-blank / `360 DPS` at `512 HU` / `180 DPS` at `1024+ HU`).
-- **Sculpted 3D Mercenary Waves & Sustain**: 5 anatomically sculpted BLU-team classes (**Scout**, **Soldier**, **Pyro**, **Demoman**, **Heavy**) with 2-bone IK weapon grips, projectile attacks, endless waves, heal-on-hit (`+0.85 HP/bullet`, `+18 HP/kill`, overheal up to `325 HP`), and respawning flank Medkits.
-- **Ear-Safe Real Audio**: 16 real CC0 / CC-BY sound effects from OpenGameArt (minigun spin/fire, enemy weapons, character pain/death voices, hitsound/killsound, medkit) routed through a warm low-pass filter (`5200 Hz`) and `DynamicsCompressor` limiter. See [`CREDITS.md`](./CREDITS.md).
-- **High-FPS Optimization**: Merged static arena geometry, pooled `LineSegments` tracers & `InstancedMesh` sparks/shells, pooled enemy rigs & projectiles, cached HUD DOM updates, live FPS counter, and `Fast` / `Balanced` / `High` Graphics Quality presets.
+- **Pure-Blood Core (`blood/`)**:
+  - `blood/sim/` (`hs_sim`): 200 Hz deterministic Source-scale Heavy physics, rotary minigun, 6-class BLU enemy waves, projectiles, sustain, and HUD state.
+  - `blood/render/` (`hs_render`): `.hsbin` binary asset loader, 14-clip skeletal animation evaluator (upper/lower split, additive recoil, `<64`-bone skinning), Source Hor+ camera, trauma² shake, and GPU draw/instance/VFX buffer builder.
+  - `blood/client/` (`hs_client` -> `heavysim_client.wasm`): Zero-WASI WebAssembly game client driving simulation, rendering, HUD snapshots, audio events, and anti-cheat run digests.
+  - `blood/api/` (`hs_api` -> `heavysim_api.wasm`): Cloudflare Pages API backend for leaderboards, `hs_v1` run verification, auth, Google OAuth, and profiles over D1.
+  - `blood/tools/hs_pack/` (`hs_pack`): Native Blood GLB/meshopt/quantization/WebP asset packer producing `.hsbin` + extracted textures.
+  - `blood/tools/hs_build/` (`hs_build`): Native Blood build driver that compiles and stages `dist/` and `functions/`.
+- **Minimal Browser & Cloudflare Host Shims**: `web/` (`index.html`, `style.css`, `host.js`, `shaders/*.glsl`) provides only the WebGL2/WebAudio/PointerLock/WASM loader required by browsers, and `blood/cf-shim/functions/[[path]].js` bridges Cloudflare Pages HTTP/D1/WebCrypto I/O to `heavysim_api.wasm`.
+- **1:1 Source Raw Input & High-Refresh Pacing**: Pointer Lock with `unadjustedMovement: true`, `m_yaw = 0.022°/count`, zero mouse smoothing/acceleration, 4:3 Hor+ `fov_desired 90` vertical FOV (`73.74°`), and `auto` native monitor refresh rate (never capped at 60 FPS during active play).
+- **Ear-Safe Real Audio**: Sampled sound effects routed through a warm low-pass filter and `DynamicsCompressor` limiter. See [`CREDITS.md`](./CREDITS.md).
 
 ## Controls
 
@@ -22,16 +26,16 @@ An independent high-FPS WebGL 3D FPS arena built with **Three.js + TypeScript + 
 | `RMB` | Pre-spin barrel without firing |
 | `ESC` | Pause & Live Settings |
 
-## Run Locally
+## Build & Test (Blood `0.0.25`)
 
 ```bash
-npm install
-npm run dev
+cd blood && blood check && blood test && blood lint
+cd tools/hs_build && blood build hs_build.main --release -o ../../.blood-build/hs_build
+../../.blood-build/hs_build --root ../..
 ```
 
-Build for production:
+Deploy to Cloudflare Pages:
 
 ```bash
-npm run build
-npm run preview
+wrangler pages deploy dist --project-name heavysim
 ```
