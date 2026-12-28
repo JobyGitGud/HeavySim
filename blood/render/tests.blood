@@ -361,3 +361,80 @@ test "skeletal evaluator blending additive recoil death and scene buffers" {
     assert hs_render_eval_camera_vp(0.0f32, 68.0f32, 0.0f32, 0.0f32, 0.0f32, 90.0f32, 16.0f32 / 9.0f32, mut vp_out.view_of_mut()) == 0i32
     assert std.f32.is_finite(vp_out[0u64])
 }
+
+test "hsbin parser supports stride 10 lightmap uv1 rigid meshes" {
+    let out = std.bytes.Bytes.with_capacity(512u64)
+    out.push_u32_le(HSBN_MAGIC)
+    out.push_u32_le(HSBN_VERSION)
+    out.push_u32_le(1u32)
+    out.push_u32_le(1u32)
+    out.push_u32_le(2u32)
+    out.push_u32_le(0u32)
+    out.push_u32_le(0u32)
+    out.push_u32_le(1u32)
+    out.push_u32_le(HEADER_FLAG_HAS_LIGHTMAP_UV1)
+    out.push_u32_le(0u32)
+    out.push_u32_le(0u32)
+    out.push_u32_le(0u32)
+
+    push_str_pad4(mut out, "models/arena_lightmap.webp")
+    push_str_pad4(mut out, "models/arena_ao.webp")
+
+    push_f32_le(mut out, 0.371f32)
+    push_f32_le(mut out, 0.301f32)
+    push_f32_le(mut out, 0.220f32)
+    push_f32_le(mut out, 1.0f32)
+    push_f32_le(mut out, 0.0f32)
+    push_f32_le(mut out, 0.0f32)
+    push_f32_le(mut out, 0.0f32)
+    push_f32_le(mut out, 0.04f32)
+    push_f32_le(mut out, 0.88f32)
+    push_i32_le(mut out, -1i32)
+    push_i32_le(mut out, -1i32)
+    push_i32_le(mut out, -1i32)
+    out.push_u32_le(0u32)
+    push_f32_le(mut out, 1.0f32)
+    push_f32_le(mut out, 1.0f32)
+    push_f32_le(mut out, 0.0f32)
+    push_f32_le(mut out, 0.0f32)
+    out.push_u32_le(0u32)
+
+    out.push_u32_le(0u32)
+    out.push_u32_le(0u32)
+    out.push_u32_le(3u32)
+    out.push_u32_le(3u32)
+    out.push_u32_le(10u32)
+    push_f32_le(mut out, -10.0f32)
+    push_f32_le(mut out, 0.0f32)
+    push_f32_le(mut out, -10.0f32)
+    push_f32_le(mut out, 10.0f32)
+    push_f32_le(mut out, 10.0f32)
+    push_f32_le(mut out, 10.0f32)
+    for vi in 0u64..3u64 {
+        push_f32_le(mut out, vi.to_f32())
+        push_f32_le(mut out, 0.0f32)
+        push_f32_le(mut out, 0.0f32)
+        push_f32_le(mut out, 0.0f32)
+        push_f32_le(mut out, 1.0f32)
+        push_f32_le(mut out, 0.0f32)
+        push_f32_le(mut out, 0.25f32)
+        push_f32_le(mut out, 0.5f32)
+        push_f32_le(mut out, 0.125f32 * (vi.to_f32() + 1.0f32))
+        push_f32_le(mut out, 0.75f32)
+    }
+    out.push_u32_le(0u32)
+    out.push_u32_le(1u32)
+    out.push_u32_le(2u32)
+
+    write_test_node(mut out, -1i32, -1i32, "static-concrete", 0u32, 0.0f32)
+
+    let bin = std.bytes.Bytes.into_vec(move out)
+    let asset = parse_hsbin(bin.view_of())?
+    assert (asset.flags & HEADER_FLAG_HAS_LIGHTMAP_UV1) != 0u32
+    assert asset.meshes.len() == 1u64
+    assert asset.meshes[0u64].vertex_stride_f32 == 10u32
+    assert asset.meshes[0u64].vertices.len() == 30u64
+    assert_near(asset.meshes[0u64].vertices[8u64], 0.125f32, 1e-6f32)
+    assert_near(asset.meshes[0u64].vertices[9u64], 0.75f32, 1e-6f32)
+    assert hs_render_parse_hsbin_check(bin.view_of()) == 1i32
+}

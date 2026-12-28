@@ -1,0 +1,111 @@
+namespace hs_client
+
+extern service WasmAlloc {
+    fn alloc_raw(size: std.ffi.CSize, align: std.ffi.CSize) -> std.ffi.MutPtr<u8> = "blood_alloc"
+    fn free_raw(ptr: std.ffi.MutPtr<u8>, size: std.ffi.CSize) = "blood_free"
+}
+
+@derive(Copy)
+pub struct StagingBuf {
+    pub raw_ptr: u64
+    pub byte_cap: u64
+    pub elem_len: u32
+}
+
+pub fn StagingBuf.new() -> StagingBuf {
+    StagingBuf {
+        raw_ptr: 0u64,
+        byte_cap: 0u64,
+        elem_len: 0u32,
+    }
+}
+
+priv fn ensure_cap(mut buf: StagingBuf, needed_bytes: u64) needs { WasmAlloc, std.Unsafe } {
+    if needed_bytes == 0u64 {
+        return
+    }
+    if buf.raw_ptr != 0u64 && buf.byte_cap >= needed_bytes {
+        return
+    }
+    if buf.raw_ptr != 0u64 && buf.byte_cap != 0u64 {
+        let old_p = std.ffi.MutPtr.from_raw<u8>(buf.raw_ptr)
+        WasmAlloc.free_raw(old_p, std.ffi.CSize.from_u64(buf.byte_cap))
+        buf.raw_ptr = 0u64
+        buf.byte_cap = 0u64
+    }
+    let next_cap = if needed_bytes < 64u64 { 64u64 } else { needed_bytes }
+    let p = WasmAlloc.alloc_raw(std.ffi.CSize.from_u64(next_cap), std.ffi.CSize.from_u64(16u64))
+    buf.raw_ptr = p.raw()
+    buf.byte_cap = next_cap
+}
+
+pub fn StagingBuf.free(mut buf: StagingBuf) needs { WasmAlloc, std.Unsafe } {
+    if buf.raw_ptr != 0u64 && buf.byte_cap != 0u64 {
+        let p = std.ffi.MutPtr.from_raw<u8>(buf.raw_ptr)
+        WasmAlloc.free_raw(p, std.ffi.CSize.from_u64(buf.byte_cap))
+    }
+    buf.raw_ptr = 0u64
+    buf.byte_cap = 0u64
+    buf.elem_len = 0u32
+}
+
+pub fn StagingBuf.clear(mut buf: StagingBuf) {
+    buf.elem_len = 0u32
+}
+
+pub fn StagingBuf.write_str(mut buf: StagingBuf, text: str) needs { WasmAlloc, std.Unsafe } {
+    let n = text.len()
+    buf.elem_len = n.to_u32()
+    if n == 0u64 {
+        return
+    }
+    ensure_cap(mut buf, n)
+    let p = std.ffi.MutPtr.from_raw<u8>(buf.raw_ptr)
+    for i in 0u64..n {
+        p.write_at(i, text.byte(i))
+    }
+}
+
+pub fn StagingBuf.write_u32_slice(mut buf: StagingBuf, data: [u32]) needs { WasmAlloc, std.Unsafe } {
+    let n = data.len()
+    buf.elem_len = n.to_u32()
+    if n == 0u64 {
+        return
+    }
+    ensure_cap(mut buf, n * 4u64)
+    let p = std.ffi.MutPtr.from_raw<u8>(buf.raw_ptr)
+    for i in 0u64..n {
+        let v = data[i]
+        let off = i * 4u64
+        p.write_at(off, (v & 255u32).to_u8())
+        p.write_at(off + 1u64, ((v >> 8u32) & 255u32).to_u8())
+        p.write_at(off + 2u64, ((v >> 16u32) & 255u32).to_u8())
+        p.write_at(off + 3u64, ((v >> 24u32) & 255u32).to_u8())
+    }
+}
+
+pub fn StagingBuf.write_f32_slice(mut buf: StagingBuf, data: [f32]) needs { WasmAlloc, std.Unsafe } {
+    let n = data.len()
+    buf.elem_len = n.to_u32()
+    if n == 0u64 {
+        return
+    }
+    ensure_cap(mut buf, n * 4u64)
+    let p = std.ffi.MutPtr.from_raw<u8>(buf.raw_ptr)
+    for i in 0u64..n {
+        let v = std.f32.to_bits(data[i])
+        let off = i * 4u64
+        p.write_at(off, (v & 255u32).to_u8())
+        p.write_at(off + 1u64, ((v >> 8u32) & 255u32).to_u8())
+        p.write_at(off + 2u64, ((v >> 16u32) & 255u32).to_u8())
+        p.write_at(off + 3u64, ((v >> 24u32) & 255u32).to_u8())
+    }
+}
+
+pub fn StagingBuf.ptr_u32(buf: StagingBuf) -> u32 {
+    if buf.elem_len == 0u32 { 0u32 } else { buf.raw_ptr.to_u32() }
+}
+
+pub fn StagingBuf.len_u32(buf: StagingBuf) -> u32 {
+    buf.elem_len
+}

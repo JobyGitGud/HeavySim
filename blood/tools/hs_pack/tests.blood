@@ -74,6 +74,8 @@ test "pack and validate all shipped GLB assets" {
         let blu_classes_seen: u64 = 0u64
         let checked_pov = false
         let checked_arena = false
+        let checked_crate = false
+        let checked_cabinet = false
 
         for entry in dir_entries {
             if !entry.name.ends_with(".glb") {
@@ -90,7 +92,7 @@ test "pack and validate all shipped GLB assets" {
                 assert mesh.vertex_count > 0u32
                 assert mesh.index_count > 0u32
                 assert (mesh.index_count % 3u32) == 0u32
-                assert mesh.vertex_stride_f32 == 8u32 || mesh.vertex_stride_f32 == 16u32
+                assert mesh.vertex_stride_f32 == 8u32 || mesh.vertex_stride_f32 == 10u32 || mesh.vertex_stride_f32 == 16u32
                 let stride = mesh.vertex_stride_f32.to_u64()
                 assert mesh.vertices.len() == mesh.vertex_count.to_u64() * stride
                 assert mesh.indices.len() == mesh.index_count.to_u64()
@@ -109,6 +111,11 @@ test "pack and validate all shipped GLB assets" {
                     assert std.f32.is_finite(u) && std.f32.is_finite(v)
                     let n2 = nx * nx + ny * ny + nz * nz
                     assert n2 > 0.98f32 && n2 < 1.02f32
+                    if stride == 10u64 {
+                        let u1 = mesh.vertices[base + 8u64]
+                        let v1 = mesh.vertices[base + 9u64]
+                        assert std.f32.is_finite(u1) && std.f32.is_finite(v1)
+                    }
                     if stride == 16u64 {
                         let wsum = mesh.vertices[base + 12u64]
                             + mesh.vertices[base + 13u64]
@@ -124,15 +131,19 @@ test "pack and validate all shipped GLB assets" {
             }
 
             for tex in asset.textures {
-                assert tex.data.len() >= 12u64
-                assert tex.data[0u64] == 82u8
-                assert tex.data[1u64] == 73u8
-                assert tex.data[2u64] == 70u8
-                assert tex.data[3u64] == 70u8
-                assert tex.data[8u64] == 87u8
-                assert tex.data[9u64] == 69u8
-                assert tex.data[10u64] == 66u8
-                assert tex.data[11u64] == 80u8
+                if !tex.data.is_empty() {
+                    assert tex.data.len() >= 12u64
+                    assert tex.data[0u64] == 82u8
+                    assert tex.data[1u64] == 73u8
+                    assert tex.data[2u64] == 70u8
+                    assert tex.data[3u64] == 70u8
+                    assert tex.data[8u64] == 87u8
+                    assert tex.data[9u64] == 69u8
+                    assert tex.data[10u64] == 66u8
+                    assert tex.data[11u64] == 80u8
+                } else {
+                    assert tex.path.ends_with(".webp")
+                }
             }
 
             if stem == "scout"
@@ -182,11 +193,52 @@ test "pack and validate all shipped GLB assets" {
 
             if stem == "arena_static" {
                 checked_arena = true
+                assert (asset.flags & HEADER_FLAG_HAS_LIGHTMAP_UV1) != 0u32
+                assert asset.materials.len() >= 14u64
+                assert asset.textures.len() == 2u64
                 for mesh in asset.meshes {
+                    assert mesh.vertex_stride_f32 == 10u32
+                    assert mesh.material_idx.to_u64() < asset.materials.len()
                     assert mesh.bounds_min[0u64] >= -1024.0f32 && mesh.bounds_max[0u64] <= 1024.0f32
                     assert mesh.bounds_min[1u64] >= -1024.0f32 && mesh.bounds_max[1u64] <= 1024.0f32
                     assert mesh.bounds_min[2u64] >= -1024.0f32 && mesh.bounds_max[2u64] <= 1024.0f32
                 }
+            }
+
+            if stem == "heavy_ammo_crate_v2" {
+                checked_crate = true
+                assert asset.textures.len() == 6u64
+                let found_olive = false
+                let found_plate = false
+                for mat in asset.materials {
+                    if mat.name == "tf2_olive_steel" {
+                        found_olive = true
+                        assert mat.albedo_tex >= 0i32 && mat.normal_tex >= 0i32 && mat.mr_tex >= 0i32
+                    }
+                    if mat.name == "crate_stencil_plate" {
+                        found_plate = true
+                        assert mat.albedo_tex >= 0i32 && mat.normal_tex >= 0i32 && mat.mr_tex >= 0i32
+                    }
+                }
+                assert found_olive && found_plate
+            }
+
+            if stem == "field_med_cabinet" {
+                checked_cabinet = true
+                assert asset.textures.len() == 6u64
+                let found_enamel = false
+                let found_placard = false
+                for mat in asset.materials {
+                    if mat.name == "med_cabinet_enamel" {
+                        found_enamel = true
+                        assert mat.albedo_tex >= 0i32 && mat.normal_tex >= 0i32 && mat.mr_tex >= 0i32
+                    }
+                    if mat.name == "med_placard_plate" {
+                        found_placard = true
+                        assert mat.albedo_tex >= 0i32 && mat.normal_tex >= 0i32 && mat.mr_tex >= 0i32
+                    }
+                }
+                assert found_enamel && found_placard
             }
 
             let bin = encode_hsbin(asset)
@@ -198,9 +250,11 @@ test "pack and validate all shipped GLB assets" {
             assert bin[3u64] == 78u8
         }
 
-        assert glb_count >= 15u64
+        assert glb_count == 16u64
         assert blu_classes_seen == 6u64
         assert checked_pov
         assert checked_arena
+        assert checked_crate
+        assert checked_cabinet
     }
 }

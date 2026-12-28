@@ -6,6 +6,7 @@ pub const HSBN_VERSION: u32 = 1u32
 pub const HEADER_FLAG_SKINNED: u32 = 1u32
 pub const HEADER_FLAG_HAS_BARREL_CLUSTER: u32 = 2u32
 pub const HEADER_FLAG_HAS_HEAT_TIP: u32 = 4u32
+pub const HEADER_FLAG_HAS_LIGHTMAP_UV1: u32 = 8u32
 
 pub const MAT_FLAG_HEAT_TIP: u32 = 1u32
 pub const MAT_FLAG_ALPHA_BLEND: u32 = 2u32
@@ -529,6 +530,422 @@ priv fn has_barrel_cluster_ancestor(nodes: Vec<PackedNode>, start_idx: i32) -> b
     false
 }
 
+priv fn push_external_texture(mut textures: Vec<PackedTexture>, rel_path: str) -> i32 {
+    let idx = textures.len().to_i32()
+    textures.push(PackedTexture {
+        path: rel_path.clone(),
+        data: Vec.new<u8>(),
+    })
+    idx
+}
+
+priv fn strip_static_prefix_and_suffix(node_name: str) -> str {
+    let start: u64 = if node_name.starts_with("static-") { 7u64 } else { 0u64 }
+    let end = node_name.len()
+    for i in start..node_name.len() {
+        if node_name.byte(i) == 46u8 {
+            end = i
+            break
+        }
+    }
+    if end <= start {
+        return "concreteWall"
+    }
+    let out = std.bytes.Bytes.with_capacity(end - start)
+    for i in start..end {
+        out.push_byte(node_name.byte(i))
+    }
+    out.to_str() ?? "concreteWall"
+}
+
+priv fn build_arena_material(key: str) -> PackedMaterial {
+    if key == "desert" {
+        return PackedMaterial {
+            name: "desert",
+            base_color: [0.456f32, 0.212f32, 0.095f32, 1.0f32],
+            emissive: [0.0f32, 0.0f32, 0.0f32],
+            metallic: 0.02f32,
+            roughness: 0.94f32,
+            albedo_tex: -1i32,
+            normal_tex: -1i32,
+            mr_tex: -1i32,
+            flags: 0u32,
+            uv_scale: [1.0f32, 1.0f32],
+            uv_offset: [0.0f32, 0.0f32],
+        }
+    }
+    if key == "concrete" {
+        return PackedMaterial {
+            name: "concrete",
+            base_color: [0.371f32, 0.301f32, 0.220f32, 1.0f32],
+            emissive: [0.0f32, 0.0f32, 0.0f32],
+            metallic: 0.04f32,
+            roughness: 0.88f32,
+            albedo_tex: -1i32,
+            normal_tex: -1i32,
+            mr_tex: -1i32,
+            flags: 0u32,
+            uv_scale: [1.0f32, 1.0f32],
+            uv_offset: [0.0f32, 0.0f32],
+        }
+    }
+    if key == "concreteRampTop" {
+        return PackedMaterial {
+            name: "concreteRampTop",
+            base_color: [0.292f32, 0.216f32, 0.138f32, 1.0f32],
+            emissive: [0.0f32, 0.0f32, 0.0f32],
+            metallic: 0.05f32,
+            roughness: 0.84f32,
+            albedo_tex: -1i32,
+            normal_tex: -1i32,
+            mr_tex: -1i32,
+            flags: 0u32,
+            uv_scale: [1.0f32, 1.0f32],
+            uv_offset: [0.0f32, 0.0f32],
+        }
+    }
+    if key == "redBarn" {
+        return PackedMaterial {
+            name: "redBarn",
+            base_color: [0.342f32, 0.036f32, 0.019f32, 1.0f32],
+            emissive: [0.0f32, 0.0f32, 0.0f32],
+            metallic: 0.24f32,
+            roughness: 0.66f32,
+            albedo_tex: -1i32,
+            normal_tex: -1i32,
+            mr_tex: -1i32,
+            flags: 0u32,
+            uv_scale: [1.0f32, 1.0f32],
+            uv_offset: [0.0f32, 0.0f32],
+        }
+    }
+    if key == "wood" {
+        return PackedMaterial {
+            name: "wood",
+            base_color: [0.223f32, 0.125f32, 0.063f32, 1.0f32],
+            emissive: [0.0f32, 0.0f32, 0.0f32],
+            metallic: 0.03f32,
+            roughness: 0.88f32,
+            albedo_tex: -1i32,
+            normal_tex: -1i32,
+            mr_tex: -1i32,
+            flags: 0u32,
+            uv_scale: [1.0f32, 1.0f32],
+            uv_offset: [0.0f32, 0.0f32],
+        }
+    }
+    if key == "hazard" {
+        return PackedMaterial {
+            name: "hazard",
+            base_color: [0.539f32, 0.266f32, 0.016f32, 1.0f32],
+            emissive: [0.0f32, 0.0f32, 0.0f32],
+            metallic: 0.10f32,
+            roughness: 0.72f32,
+            albedo_tex: -1i32,
+            normal_tex: -1i32,
+            mr_tex: -1i32,
+            flags: 0u32,
+            uv_scale: [1.0f32, 1.0f32],
+            uv_offset: [0.0f32, 0.0f32],
+        }
+    }
+    if key == "containerMustard" {
+        return PackedMaterial {
+            name: "containerMustard",
+            base_color: [0.497f32, 0.254f32, 0.036f32, 1.0f32],
+            emissive: [0.0f32, 0.0f32, 0.0f32],
+            metallic: 0.28f32,
+            roughness: 0.62f32,
+            albedo_tex: -1i32,
+            normal_tex: -1i32,
+            mr_tex: -1i32,
+            flags: 0u32,
+            uv_scale: [1.0f32, 1.0f32],
+            uv_offset: [0.0f32, 0.0f32],
+        }
+    }
+    if key == "containerSlate" {
+        return PackedMaterial {
+            name: "containerSlate",
+            base_color: [0.076f32, 0.138f32, 0.216f32, 1.0f32],
+            emissive: [0.0f32, 0.0f32, 0.0f32],
+            metallic: 0.28f32,
+            roughness: 0.62f32,
+            albedo_tex: -1i32,
+            normal_tex: -1i32,
+            mr_tex: -1i32,
+            flags: 0u32,
+            uv_scale: [1.0f32, 1.0f32],
+            uv_offset: [0.0f32, 0.0f32],
+        }
+    }
+    if key == "darkSteel" {
+        return PackedMaterial {
+            name: "darkSteel",
+            base_color: [0.063f32, 0.060f32, 0.054f32, 1.0f32],
+            emissive: [0.0f32, 0.0f32, 0.0f32],
+            metallic: 0.44f32,
+            roughness: 0.52f32,
+            albedo_tex: -1i32,
+            normal_tex: -1i32,
+            mr_tex: -1i32,
+            flags: 0u32,
+            uv_scale: [1.0f32, 1.0f32],
+            uv_offset: [0.0f32, 0.0f32],
+        }
+    }
+    if key == "hvac" {
+        return PackedMaterial {
+            name: "hvac",
+            base_color: [0.258f32, 0.242f32, 0.212f32, 1.0f32],
+            emissive: [0.0f32, 0.0f32, 0.0f32],
+            metallic: 0.36f32,
+            roughness: 0.56f32,
+            albedo_tex: -1i32,
+            normal_tex: -1i32,
+            mr_tex: -1i32,
+            flags: 0u32,
+            uv_scale: [1.0f32, 1.0f32],
+            uv_offset: [0.0f32, 0.0f32],
+        }
+    }
+    if key == "exitSign" {
+        return PackedMaterial {
+            name: "exitSign",
+            base_color: [0.027f32, 0.109f32, 0.093f32, 1.0f32],
+            emissive: [0.196f32, 0.686f32, 0.547f32],
+            metallic: 0.05f32,
+            roughness: 0.35f32,
+            albedo_tex: -1i32,
+            normal_tex: -1i32,
+            mr_tex: -1i32,
+            flags: 0u32,
+            uv_scale: [1.0f32, 1.0f32],
+            uv_offset: [0.0f32, 0.0f32],
+        }
+    }
+    if key == "lockerFront" {
+        return PackedMaterial {
+            name: "lockerFront",
+            base_color: [0.258f32, 0.246f32, 0.223f32, 1.0f32],
+            emissive: [0.0f32, 0.0f32, 0.0f32],
+            metallic: 0.28f32,
+            roughness: 0.56f32,
+            albedo_tex: -1i32,
+            normal_tex: -1i32,
+            mr_tex: -1i32,
+            flags: 0u32,
+            uv_scale: [1.0f32, 1.0f32],
+            uv_offset: [0.0f32, 0.0f32],
+        }
+    }
+    if key == "lockerBody" {
+        return PackedMaterial {
+            name: "lockerBody",
+            base_color: [0.209f32, 0.195f32, 0.168f32, 1.0f32],
+            emissive: [0.0f32, 0.0f32, 0.0f32],
+            metallic: 0.26f32,
+            roughness: 0.62f32,
+            albedo_tex: -1i32,
+            normal_tex: -1i32,
+            mr_tex: -1i32,
+            flags: 0u32,
+            uv_scale: [1.0f32, 1.0f32],
+            uv_offset: [0.0f32, 0.0f32],
+        }
+    }
+    if key == "coneOrange" {
+        return PackedMaterial {
+            name: "coneOrange",
+            base_color: [0.665f32, 0.084f32, 0.016f32, 1.0f32],
+            emissive: [0.0f32, 0.0f32, 0.0f32],
+            metallic: 0.05f32,
+            roughness: 0.58f32,
+            albedo_tex: -1i32,
+            normal_tex: -1i32,
+            mr_tex: -1i32,
+            flags: 0u32,
+            uv_scale: [1.0f32, 1.0f32],
+            uv_offset: [0.0f32, 0.0f32],
+        }
+    }
+    if key == "spawnInterior" {
+        return PackedMaterial {
+            name: "spawnInterior",
+            base_color: [0.084f32, 0.067f32, 0.050f32, 1.0f32],
+            emissive: [0.0f32, 0.0f32, 0.0f32],
+            metallic: 0.06f32,
+            roughness: 0.90f32,
+            albedo_tex: -1i32,
+            normal_tex: -1i32,
+            mr_tex: -1i32,
+            flags: 0u32,
+            uv_scale: [1.0f32, 1.0f32],
+            uv_offset: [0.0f32, 0.0f32],
+        }
+    }
+    if key == "warmEmissive" {
+        return PackedMaterial {
+            name: "warmEmissive",
+            base_color: [1.0f32, 0.871f32, 0.665f32, 1.0f32],
+            emissive: [1.75f32, 1.13f32, 0.53f32],
+            metallic: 0.0f32,
+            roughness: 0.25f32,
+            albedo_tex: -1i32,
+            normal_tex: -1i32,
+            mr_tex: -1i32,
+            flags: 0u32,
+            uv_scale: [1.0f32, 1.0f32],
+            uv_offset: [0.0f32, 0.0f32],
+        }
+    }
+    PackedMaterial {
+        name: "concreteWall",
+        base_color: [0.392f32, 0.332f32, 0.250f32, 1.0f32],
+        emissive: [0.0f32, 0.0f32, 0.0f32],
+        metallic: 0.04f32,
+        roughness: 0.86f32,
+        albedo_tex: -1i32,
+        normal_tex: -1i32,
+        mr_tex: -1i32,
+        flags: 0u32,
+        uv_scale: [1.0f32, 1.0f32],
+        uv_offset: [0.0f32, 0.0f32],
+    }
+}
+
+priv fn find_or_insert_arena_material(mut materials: Vec<PackedMaterial>, key: str) -> u32 {
+    let mat = build_arena_material(key)
+    for i in 0u64..materials.len() {
+        if materials[i].name == mat.name {
+            return i.to_u32()
+        }
+    }
+    let idx = materials.len().to_u32()
+    materials.push(move mat)
+    idx
+}
+
+priv fn apply_prop_material_overrides(
+    stem: str,
+    mut textures: Vec<PackedTexture>,
+    mut materials: Vec<PackedMaterial>,
+) {
+    if stem == "arena_static" {
+        let _lm = push_external_texture(mut textures, "models/arena_lightmap.webp")
+        let _ao = push_external_texture(mut textures, "models/arena_ao.webp")
+        return
+    }
+    if stem == "heavy_ammo_crate_v2" {
+        let olive_alb = push_external_texture(mut textures, "textures/props/crate_olive_albedo.webp")
+        let olive_nrm = push_external_texture(mut textures, "textures/props/crate_olive_normal.webp")
+        let olive_rgh = push_external_texture(mut textures, "textures/props/crate_olive_roughness.webp")
+        let plate_alb = push_external_texture(mut textures, "textures/props/crate_plate_albedo.webp")
+        let plate_nrm = push_external_texture(mut textures, "textures/props/crate_plate_normal.webp")
+        let plate_rgh = push_external_texture(mut textures, "textures/props/crate_plate_roughness.webp")
+        for i in 0u64..materials.len() {
+            let mname = materials[i].name.clone()
+            if mname == "tf2_olive_steel" {
+                materials[i].base_color = [1.0f32, 1.0f32, 1.0f32, 1.0f32]
+                materials[i].albedo_tex = olive_alb
+                materials[i].normal_tex = olive_nrm
+                materials[i].mr_tex = olive_rgh
+                materials[i].metallic = 0.42f32
+                materials[i].roughness = 1.0f32
+                materials[i].uv_scale = [2.0f32, 2.0f32]
+            } else if mname == "crate_stencil_plate" {
+                materials[i].base_color = [1.0f32, 1.0f32, 1.0f32, 1.0f32]
+                materials[i].albedo_tex = plate_alb
+                materials[i].normal_tex = plate_nrm
+                materials[i].mr_tex = plate_rgh
+                materials[i].metallic = 0.25f32
+                materials[i].roughness = 1.0f32
+                materials[i].emissive = [0.44f32, 0.38f32, 0.29f32]
+                materials[i].uv_scale = [1.0f32, 1.0f32]
+            } else if mname == "sasha_drum_steel" {
+                materials[i].normal_tex = olive_nrm
+                materials[i].mr_tex = olive_rgh
+                materials[i].roughness = 0.62f32
+                materials[i].uv_scale = [2.0f32, 2.0f32]
+            } else if mname == "gunmetal_trim" {
+                materials[i].normal_tex = olive_nrm
+                materials[i].mr_tex = olive_rgh
+                materials[i].roughness = 0.72f32
+                materials[i].uv_scale = [2.0f32, 2.0f32]
+            }
+        }
+        return
+    }
+    if stem == "field_med_cabinet" {
+        let enamel_alb = push_external_texture(mut textures, "textures/props/med_enamel_albedo.webp")
+        let enamel_nrm = push_external_texture(mut textures, "textures/props/med_enamel_normal.webp")
+        let enamel_rgh = push_external_texture(mut textures, "textures/props/med_enamel_roughness.webp")
+        let placard_alb = push_external_texture(mut textures, "textures/props/med_placard_albedo.webp")
+        let placard_nrm = push_external_texture(mut textures, "textures/props/med_placard_normal.webp")
+        let placard_rgh = push_external_texture(mut textures, "textures/props/med_placard_roughness.webp")
+        for i in 0u64..materials.len() {
+            let mname = materials[i].name.clone()
+            if mname == "med_cabinet_enamel" {
+                materials[i].base_color = [1.0f32, 1.0f32, 1.0f32, 1.0f32]
+                materials[i].albedo_tex = enamel_alb
+                materials[i].normal_tex = enamel_nrm
+                materials[i].mr_tex = enamel_rgh
+                materials[i].metallic = 0.28f32
+                materials[i].roughness = 1.0f32
+                materials[i].uv_scale = [2.0f32, 2.0f32]
+            } else if mname == "med_placard_plate" {
+                materials[i].base_color = [1.0f32, 1.0f32, 1.0f32, 1.0f32]
+                materials[i].albedo_tex = placard_alb
+                materials[i].normal_tex = placard_nrm
+                materials[i].mr_tex = placard_rgh
+                materials[i].metallic = 0.22f32
+                materials[i].roughness = 1.0f32
+                materials[i].emissive = [0.05f32, 0.043f32, 0.035f32]
+                materials[i].uv_scale = [1.0f32, 1.0f32]
+            } else if mname == "med_red_stripe" {
+                materials[i].normal_tex = enamel_nrm
+                materials[i].mr_tex = enamel_rgh
+                materials[i].roughness = 0.65f32
+                materials[i].uv_scale = [2.0f32, 2.0f32]
+            } else if mname == "gunmetal_trim" || mname == "brushed_steel" {
+                materials[i].normal_tex = enamel_nrm
+                materials[i].mr_tex = enamel_rgh
+                materials[i].uv_scale = [2.0f32, 2.0f32]
+            } else if mname == "status_lamp_green" {
+                materials[i].emissive = [0.025f32, 0.55f32, 0.11f32]
+            }
+        }
+    }
+}
+
+priv fn remap_planar_front_uvs(positions: Vec<f32>, vcount: u64, mut uvs: Vec<f32>) {
+    if vcount == 0u64 {
+        return
+    }
+    let min_x = std.f32.MAX
+    let max_x = std.f32.MIN
+    let min_y = std.f32.MAX
+    let max_y = std.f32.MIN
+    for vi in 0u64..vcount {
+        let px = positions[vi * 3u64]
+        let py = positions[vi * 3u64 + 1u64]
+        if px < min_x { min_x = px }
+        if px > max_x { max_x = px }
+        if py < min_y { min_y = py }
+        if py > max_y { max_y = py }
+    }
+    let dx = std.f32.max(max_x - min_x, 1e-5f32)
+    let dy = std.f32.max(max_y - min_y, 1e-5f32)
+    let out = Vec.with_capacity<f32>(vcount * 2u64)
+    for vi in 0u64..vcount {
+        let u = (positions[vi * 3u64] - min_x) / dx
+        let v = (positions[vi * 3u64 + 1u64] - min_y) / dy
+        out.push(u)
+        out.push(v)
+    }
+    uvs = move out
+}
+
 pub fn parse_glb(bytes: [u8], stem: str) -> PackedAsset fails { PackError } {
     if bytes.len() < 20u64 {
         fail PackError.InvalidGlb { reason: "glb shorter than header" }
@@ -878,7 +1295,10 @@ pub fn parse_glb(bytes: [u8], stem: str) -> PackedAsset fails { PackError } {
         }
     }
 
+    apply_prop_material_overrides(stem, mut textures, mut materials)
+
     let meshes: Vec<PackedMesh> = []
+    let has_lightmap_uv1 = false
     if root.get("nodes") is .Some(nodes_node) {
         if root.get("meshes") is .Some(meshes_node) {
             let nc = nodes_node.len()
@@ -898,6 +1318,7 @@ pub fn parse_glb(bytes: [u8], stem: str) -> PackedAsset fails { PackError } {
                 }
                 let pc = prims.len()
                 let under_barrel = has_barrel_cluster_ancestor(nodes, ni.to_i32())
+                let cur_node_name = if ni < nodes.len() { nodes[ni].name.clone() } else { "" }
                 for pi in 0u64..pc {
                     let .Some(prim) = prims.at(pi) else {
                         continue
@@ -938,6 +1359,26 @@ pub fn parse_glb(bytes: [u8], stem: str) -> PackedAsset fails { PackError } {
                         }
                     }
 
+                    if (stem == "heavy_ammo_crate_v2" && cur_node_name == "nameplate_face")
+                        || (stem == "field_med_cabinet" && cur_node_name == "med_placard_face")
+                    {
+                        remap_planar_front_uvs(positions, vcount, mut uvs)
+                    }
+
+                    let uv1s: Vec<f32> = []
+                    let has_uv1_mesh = false
+                    if attrs.get("TEXCOORD_1") is .Some(u1_node) {
+                        let u1_idx = u1_node.as_u64() ?? accessors.len()
+                        if u1_idx < accessors.len() {
+                            if accessors.get_view(u1_idx) is .Some(u1_acc) {
+                                uv1s = read_accessor_f32s(views, u1_acc)?
+                                if uv1s.len() >= vcount * 2u64 {
+                                    has_uv1_mesh = true
+                                }
+                            }
+                        }
+                    }
+
                     let joints_data: Vec<u32> = []
                     let weights_data: Vec<f32> = []
                     let is_skinned_mesh = false
@@ -959,7 +1400,17 @@ pub fn parse_glb(bytes: [u8], stem: str) -> PackedAsset fails { PackError } {
                         }
                     }
 
-                    let stride_f32: u32 = if is_skinned_mesh { 16u32 } else { 8u32 }
+                    let use_uv1 = !is_skinned_mesh && has_uv1_mesh
+                    if use_uv1 {
+                        has_lightmap_uv1 = true
+                    }
+                    let stride_f32: u32 = if is_skinned_mesh {
+                        16u32
+                    } else if use_uv1 {
+                        10u32
+                    } else {
+                        8u32
+                    }
                     let verts = Vec.with_capacity<f32>(vcount * stride_f32.to_u64())
                     let bmin: [f32; 3] = [std.f32.MAX, std.f32.MAX, std.f32.MAX]
                     let bmax: [f32; 3] = [std.f32.MIN, std.f32.MIN, std.f32.MIN]
@@ -1011,6 +1462,16 @@ pub fn parse_glb(bytes: [u8], stem: str) -> PackedAsset fails { PackError } {
                         verts.push(nz)
                         verts.push(u)
                         verts.push(v)
+
+                        if use_uv1 {
+                            let u1 = uv1s[vi * 2u64]
+                            let v1 = uv1s[vi * 2u64 + 1u64]
+                            if !std.f32.is_finite(u1) || !std.f32.is_finite(v1) {
+                                fail PackError.InvalidGlb { reason: "non-finite UV1" }
+                            }
+                            verts.push(u1)
+                            verts.push(v1)
+                        }
 
                         if is_skinned_mesh {
                             let j0 = if joints_data[vi * 4u64] < joint_count { joints_data[vi * 4u64] } else { 0u32 }
@@ -1065,9 +1526,14 @@ pub fn parse_glb(bytes: [u8], stem: str) -> PackedAsset fails { PackError } {
                         }
                     }
 
-                    let mat_idx = match prim.get("material") {
-                        .Some(m) => (m.as_u64() ?? 0u64).to_u32(),
-                        .None => 0u32,
+                    let mat_idx: u32 = if stem == "arena_static" {
+                        let key = strip_static_prefix_and_suffix(cur_node_name)
+                        find_or_insert_arena_material(mut materials, key)
+                    } else {
+                        match prim.get("material") {
+                            .Some(m) => (m.as_u64() ?? 0u64).to_u32(),
+                            .None => 0u32,
+                        }
                     }
                     if under_barrel && mat_idx.to_u64() < materials.len() {
                         materials[mat_idx.to_u64()].flags = materials[mat_idx.to_u64()].flags | MAT_FLAG_BARREL_CLUSTER
@@ -1220,6 +1686,9 @@ pub fn parse_glb(bytes: [u8], stem: str) -> PackedAsset fails { PackError } {
     }
     if has_heat_tip {
         hflags = hflags | HEADER_FLAG_HAS_HEAT_TIP
+    }
+    if has_lightmap_uv1 {
+        hflags = hflags | HEADER_FLAG_HAS_LIGHTMAP_UV1
     }
 
     PackedAsset {

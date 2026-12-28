@@ -41,8 +41,10 @@ priv fn pack_directory(in_dir: str, out_dir: str) -> u64 needs { std.sys.Fs, std
 
         let tex_paths: Vec<str> = []
         for tex in asset.textures {
-            let out_tex = std.path.join(out_dir, tex.path)
-            std.sys.Fs.write(out_tex, tex.data)?
+            if !tex.data.is_empty() {
+                let out_tex = std.path.join(out_dir, tex.path)
+                std.sys.Fs.write(out_tex, tex.data)?
+            }
             tex_paths.push(tex.path.clone())
         }
 

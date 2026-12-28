@@ -1,0 +1,446 @@
+namespace hs_client
+
+pub struct HudJsonExtras {
+    pub elapsed_sec: f64
+    pub heat: f64
+    pub wave_banner_title: str
+    pub wave_banner_sub: str
+    pub wave_banner_alpha: f64
+    pub damage_flash: f64
+    pub run_duration_sec: f64
+}
+
+pub struct DebugJsonInput {
+    pub mode: hs_sim.hud_state.GameModeState
+    pub wave: u64
+    pub enemies_alive: u64
+    pub hp: i64
+    pub max_hp: i64
+    pub fps: i64
+    pub target_hz: u32
+    pub draw_cmds: u64
+    pub active_billboards: u64
+    pub loaded_assets: u32
+    pub player_pos: hs_sim.math3d.Vec3
+    pub pitch: f64
+    pub yaw: f64
+}
+
+priv fn round_3dp(x: f64) -> f64 {
+    std.f64.round(x * 1000.0) / 1000.0
+}
+
+priv fn mode_to_str(mode: hs_sim.hud_state.GameModeState) -> str {
+    match mode {
+        hs_sim.hud_state.GameModeState.Menu => "menu",
+        hs_sim.hud_state.GameModeState.Playing => "playing",
+        hs_sim.hud_state.GameModeState.Paused => "paused",
+        hs_sim.hud_state.GameModeState.GameOver => "gameover",
+    }
+}
+
+priv fn read_opt_f64(root: std.json.DocNode, key_a: str, key_b: str) -> Option<f64> {
+    if root.get(key_a) is .Some(n) {
+        if n.as_f64() is .Some(v) {
+            return .Some(v)
+        }
+    }
+    if root.get(key_b) is .Some(n) {
+        if n.as_f64() is .Some(v) {
+            return .Some(v)
+        }
+    }
+    .None
+}
+
+priv fn read_opt_bool(root: std.json.DocNode, key_a: str, key_b: str) -> Option<bool> {
+    if root.get(key_a) is .Some(n) {
+        if n.as_bool() is .Some(v) {
+            return .Some(v)
+        }
+    }
+    if root.get(key_b) is .Some(n) {
+        if n.as_bool() is .Some(v) {
+            return .Some(v)
+        }
+    }
+    .None
+}
+
+priv fn read_opt_str(root: std.json.DocNode, key_a: str, key_b: str) -> Option<str> {
+    if root.get(key_a) is .Some(n) {
+        if n.as_str() is .Some(v) {
+            return .Some(v)
+        }
+    }
+    if root.get(key_b) is .Some(n) {
+        if n.as_str() is .Some(v) {
+            return .Some(v)
+        }
+    }
+    .None
+}
+
+priv fn parse_crosshair_style(raw: str, fallback: hs_sim.hud_state.CrosshairStyle) -> hs_sim.hud_state.CrosshairStyle {
+    if raw == "cross" {
+        hs_sim.hud_state.CrosshairStyle.Cross
+    } else if raw == "dot" {
+        hs_sim.hud_state.CrosshairStyle.Dot
+    } else if raw == "circle-dot" {
+        hs_sim.hud_state.CrosshairStyle.CircleDot
+    } else if raw == "tf2-classic" {
+        hs_sim.hud_state.CrosshairStyle.Tf2Classic
+    } else {
+        fallback
+    }
+}
+
+priv fn parse_graphics_quality(raw: str, fallback: hs_sim.hud_state.GraphicsQuality) -> hs_sim.hud_state.GraphicsQuality {
+    if raw == "fast" {
+        hs_sim.hud_state.GraphicsQuality.Fast
+    } else if raw == "balanced" {
+        hs_sim.hud_state.GraphicsQuality.Balanced
+    } else if raw == "high" {
+        hs_sim.hud_state.GraphicsQuality.High
+    } else {
+        fallback
+    }
+}
+
+priv fn parse_refresh_node(root: std.json.DocNode, fallback: hs_sim.hud_state.RefreshRateSetting) -> hs_sim.hud_state.RefreshRateSetting {
+    let node_opt = match root.get("refreshRate") {
+        .Some(n) => Option.Some(n),
+        .None => root.get("refresh_rate"),
+    }
+    let .Some(node) = node_opt else {
+        return fallback
+    }
+    if node.as_str() is .Some(s) {
+        return hs_sim.hud_state.parse_refresh_rate(s, fallback)
+    }
+    if node.as_f64() is .Some(fv) {
+        if std.f64.is_finite(fv) && fv > 0.0 {
+            let hz = std.f64.round(fv).to_u32()
+            if hs_sim.hud_state.is_selectable_refresh_hz(hz) {
+                return hs_sim.hud_state.RefreshRateSetting.Hz(hz)
+            }
+        }
+    }
+    fallback
+}
+
+pub fn parse_settings_json(
+    raw: [u8],
+    current: hs_sim.hud_state.GameSettings,
+) -> Option<hs_sim.hud_state.GameSettings> {
+    let doc = try {
+        std.json.Doc.parse_bytes(raw)?
+    } catch {
+        std.json.Bad { .. } => return .None
+    }
+    let root = doc.root()
+    if !root.is_object() {
+        return .None
+    }
+
+    let next = hs_sim.hud_state.GameSettings {
+        sensitivity: read_opt_f64(root, "sensitivity", "sensitivity") ?? current.sensitivity,
+        m_yaw: read_opt_f64(root, "mYaw", "m_yaw") ?? current.m_yaw,
+        mouse_dpi: match read_opt_f64(root, "mouseDpi", "mouse_dpi") {
+            .Some(v) if std.f64.is_finite(v) && v >= 0.0 => std.f64.round(v).to_u32(),
+            _ => current.mouse_dpi,
+        },
+        fov_desired: match read_opt_f64(root, "fovDesired", "fov_desired") {
+            .Some(v) if std.f64.is_finite(v) && v >= 0.0 => std.f64.round(v).to_u32(),
+            _ => current.fov_desired,
+        },
+        viewmodel_fov: match read_opt_f64(root, "viewmodelFov", "viewmodel_fov") {
+            .Some(v) if std.f64.is_finite(v) && v >= 0.0 => std.f64.round(v).to_u32(),
+            _ => current.viewmodel_fov,
+        },
+        draw_viewmodel: read_opt_bool(root, "drawViewmodel", "draw_viewmodel") ?? current.draw_viewmodel,
+        master_volume: read_opt_f64(root, "masterVolume", "master_volume") ?? current.master_volume,
+        minigun_volume: read_opt_f64(root, "minigunVolume", "minigun_volume") ?? current.minigun_volume,
+        hitsound_enabled: read_opt_bool(root, "hitsoundEnabled", "hitsound_enabled") ?? current.hitsound_enabled,
+        hitsound_volume: read_opt_f64(root, "hitsoundVolume", "hitsound_volume") ?? current.hitsound_volume,
+        death_sound_enabled: read_opt_bool(root, "deathSoundEnabled", "death_sound_enabled") ?? current.death_sound_enabled,
+        death_sound_volume: read_opt_f64(root, "deathSoundVolume", "death_sound_volume") ?? current.death_sound_volume,
+        crosshair_style: match read_opt_str(root, "crosshairStyle", "crosshair_style") {
+            .Some(s) => parse_crosshair_style(s, current.crosshair_style),
+            .None => current.crosshair_style,
+        },
+        crosshair_color: read_opt_str(root, "crosshairColor", "crosshair_color") ?? current.crosshair_color.clone(),
+        crosshair_size: read_opt_f64(root, "crosshairSize", "crosshair_size") ?? current.crosshair_size,
+        show_hitmarker: read_opt_bool(root, "showHitmarker", "show_hitmarker") ?? current.show_hitmarker,
+        combat_text_batching: read_opt_bool(root, "combatTextBatching", "combat_text_batching") ?? current.combat_text_batching,
+        screen_shake: read_opt_bool(root, "screenShake", "screen_shake") ?? current.screen_shake,
+        graphics_quality: match read_opt_str(root, "graphicsQuality", "graphics_quality") {
+            .Some(s) => parse_graphics_quality(s, current.graphics_quality),
+            .None => current.graphics_quality,
+        },
+        refresh_rate: parse_refresh_node(root, current.refresh_rate),
+    }
+
+    .Some(hs_sim.hud_state.sanitize_settings(next))
+}
+
+priv fn project_world_to_screen(vp: hs_render.Mat4, p: hs_sim.math3d.Vec3) -> Option<(f64, f64)> {
+    let px = p.x.to_f32()
+    let py = p.y.to_f32()
+    let pz = p.z.to_f32()
+    let cx = vp.m[0u64] * px + vp.m[4u64] * py + vp.m[8u64] * pz + vp.m[12u64]
+    let cy = vp.m[1u64] * px + vp.m[5u64] * py + vp.m[9u64] * pz + vp.m[13u64]
+    let cw = vp.m[3u64] * px + vp.m[7u64] * py + vp.m[11u64] * pz + vp.m[15u64]
+    if cw <= 0.001f32 || !std.f32.is_finite(cw) {
+        return .None
+    }
+    let ndc_x = cx / cw
+    let ndc_y = cy / cw
+    if !std.f32.is_finite(ndc_x) || !std.f32.is_finite(ndc_y) {
+        return .None
+    }
+    let sx = (ndc_x * 0.5f32 + 0.5f32).to_f64()
+    let sy = (0.5f32 - ndc_y * 0.5f32).to_f64()
+    if sx < -0.15 || sx > 1.15 || sy < -0.15 || sy > 1.15 {
+        return .None
+    }
+    .Some((sx, sy))
+}
+
+pub fn encode_hud_json(
+    hud: hs_sim.hud_state.HudState,
+    medkits: [hs_sim.arena.MedkitSlot],
+    damage_numbers: [hs_sim.effects.DamageNumberSlot],
+    view_proj: hs_render.Mat4,
+    extras: HudJsonExtras,
+) -> str {
+    let fps_level = hs_sim.hud_state.compute_fps_status_level(hud.fps.to_f64(), hud.target_refresh_hz)
+    let is_firing = hud.minigun_state == hs_sim.minigun.MinigunState.Firing
+    let is_spun_up = hud.minigun_state is .SpunUp | .Firing
+
+    let w = std.json.Writer.with_capacity(1024u64)
+    w.object { mut w =>
+        w.field_str("mode", mode_to_str(hud.mode))
+        w.field_i64("hp", hud.hp)
+        w.field_i64("maxHp", hud.max_hp)
+        w.field_i64("overhealMax", hud.overheal_cap)
+        w.field_u64("wave", hud.wave)
+        w.field_u64("enemiesRemaining", hud.enemies_remaining)
+        w.field_i64("score", hud.score)
+        w.field_u64("kills", hud.kills)
+        w.field_u64("streak", hud.killstreak)
+        w.field_u64("bestStreak", hud.best_streak)
+        w.field_f64("accuracy", hs_sim.math3d.round_1dp(hud.accuracy_pct))
+        w.field_i64("dps", hud.recent_dps)
+        w.field_f64("elapsedSec", hs_sim.math3d.round_2dp(extras.elapsed_sec))
+        w.field_i64("fps", hud.fps)
+        w.field_u64("fpsLevel", fps_level.to_u64())
+        w.field_u64("targetHz", hud.target_refresh_hz.to_u64())
+        w.field_u64("detectedHz", hud.detected_refresh_hz.to_u64())
+        w.field_f64("spinProgress", round_3dp(hud.spin_progress))
+        w.field_f64("heat", round_3dp(extras.heat))
+        w.field_bool("isFiring", is_firing)
+        w.field_bool("isSpunUp", is_spun_up)
+        w.field_str("waveBannerTitle", extras.wave_banner_title)
+        w.field_str("waveBannerSub", extras.wave_banner_sub)
+        w.field_f64("waveBannerAlpha", round_3dp(extras.wave_banner_alpha))
+        w.field_f64("hitMarkerAlpha", round_3dp(hud.hitmarker_alpha))
+        w.field_f64("killMarkerAlpha", round_3dp(hud.killmarker_alpha))
+        w.field_f64("damageFlash", round_3dp(extras.damage_flash))
+        w.field_f64("healFlash", round_3dp(hud.heal_flash))
+        w.field_array("medkitReady") { mut w =>
+            for i in 0u64..medkits.len() {
+                w.bool(medkits[i].available)
+            }
+        }
+        w.field_array("killfeed") { mut w =>
+            for i in 0u64..hud.killfeed.len() {
+                let entry_age = hs_sim.math3d.max_f64(0.0, extras.run_duration_sec - hud.killfeed[i].timestamp)
+                w.object { mut w =>
+                    w.field_str("killer", hud.killfeed[i].killer)
+                    w.field_str("victim", hud.killfeed[i].victim)
+                    w.field_str("weapon", hud.killfeed[i].weapon)
+                    w.field_f64("age", hs_sim.math3d.round_2dp(entry_age))
+                }
+            }
+        }
+        w.field_array("damageIndicators") { mut w =>
+            for i in 0u64..hud.damage_indicators.len() {
+                let ind = hud.damage_indicators[i]
+                let frac = if ind.max_age > 1e-4 {
+                    hs_sim.math3d.clamp_f64(1.0 - ind.age / ind.max_age, 0.0, 1.0)
+                } else {
+                    0.0
+                }
+                let alpha = frac * ind.intensity
+                w.object { mut w =>
+                    w.field_f64("angleRad", round_3dp(ind.angle_rad))
+                    w.field_f64("alpha", round_3dp(alpha))
+                }
+            }
+        }
+        w.field_array("damageNumbers") { mut w =>
+            for i in 0u64..damage_numbers.len() {
+                let dn = damage_numbers[i]
+                if project_world_to_screen(view_proj, dn.world_pos) is .Some(scr) {
+                    let frac = if dn.max_age > 1e-4 {
+                        hs_sim.math3d.clamp_f64(1.0 - dn.age / dn.max_age, 0.0, 1.0)
+                    } else {
+                        0.0
+                    }
+                    w.object { mut w =>
+                        w.field_f64("x", hs_sim.math3d.round_4dp(scr.0))
+                        w.field_f64("y", hs_sim.math3d.round_4dp(scr.1))
+                        w.field_i64("amount", dn.amount)
+                        w.field_bool("crit", dn.amount >= 50)
+                        w.field_f64("alpha", round_3dp(frac))
+                    }
+                }
+            }
+        }
+    }
+    w.finish()
+}
+
+priv fn enemy_weapon_audio_kind(c: hs_sim.enemies.EnemyClassId) -> str {
+    match c {
+        hs_sim.enemies.EnemyClassId.Scout => "enemy_weapon_scout",
+        hs_sim.enemies.EnemyClassId.Soldier => "enemy_weapon_soldier",
+        hs_sim.enemies.EnemyClassId.Pyro => "enemy_weapon_pyro",
+        hs_sim.enemies.EnemyClassId.Demoman => "enemy_weapon_demoman",
+        hs_sim.enemies.EnemyClassId.Heavy => "enemy_weapon_heavy",
+        hs_sim.enemies.EnemyClassId.Medic => "enemy_weapon_medic",
+    }
+}
+
+priv fn minigun_state_audio_kind(s: hs_sim.minigun.MinigunState) -> str {
+    match s {
+        hs_sim.minigun.MinigunState.Idle => "minigun_idle",
+        hs_sim.minigun.MinigunState.SpinningUp => "minigun_spinup",
+        hs_sim.minigun.MinigunState.SpunUp => "minigun_spin",
+        hs_sim.minigun.MinigunState.Firing => "minigun_fire",
+        hs_sim.minigun.MinigunState.SpinningDown => "minigun_spindown",
+    }
+}
+
+priv fn distance_gain(distance: f64) -> f64 {
+    if distance <= 0.0 {
+        return 1.0
+    }
+    hs_sim.math3d.clamp_f64(1.0 - distance / 1600.0, 0.08, 1.0)
+}
+
+pub fn encode_audio_json(
+    events: [hs_sim.hud_state.AudioEvent],
+    player_pos: hs_sim.math3d.Vec3,
+) -> str {
+    let w = std.json.Writer.with_capacity(256u64)
+    w.array { mut w =>
+        for i in 0u64..events.len() {
+            let ev = events[i]
+            let kind = match ev.kind {
+                hs_sim.hud_state.AudioEventKind.HitSound => "hitsound",
+                hs_sim.hud_state.AudioEventKind.KillSound => "killsound",
+                hs_sim.hud_state.AudioEventKind.HealTick => "heal_tick",
+                hs_sim.hud_state.AudioEventKind.MedkitPickup => "medkit_pickup",
+                hs_sim.hud_state.AudioEventKind.PlayerHurt => "player_hurt",
+                hs_sim.hud_state.AudioEventKind.EnemyPain => "enemy_pain",
+                hs_sim.hud_state.AudioEventKind.EnemyDeath => "enemy_death",
+                hs_sim.hud_state.AudioEventKind.EnemyWeapon => enemy_weapon_audio_kind(ev.class_id),
+                hs_sim.hud_state.AudioEventKind.Explosion => "explosion",
+                hs_sim.hud_state.AudioEventKind.WaveStart => "wave_start",
+                hs_sim.hud_state.AudioEventKind.WaveClear => "wave_clear",
+                hs_sim.hud_state.AudioEventKind.MinigunState => minigun_state_audio_kind(ev.minigun_state),
+            }
+            let pitch = match ev.kind {
+                hs_sim.hud_state.AudioEventKind.HitSound => {
+                    hs_sim.math3d.clamp_f64(1.35 - ev.value / 80.0, 0.72, 1.45)
+                }
+                hs_sim.hud_state.AudioEventKind.KillSound => 1.0,
+                hs_sim.hud_state.AudioEventKind.PlayerHurt => {
+                    hs_sim.math3d.clamp_f64(1.05 - ev.value / 180.0, 0.78, 1.12)
+                }
+                _ => 1.0,
+            }
+            let volume = match ev.kind {
+                hs_sim.hud_state.AudioEventKind.HitSound => 0.85,
+                hs_sim.hud_state.AudioEventKind.KillSound => 0.95,
+                hs_sim.hud_state.AudioEventKind.HealTick => 0.45,
+                hs_sim.hud_state.AudioEventKind.MedkitPickup => 0.85,
+                hs_sim.hud_state.AudioEventKind.PlayerHurt => hs_sim.math3d.clamp_f64(0.45 + ev.value / 90.0, 0.45, 1.0),
+                hs_sim.hud_state.AudioEventKind.EnemyPain => distance_gain(ev.distance) * 0.75,
+                hs_sim.hud_state.AudioEventKind.EnemyDeath => distance_gain(ev.distance) * 0.85,
+                hs_sim.hud_state.AudioEventKind.EnemyWeapon => distance_gain(ev.distance) * 0.8,
+                hs_sim.hud_state.AudioEventKind.Explosion => distance_gain(ev.distance),
+                hs_sim.hud_state.AudioEventKind.WaveStart => 0.9,
+                hs_sim.hud_state.AudioEventKind.WaveClear => 0.9,
+                hs_sim.hud_state.AudioEventKind.MinigunState => hs_sim.math3d.clamp_f64(0.35 + ev.value * 0.65, 0.35, 1.0),
+            }
+            w.object { mut w =>
+                w.field_str("kind", kind)
+                w.field_f64("volume", round_3dp(volume))
+                w.field_f64("pitch", round_3dp(pitch))
+                w.field_f64("x", hs_sim.math3d.round_2dp(player_pos.x))
+                w.field_f64("y", hs_sim.math3d.round_2dp(player_pos.y))
+                w.field_f64("z", hs_sim.math3d.round_2dp(player_pos.z + ev.distance))
+            }
+        }
+    }
+    w.finish()
+}
+
+pub fn encode_run_submit_json(world: hs_sim.SimWorld, nonce: str) -> str {
+    let canonical = hs_sim.compute_run_canonical_payload(world, nonce)
+    let dur = hs_sim.math3d.round_1dp(world.run_duration_sec)
+    let total_dmg = hs_sim.math3d.round_f64_to_i64(world.total_damage)
+    let w = std.json.Writer.with_capacity(512u64)
+    w.object { mut w =>
+        w.field_u64("wave", world.enemies.wave)
+        w.field_u64("kills", world.kills)
+        w.field_i64("score", world.score)
+        w.field_i64("totalDamage", total_dmg)
+        w.field_u64("shotsFired", world.shots_fired)
+        w.field_u64("shotsHit", world.shots_hit)
+        w.field_u64("bestStreak", world.best_streak)
+        w.field_f64("durationSec", dur)
+        w.field_array("checkpoints") { mut w =>
+            for i in 0u64..world.run_wave_checkpoints.len() {
+                let cp = world.run_wave_checkpoints[i]
+                w.object { mut w =>
+                    w.field_u64("wave", cp.wave)
+                    w.field_f64("elapsedSec", hs_sim.math3d.round_1dp(cp.elapsed_sec))
+                    w.field_u64("kills", cp.kills)
+                    w.field_i64("damage", cp.damage)
+                    w.field_u64("shotsFired", cp.shots_fired)
+                    w.field_u64("shotsHit", cp.shots_hit)
+                }
+            }
+        }
+        w.field_str("canonicalPayload", canonical)
+    }
+    w.finish()
+}
+
+pub fn encode_debug_json(inp: DebugJsonInput) -> str {
+    let w = std.json.Writer.with_capacity(384u64)
+    w.object { mut w =>
+        w.field_str("mode", mode_to_str(inp.mode))
+        w.field_u64("wave", inp.wave)
+        w.field_u64("enemiesAlive", inp.enemies_alive)
+        w.field_i64("hp", inp.hp)
+        w.field_i64("maxHp", inp.max_hp)
+        w.field_i64("fps", inp.fps)
+        w.field_u64("targetHz", inp.target_hz.to_u64())
+        w.field_u64("drawCmds", inp.draw_cmds)
+        w.field_u64("activeBillboards", inp.active_billboards)
+        w.field_u64("loadedAssets", inp.loaded_assets.to_u64())
+        w.field_array("playerPos") { mut w =>
+            w.f64(hs_sim.math3d.round_2dp(inp.player_pos.x))
+            w.f64(hs_sim.math3d.round_2dp(inp.player_pos.y))
+            w.f64(hs_sim.math3d.round_2dp(inp.player_pos.z))
+        }
+        w.field_f64("pitch", hs_sim.math3d.round_4dp(inp.pitch))
+        w.field_f64("yaw", hs_sim.math3d.round_4dp(inp.yaw))
+    }
+    w.finish()
+}

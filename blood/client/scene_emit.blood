@@ -1,0 +1,665 @@
+namespace hs_client
+
+pub const SLOT_ARENA_STATIC: u32 = 0u32
+pub const SLOT_SUPPLY_CRATE: u32 = 1u32
+pub const SLOT_MED_CABINET: u32 = 2u32
+pub const SLOT_MINIGUN_POV: u32 = 3u32
+pub const SLOT_SCOUT: u32 = 4u32
+pub const SLOT_SOLDIER: u32 = 5u32
+pub const SLOT_PYRO: u32 = 6u32
+pub const SLOT_DEMOMAN: u32 = 7u32
+pub const SLOT_HEAVY: u32 = 8u32
+pub const SLOT_MEDIC: u32 = 9u32
+pub const SLOT_SCATTERGUN: u32 = 10u32
+pub const SLOT_ROCKET_LAUNCHER: u32 = 11u32
+pub const SLOT_FLAMETHROWER: u32 = 12u32
+pub const SLOT_GRENADE_LAUNCHER: u32 = 13u32
+pub const SLOT_MINIGUN_WORLD: u32 = 14u32
+pub const SLOT_MEDIGUN: u32 = 15u32
+pub const ASSET_SLOT_COUNT: u64 = 16u64
+
+pub const HU_PER_METER_F32: f32 = 52.4934f32
+
+pub struct EnemyAnimEntry {
+    pub id: u32
+    pub eval: hs_render.SkelEvaluator
+    pub prev_hit_flash: f64
+    pub prev_grounded: bool
+    pub death_triggered: bool
+    pub seen_this_frame: bool
+}
+
+pub fn sim_vec3_to_render(v: hs_sim.math3d.Vec3) -> hs_render.Vec3 {
+    hs_render.Vec3.new(v.x.to_f32(), v.y.to_f32(), v.z.to_f32())
+}
+
+pub fn sim_class_to_render(c: hs_sim.enemies.EnemyClassId) -> hs_render.EnemyClass {
+    match c {
+        hs_sim.enemies.EnemyClassId.Scout => hs_render.EnemyClass.Scout,
+        hs_sim.enemies.EnemyClassId.Soldier => hs_render.EnemyClass.Soldier,
+        hs_sim.enemies.EnemyClassId.Pyro => hs_render.EnemyClass.Pyro,
+        hs_sim.enemies.EnemyClassId.Demoman => hs_render.EnemyClass.Demoman,
+        hs_sim.enemies.EnemyClassId.Heavy => hs_render.EnemyClass.Heavy,
+        hs_sim.enemies.EnemyClassId.Medic => hs_render.EnemyClass.Medic,
+    }
+}
+
+pub fn actor_slot_for_class(c: hs_sim.enemies.EnemyClassId) -> u32 {
+    match c {
+        hs_sim.enemies.EnemyClassId.Scout => SLOT_SCOUT,
+        hs_sim.enemies.EnemyClassId.Soldier => SLOT_SOLDIER,
+        hs_sim.enemies.EnemyClassId.Pyro => SLOT_PYRO,
+        hs_sim.enemies.EnemyClassId.Demoman => SLOT_DEMOMAN,
+        hs_sim.enemies.EnemyClassId.Heavy => SLOT_HEAVY,
+        hs_sim.enemies.EnemyClassId.Medic => SLOT_MEDIC,
+    }
+}
+
+pub fn weapon_slot_for_class(c: hs_sim.enemies.EnemyClassId) -> u32 {
+    match c {
+        hs_sim.enemies.EnemyClassId.Scout => SLOT_SCATTERGUN,
+        hs_sim.enemies.EnemyClassId.Soldier => SLOT_ROCKET_LAUNCHER,
+        hs_sim.enemies.EnemyClassId.Pyro => SLOT_FLAMETHROWER,
+        hs_sim.enemies.EnemyClassId.Demoman => SLOT_GRENADE_LAUNCHER,
+        hs_sim.enemies.EnemyClassId.Heavy => SLOT_MINIGUN_WORLD,
+        hs_sim.enemies.EnemyClassId.Medic => SLOT_MEDIGUN,
+    }
+}
+
+pub fn sim_minigun_to_render(s: hs_sim.minigun.MinigunState) -> hs_render.MinigunPhase {
+    match s {
+        hs_sim.minigun.MinigunState.Idle => hs_render.MinigunPhase.Idle,
+        hs_sim.minigun.MinigunState.SpinningUp => hs_render.MinigunPhase.SpinningUp,
+        hs_sim.minigun.MinigunState.SpunUp => hs_render.MinigunPhase.SpunUp,
+        hs_sim.minigun.MinigunState.Firing => hs_render.MinigunPhase.Firing,
+        hs_sim.minigun.MinigunState.SpinningDown => hs_render.MinigunPhase.SpinningDown,
+    }
+}
+
+pub fn compute_asset_min_y(asset: hs_render.HsAsset) -> f32 {
+    let node_worlds = hs_render.compute_rigid_node_worlds(asset, 0.0f32)
+    let min_y = std.f32.MAX
+    let found = false
+    for mi in 0u64..asset.meshes.len() {
+        let .Some(mesh) = asset.meshes.get_view(mi) else {
+            continue
+        }
+        let ni = mesh.node_idx.to_u64()
+        let world = if ni < node_worlds.len() {
+            node_worlds[ni]
+        } else {
+            hs_render.Mat4.identity()
+        }
+        let xs: [f32; 2] = [mesh.bounds_min[0u64], mesh.bounds_max[0u64]]
+        let ys: [f32; 2] = [mesh.bounds_min[1u64], mesh.bounds_max[1u64]]
+        let zs: [f32; 2] = [mesh.bounds_min[2u64], mesh.bounds_max[2u64]]
+        for ix in 0u64..2u64 {
+            for iy in 0u64..2u64 {
+                for iz in 0u64..2u64 {
+                    let pt = world.transform_point(hs_render.Vec3.new(xs[ix], ys[iy], zs[iz]))
+                    if pt.y < min_y {
+                        min_y = pt.y
+                        found = true
+                    }
+                }
+            }
+        }
+    }
+    if found { min_y } else { 0.0f32 }
+}
+
+priv fn wrap_angle_f32(a: f32) -> f32 {
+    let r = a
+    while r > std.f32.PI {
+        r = r - std.f32.TAU
+    }
+    while r < 0.0f32 - std.f32.PI {
+        r = r + std.f32.TAU
+    }
+    r
+}
+
+priv fn find_or_add_enemy_anim(
+    mut anims: Vec<EnemyAnimEntry>,
+    id: u32,
+    class_id: hs_sim.enemies.EnemyClassId,
+) -> u64 {
+    for i in 0u64..anims.len() {
+        if anims[i].id == id {
+            anims[i].seen_this_frame = true
+            return i
+        }
+    }
+    let idx = anims.len()
+    anims.push(EnemyAnimEntry {
+        id,
+        eval: hs_render.SkelEvaluator.new(sim_class_to_render(class_id)),
+        prev_hit_flash: 0.0,
+        prev_grounded: true,
+        death_triggered: false,
+        seen_this_frame: true,
+    })
+    idx
+}
+
+priv fn emit_static_props(
+    mut fb: hs_render.SceneFrameBuffers,
+    assets: Vec<Option<hs_render.HsAsset>>,
+    prop_min_y: Vec<f32>,
+) {
+    if assets.get_view(SLOT_ARENA_STATIC.to_u64()) is .Some(arena_opt) {
+        if arena_opt is .Some(arena_asset) {
+            fb.push_rigid_asset(
+                SLOT_ARENA_STATIC,
+                arena_asset,
+                hs_render.Mat4.identity(),
+                hs_render.InstanceParams.default(),
+            )
+        }
+    }
+
+    if assets.get_view(SLOT_SUPPLY_CRATE.to_u64()) is .Some(crate_opt) {
+        if crate_opt is .Some(crate_asset) {
+            let y_off = 0.0f32 - prop_min_y[SLOT_SUPPLY_CRATE.to_u64()] * HU_PER_METER_F32
+            let scale_v = hs_render.Vec3.new(HU_PER_METER_F32, HU_PER_METER_F32, HU_PER_METER_F32)
+            let north_mat = hs_render.Mat4.from_trs(
+                hs_render.Vec3.new(152.0f32, y_off, -474.0f32),
+                hs_render.Quat.identity(),
+                scale_v,
+            )
+            let south_mat = hs_render.Mat4.from_trs(
+                hs_render.Vec3.new(-152.0f32, y_off, 474.0f32),
+                hs_render.Quat.from_axis_angle(hs_render.Vec3.new(0.0f32, 1.0f32, 0.0f32), std.f32.PI),
+                scale_v,
+            )
+            fb.push_rigid_asset(SLOT_SUPPLY_CRATE, crate_asset, north_mat, hs_render.InstanceParams.default())
+            fb.push_rigid_asset(SLOT_SUPPLY_CRATE, crate_asset, south_mat, hs_render.InstanceParams.default())
+        }
+    }
+
+    if assets.get_view(SLOT_MED_CABINET.to_u64()) is .Some(cab_opt) {
+        if cab_opt is .Some(cab_asset) {
+            let y_off = 0.0f32 - prop_min_y[SLOT_MED_CABINET.to_u64()] * HU_PER_METER_F32
+            let scale_v = hs_render.Vec3.new(HU_PER_METER_F32, HU_PER_METER_F32, HU_PER_METER_F32)
+            let east_mat = hs_render.Mat4.from_trs(
+                hs_render.Vec3.new(525.0f32, y_off, 0.0f32),
+                hs_render.Quat.from_axis_angle(hs_render.Vec3.new(0.0f32, 1.0f32, 0.0f32), 0.0f32 - std.f32.HALF_PI),
+                scale_v,
+            )
+            let west_mat = hs_render.Mat4.from_trs(
+                hs_render.Vec3.new(-525.0f32, y_off, 0.0f32),
+                hs_render.Quat.from_axis_angle(hs_render.Vec3.new(0.0f32, 1.0f32, 0.0f32), std.f32.HALF_PI),
+                scale_v,
+            )
+            fb.push_rigid_asset(SLOT_MED_CABINET, cab_asset, east_mat, hs_render.InstanceParams.default())
+            fb.push_rigid_asset(SLOT_MED_CABINET, cab_asset, west_mat, hs_render.InstanceParams.default())
+        }
+    }
+}
+
+priv fn emit_static_arena_decals(mut fb: hs_render.SceneFrameBuffers) {
+    let floor_n = hs_render.Vec3.new(0.0f32, 1.0f32, 0.0f32)
+    let north_n = hs_render.Vec3.new(0.0f32, 0.0f32, 1.0f32)
+    let south_n = hs_render.Vec3.new(0.0f32, 0.0f32, -1.0f32)
+    let crater_col = hs_render.Vec4 { x: 0.14f32, y: 0.11f32, z: 0.09f32, w: 0.72f32 }
+    let scorch_col = hs_render.Vec4 { x: 0.10f32, y: 0.08f32, z: 0.07f32, w: 0.78f32 }
+    let stencil_col = hs_render.Vec4 { x: 0.85f32, y: 0.74f32, z: 0.42f32, w: 0.65f32 }
+
+    fb.push_world_decal(hs_render.Vec3.new(-120.0f32, 0.42f32, -264.0f32), floor_n, 94.0f32, 0.28f32, crater_col)
+    fb.push_world_decal(hs_render.Vec3.new(168.0f32, 0.42f32, -312.0f32), floor_n, 96.0f32, 2.10f32, crater_col)
+    fb.push_world_decal(hs_render.Vec3.new(-240.0f32, 0.42f32, -96.0f32), floor_n, 102.0f32, 4.76f32, crater_col)
+    fb.push_world_decal(hs_render.Vec3.new(264.0f32, 0.42f32, 120.0f32), floor_n, 86.0f32, 1.44f32, crater_col)
+    fb.push_world_decal(hs_render.Vec3.new(48.0f32, 32.0f32, 92.0f32), floor_n, 62.0f32, 3.52f32, crater_col)
+
+    fb.push_world_decal(hs_render.Vec3.new(-128.0f32, 54.0f32, -500.0f32), north_n, 76.0f32, 0.82f32, scorch_col)
+    fb.push_world_decal(hs_render.Vec3.new(124.0f32, 52.0f32, 500.0f32), south_n, 68.0f32, 3.95f32, scorch_col)
+
+    fb.push_world_decal(hs_render.Vec3.new(0.0f32, 62.0f32, -500.0f32), north_n, 88.0f32, 0.0f32, stencil_col)
+    fb.push_world_decal(hs_render.Vec3.new(0.0f32, 62.0f32, 500.0f32), south_n, 88.0f32, 0.0f32, stencil_col)
+}
+
+priv fn emit_medkits(
+    mut fb: hs_render.SceneFrameBuffers,
+    medkits: [hs_sim.arena.MedkitSlot],
+    cam: hs_render.CameraMatrices,
+) {
+    let up = hs_render.Vec3.new(0.0f32, 1.0f32, 0.0f32)
+    for i in 0u64..medkits.len() {
+        let mk = medkits[i]
+        let ring_col = if mk.available {
+            hs_render.Vec4 { x: 0.30f32, y: 1.0f32, z: 0.53f32, w: mk.ring_opacity.to_f32() }
+        } else {
+            hs_render.Vec4 { x: 0.90f32, y: 0.61f32, z: 0.23f32, w: mk.ring_opacity.to_f32() }
+        }
+        fb.push_world_decal(
+            hs_render.Vec3.new(mk.x.to_f32(), (mk.y + 3.2).to_f32(), mk.z.to_f32()),
+            up,
+            (64.0 * mk.ring_scale).to_f32(),
+            mk.spin_yaw.to_f32(),
+            ring_col,
+        )
+        if mk.available {
+            let center = hs_render.Vec3.new(mk.x.to_f32(), mk.bob_y.to_f32(), mk.z.to_f32())
+            fb.push_camera_billboard(
+                center,
+                cam,
+                28.0f32,
+                hs_render.Vec4 { x: 0.94f32, y: 0.92f32, z: 0.88f32, w: 0.96f32 },
+            )
+            fb.push_camera_billboard(
+                center,
+                cam,
+                16.0f32,
+                hs_render.Vec4 { x: 0.82f32, y: 0.16f32, z: 0.14f32, w: 1.0f32 },
+            )
+        }
+    }
+}
+
+priv fn emit_enemies(
+    mut fb: hs_render.SceneFrameBuffers,
+    assets: Vec<Option<hs_render.HsAsset>>,
+    mut enemy_anims: Vec<EnemyAnimEntry>,
+    enemies: [hs_sim.enemies.EnemyRenderSlot],
+    cam: hs_render.CameraMatrices,
+    player_eye: hs_sim.math3d.Vec3,
+    frame_dt: f32,
+) {
+    for i in 0u64..enemy_anims.len() {
+        enemy_anims[i].seen_this_frame = false
+    }
+
+    for i in 0u64..enemies.len() {
+        let e = enemies[i]
+        let a_slot = actor_slot_for_class(e.class_id)
+        let w_slot = weapon_slot_for_class(e.class_id)
+        let anim_idx = find_or_add_enemy_anim(mut enemy_anims, e.id, e.class_id)
+
+        if e.hit_flash > 0.01 && enemy_anims[anim_idx].prev_hit_flash <= 0.01 {
+            enemy_anims[anim_idx].eval.trigger_hit_flinch(
+                e.flinch_local_x.to_f32(),
+                e.flinch_local_z.to_f32(),
+                hs_render.clamp_f32(e.flinch_strength.to_f32(), 0.25f32, 1.2f32),
+            )
+        }
+        enemy_anims[anim_idx].prev_hit_flash = e.hit_flash
+
+        if e.grounded && !enemy_anims[anim_idx].prev_grounded {
+            enemy_anims[anim_idx].eval.trigger_landing(0.75f32)
+        }
+        enemy_anims[anim_idx].prev_grounded = e.grounded
+
+        if e.state == hs_sim.enemies.EnemyState.Dying && !enemy_anims[anim_idx].death_triggered {
+            enemy_anims[anim_idx].death_triggered = true
+            enemy_anims[anim_idx].eval.trigger_death(
+                e.death_hit_local_x.to_f32(),
+                e.death_hit_local_z.to_f32(),
+                e.death_is_launch,
+            )
+        }
+
+        let spec = hs_sim.enemies.enemy_spec(e.class_id)
+        let horiz_speed = hs_render.sqrt_f32((e.vel.x * e.vel.x + e.vel.z * e.vel.z).to_f32())
+        let base_state = if e.state == hs_sim.enemies.EnemyState.Dying {
+            hs_render.AnimBaseState.Death
+        } else if !e.grounded && e.crouch_tucked {
+            hs_render.AnimBaseState.JumpTuck
+        } else if e.grounded && horiz_speed > 18.0f32 {
+            hs_render.AnimBaseState.Run
+        } else {
+            hs_render.AnimBaseState.Idle
+        }
+
+        let max_speed = hs_sim.math3d.max_f64(120.0, spec.move_speed).to_f32()
+        let run_time_scale = hs_render.clamp_f32(horiz_speed / max_speed, 0.75f32, 1.6f32)
+        let chest_y = e.pos.y + spec.height * 0.68
+        let to_px = player_eye.x - e.pos.x
+        let to_pz = player_eye.z - e.pos.z
+        let horiz_dist = hs_sim.math3d.max_f64(24.0, std.f64.sqrt(to_px * to_px + to_pz * to_pz))
+        let aim_pitch = std.f64.atan2(player_eye.y - chest_y, horiz_dist).to_f32()
+        let aim_yaw_delta = wrap_angle_f32((e.yaw - e.feet_yaw).to_f32())
+
+        let cos_y = std.f32.cos(e.feet_yaw.to_f32())
+        let sin_y = std.f32.sin(e.feet_yaw.to_f32())
+        let vx = e.vel.x.to_f32()
+        let vz = e.vel.z.to_f32()
+        let local_move_x = (vx * cos_y - vz * sin_y) / max_speed
+        let local_move_z = (vx * sin_y + vz * cos_y) / max_speed
+
+        let entity_world = hs_render.Mat4.from_trs(
+            sim_vec3_to_render(e.pos),
+            hs_render.Quat.from_axis_angle(hs_render.Vec3.new(0.0f32, 1.0f32, 0.0f32), e.feet_yaw.to_f32()),
+            hs_render.Vec3.one(),
+        )
+        let alpha = if e.state == hs_sim.enemies.EnemyState.Dying {
+            hs_render.clamp_f32(1.0f32 - e.death_progress.to_f32() * 0.65f32, 0.25f32, 1.0f32)
+        } else {
+            1.0f32
+        }
+        let params = hs_render.InstanceParams {
+            hit_flash: hs_render.clamp_f32(e.hit_flash.to_f32(), 0.0f32, 1.0f32),
+            emissive_intensity: 0.0f32,
+            alpha,
+            team_tint: 1.0f32,
+        }
+
+        let anim_in = hs_render.SkelAnimInput {
+            state: base_state,
+            dt: frame_dt,
+            run_time_scale,
+            fire_kick: e.weapon_kick.to_f32(),
+            aim_pitch,
+            aim_yaw_delta,
+            local_move_x,
+            local_move_z,
+            horiz_speed,
+        }
+
+        if assets.get_view(a_slot.to_u64()) is .Some(actor_opt) {
+            if actor_opt is .Some(actor_asset) {
+                let palette = enemy_anims[anim_idx].eval.evaluate(actor_asset, anim_in)
+                fb.push_skinned_asset(a_slot, actor_asset, entity_world, palette, params)
+
+                if assets.get_view(w_slot.to_u64()) is .Some(weap_opt) {
+                    if weap_opt is .Some(weap_asset) {
+                        let weap_world = entity_world.mul(palette.weapon_socket_world)
+                        fb.push_rigid_asset(w_slot, weap_asset, weap_world, params)
+                    }
+                }
+
+                if e.muzzle_glow_alpha > 0.01 {
+                    let muzzle_world = entity_world.mul(palette.weapon_socket_world).transform_point(
+                        hs_render.Vec3.new(0.0f32, 18.0f32, 6.0f32),
+                    )
+                    fb.push_camera_billboard(
+                        muzzle_world,
+                        cam,
+                        18.0f32,
+                        hs_render.Vec4 { x: 1.0f32, y: 0.78f32, z: 0.28f32, w: e.muzzle_glow_alpha.to_f32() },
+                    )
+                }
+            }
+        }
+    }
+
+    let kept = Vec.with_capacity<EnemyAnimEntry>(enemy_anims.len())
+    for entry in move std.mem.take(mut enemy_anims) {
+        if entry.seen_this_frame {
+            kept.push(move entry)
+        }
+    }
+    enemy_anims = kept
+}
+
+priv fn emit_pov_and_shells(
+    mut fb: hs_render.SceneFrameBuffers,
+    assets: Vec<Option<hs_render.HsAsset>>,
+    pov_vm: hs_render.PovMinigunState,
+    pov_xf: hs_render.PovMinigunTransform,
+    cam: hs_render.CameraMatrices,
+    world_cam_rot: hs_render.Quat,
+    draw_viewmodel: bool,
+) {
+    if draw_viewmodel {
+        if assets.get_view(SLOT_MINIGUN_POV.to_u64()) is .Some(pov_opt) {
+            if pov_opt is .Some(pov_asset) {
+                fb.push_pov_minigun(SLOT_MINIGUN_POV, pov_asset, pov_xf)
+            }
+        }
+
+        let cam_world = hs_render.Mat4.from_trs(cam.eye, world_cam_rot, hs_render.Vec3.one())
+        let brass_col = hs_render.Vec4 { x: 0.92f32, y: 0.72f32, z: 0.28f32, w: 0.95f32 }
+        for i in 0u64..pov_vm.shells.len() {
+            let sh = pov_vm.shells[i]
+            if !sh.active {
+                continue
+            }
+            let world_pos = cam_world.transform_point(sh.pos.scale(HU_PER_METER_F32))
+            fb.push_camera_billboard(world_pos, cam, 2.8f32, brass_col)
+        }
+
+        if pov_xf.muzzle_flash_alpha > 0.01f32 {
+            let a = pov_xf.muzzle_flash_alpha
+            let muzzle_local = pov_xf.root_matrix.transform_point(hs_render.Vec3.new(0.0f32, 0.0f32, -0.54f32))
+            let muzzle_world = cam_world.transform_point(muzzle_local.scale(HU_PER_METER_F32))
+            fb.push_camera_billboard(
+                muzzle_world,
+                cam,
+                26.0f32,
+                hs_render.Vec4 { x: 1.0f32, y: 0.65f32, z: 0.22f32, w: a * 0.95f32 },
+            )
+            fb.push_camera_billboard(
+                muzzle_world,
+                cam,
+                13.0f32,
+                hs_render.Vec4 { x: 1.0f32, y: 0.96f32, z: 0.78f32, w: a },
+            )
+        }
+    }
+}
+
+priv fn emit_vfx(
+    mut fb: hs_render.SceneFrameBuffers,
+    snap: hs_sim.hud_state.RenderSnapshot,
+    cam: hs_render.CameraMatrices,
+) {
+    for i in 0u64..snap.tracers.len() {
+        let tr = snap.tracers[i]
+        if !tr.active {
+            continue
+        }
+        let fade = if tr.max_age > 1e-4 {
+            hs_render.clamp_f32((1.0 - tr.age / tr.max_age).to_f32(), 0.0f32, 1.0f32)
+        } else {
+            0.0f32
+        }
+        fb.push_tracer_beam(
+            sim_vec3_to_render(tr.start),
+            sim_vec3_to_render(tr.end),
+            cam.eye,
+            2.2f32,
+            hs_render.Vec4 {
+                x: tr.r.to_f32(),
+                y: tr.g.to_f32(),
+                z: tr.b.to_f32(),
+                w: fade * 0.9f32,
+            },
+        )
+    }
+
+    for i in 0u64..snap.heal_beams.len() {
+        let hb = snap.heal_beams[i]
+        let s = sim_vec3_to_render(hb.start)
+        let e = sim_vec3_to_render(hb.end)
+        let segs: u64 = 6u64
+        let prev_pt = s
+        for k in 1u64..(segs + 1u64) {
+            let t = k.to_f32() / segs.to_f32()
+            let base = s.lerp(e, t)
+            let arc = std.f32.sin(t * std.f32.PI)
+            let wave = std.f32.sin(t * 9.0f32 + hb.pulse.to_f32() * 6.0f32) * 5.0f32 * arc
+            let pt = hs_render.Vec3.new(base.x, base.y + arc * 12.0f32 + wave, base.z)
+            fb.push_tracer_beam(
+                prev_pt,
+                pt,
+                cam.eye,
+                7.5f32,
+                hs_render.Vec4 { x: 0.22f32, y: 0.72f32, z: 1.0f32, w: 0.62f32 },
+            )
+            fb.push_tracer_beam(
+                prev_pt,
+                pt,
+                cam.eye,
+                3.2f32,
+                hs_render.Vec4 { x: 0.78f32, y: 0.96f32, z: 1.0f32, w: 0.95f32 },
+            )
+            prev_pt = pt
+        }
+    }
+
+    for i in 0u64..snap.sparks.len() {
+        let sp = snap.sparks[i]
+        if !sp.active {
+            continue
+        }
+        let fade = if sp.max_age > 1e-4 {
+            hs_render.clamp_f32((1.0 - sp.age / sp.max_age).to_f32(), 0.0f32, 1.0f32)
+        } else {
+            0.0f32
+        }
+        fb.push_camera_billboard(
+            sim_vec3_to_render(sp.pos),
+            cam,
+            hs_render.clamp_f32(sp.current_scale.to_f32() * 2.4f32, 1.0f32, 16.0f32),
+            hs_render.Vec4 {
+                x: sp.r.to_f32(),
+                y: sp.g.to_f32(),
+                z: sp.b.to_f32(),
+                w: fade * 0.85f32,
+            },
+        )
+    }
+
+    let up = hs_render.Vec3.new(0.0f32, 1.0f32, 0.0f32)
+    for i in 0u64..snap.explosions.len() {
+        let ex = snap.explosions[i]
+        if !ex.active {
+            continue
+        }
+        let p = sim_vec3_to_render(ex.pos)
+        fb.push_camera_billboard(
+            p,
+            cam,
+            ex.outer_radius.to_f32() * 2.0f32,
+            hs_render.Vec4 { x: 1.0f32, y: 0.43f32, z: 0.10f32, w: ex.outer_opacity.to_f32() },
+        )
+        if ex.core_opacity > 0.01 {
+            fb.push_camera_billboard(
+                p,
+                cam,
+                ex.core_radius.to_f32() * 2.0f32,
+                hs_render.Vec4 { x: 1.0f32, y: 0.95f32, z: 0.69f32, w: ex.core_opacity.to_f32() },
+            )
+        }
+        fb.push_world_decal(
+            p,
+            up,
+            ex.ring_radius.to_f32() * 2.0f32,
+            0.0f32,
+            hs_render.Vec4 { x: 1.0f32, y: 0.77f32, z: 0.30f32, w: ex.ring_opacity.to_f32() },
+        )
+    }
+
+    for i in 0u64..snap.projectiles.len() {
+        let pr = snap.projectiles[i]
+        let cur = sim_vec3_to_render(pr.pos)
+        let prev = sim_vec3_to_render(pr.prev_pos)
+        match pr.kind {
+            hs_sim.projectiles.ProjectileKind.Rocket => {
+                fb.push_camera_billboard(
+                    cur,
+                    cam,
+                    14.0f32,
+                    hs_render.Vec4 { x: 1.0f32, y: 0.68f32, z: 0.22f32, w: 0.95f32 },
+                )
+                let tail = cur.sub(sim_vec3_to_render(pr.vel).normalize().scale(26.0f32))
+                fb.push_tracer_beam(
+                    tail,
+                    cur,
+                    cam.eye,
+                    5.0f32,
+                    hs_render.Vec4 { x: 1.0f32, y: 0.48f32, z: 0.12f32, w: 0.72f32 },
+                )
+            }
+            hs_sim.projectiles.ProjectileKind.Pipe => {
+                fb.push_camera_billboard(
+                    cur,
+                    cam,
+                    12.0f32,
+                    hs_render.Vec4 { x: 0.34f32, y: 0.58f32, z: 1.0f32, w: 0.95f32 },
+                )
+            }
+            hs_sim.projectiles.ProjectileKind.Sticky => {
+                fb.push_camera_billboard(
+                    cur,
+                    cam,
+                    (12.0 * pr.scale).to_f32(),
+                    hs_render.Vec4 { x: 0.24f32, y: 0.54f32, z: 1.0f32, w: 0.95f32 },
+                )
+            }
+            hs_sim.projectiles.ProjectileKind.Flame => {
+                fb.push_camera_billboard(
+                    cur,
+                    cam,
+                    (22.0 * pr.scale).to_f32(),
+                    hs_render.Vec4 { x: 1.0f32, y: 0.44f32, z: 0.08f32, w: pr.opacity.to_f32() },
+                )
+            }
+            hs_sim.projectiles.ProjectileKind.Syringe => {
+                fb.push_tracer_beam(
+                    prev,
+                    cur,
+                    cam.eye,
+                    2.6f32,
+                    hs_render.Vec4 { x: 0.38f32, y: 0.88f32, z: 1.0f32, w: 0.92f32 },
+                )
+            }
+            _ => {
+                let tail = cur.sub(sim_vec3_to_render(pr.vel).normalize().scale(18.0f32))
+                fb.push_tracer_beam(
+                    tail,
+                    cur,
+                    cam.eye,
+                    2.0f32,
+                    hs_render.Vec4 { x: 1.0f32, y: 0.84f32, z: 0.44f32, w: 0.85f32 },
+                )
+            }
+        }
+    }
+
+    let impact_col = hs_render.Vec4 { x: 0.11f32, y: 0.09f32, z: 0.08f32, w: 0.86f32 }
+    for i in 0u64..snap.decals.len() {
+        let dc = snap.decals[i]
+        if !dc.active {
+            continue
+        }
+        let diam = ((dc.scale_x + dc.scale_y) * 0.5).to_f32()
+        fb.push_world_decal(
+            sim_vec3_to_render(dc.pos),
+            sim_vec3_to_render(dc.normal),
+            diam,
+            0.0f32,
+            impact_col,
+        )
+    }
+}
+
+pub fn emit_full_scene(
+    mut fb: hs_render.SceneFrameBuffers,
+    assets: Vec<Option<hs_render.HsAsset>>,
+    prop_min_y: Vec<f32>,
+    mut enemy_anims: Vec<EnemyAnimEntry>,
+    snap: hs_sim.hud_state.RenderSnapshot,
+    pov_vm: hs_render.PovMinigunState,
+    pov_xf: hs_render.PovMinigunTransform,
+    cam: hs_render.CameraMatrices,
+    world_cam_rot: hs_render.Quat,
+    frame_dt: f32,
+) {
+    fb.clear()
+    emit_static_props(mut fb, assets, prop_min_y)
+    emit_static_arena_decals(mut fb)
+    emit_medkits(mut fb, snap.medkits.view_of(), cam)
+    emit_enemies(
+        mut fb,
+        assets,
+        mut enemy_anims,
+        snap.enemies.view_of(),
+        cam,
+        snap.player_view.eye_pos,
+        frame_dt,
+    )
+    let draw_vm = snap.mode != hs_sim.hud_state.GameModeState.Menu && snap.player_view.draw_viewmodel
+    emit_pov_and_shells(mut fb, assets, pov_vm, pov_xf, cam, world_cam_rot, draw_vm)
+    emit_vfx(mut fb, snap, cam)
+}

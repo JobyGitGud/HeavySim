@@ -6,6 +6,7 @@ pub const HSBN_VERSION: u32 = 1u32
 pub const HEADER_FLAG_SKINNED: u32 = 1u32
 pub const HEADER_FLAG_HAS_BARREL_CLUSTER: u32 = 2u32
 pub const HEADER_FLAG_HAS_HEAT_TIP: u32 = 4u32
+pub const HEADER_FLAG_HAS_LIGHTMAP_UV1: u32 = 8u32
 
 pub const MAT_FLAG_HEAT_TIP: u32 = 1u32
 pub const MAT_FLAG_ALPHA_BLEND: u32 = 2u32
@@ -202,7 +203,7 @@ pub fn parse_hsbin(bytes: [u8]) -> HsAsset fails { HsbinError } {
         let vertex_count = read_u32_le(bytes, mut pos)?
         let index_count = read_u32_le(bytes, mut pos)?
         let vertex_stride_f32 = read_u32_le(bytes, mut pos)?
-        if vertex_stride_f32 != 8u32 && vertex_stride_f32 != 16u32 {
+        if vertex_stride_f32 != 8u32 && vertex_stride_f32 != 10u32 && vertex_stride_f32 != 16u32 {
             fail HsbinError.InvalidCount
         }
         let bmin0 = read_f32_le(bytes, mut pos)?
