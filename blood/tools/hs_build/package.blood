@@ -1,0 +1,4 @@
+Package {
+    name: "hs_build"
+    entry: "hs_build.main"
+}

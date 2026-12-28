@@ -1,0 +1,558 @@
+namespace hs_build
+
+pub const DEFAULT_BLOOD_BIN: str = "/var/lib/openbot/.local/bin/blood"
+pub const TOOLCHAIN_BIN_DIR: str = "/var/lib/openbot/.local/bin"
+
+@derive(std.Eq)
+pub enum BuildError {
+    InvalidArgs { reason: str }
+    MissingPath { path: str }
+    SubprocessFailed { step: str, detail: str }
+    InvalidManifest { path: str, reason: str }
+}
+
+@derive(std.Eq)
+pub struct BuildOptions {
+    pub root: str
+    pub skip_client: bool
+    pub show_help: bool
+}
+
+@derive(std.Eq, Copy)
+pub struct StageResult {
+    pub web_files_copied: u64
+    pub public_files_copied: u64
+    pub web_skipped: bool
+}
+
+@derive(std.Eq, Copy)
+pub struct BuildSummary {
+    pub packed_assets: u64
+    pub client_wasm_bytes: Option<u64>
+    pub api_wasm_bytes: u64
+    pub web_files_copied: u64
+    pub public_files_copied: u64
+    pub web_skipped: bool
+}
+
+priv fn slice_ascii_tail(text: str, start: u64) -> str {
+    if start >= text.len() {
+        return ""
+    }
+    let out = std.bytes.Bytes.with_capacity(text.len() - start)
+    for i in start..text.len() {
+        out.push_byte(text.byte(i))
+    }
+    out.to_str() ?? ""
+}
+
+pub fn parse_args(args: [str]) -> BuildOptions fails { BuildError } {
+    let root = "."
+    let skip_client = false
+    let show_help = false
+    let i: u64 = 0u64
+
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--skip-client" {
+            skip_client = true
+            i = i + 1u64
+        } else if arg == "-h" || arg == "--help" {
+            show_help = true
+            i = i + 1u64
+        } else if arg == "--root" {
+            if i + 1u64 >= args.len() {
+                fail BuildError.InvalidArgs { reason: "missing value for --root" }
+            }
+            let val = args[i + 1u64]
+            if val.is_empty() {
+                fail BuildError.InvalidArgs { reason: "empty value for --root" }
+            }
+            root = val.clone()
+            i = i + 2u64
+        } else if arg.starts_with("--root=") {
+            let val = slice_ascii_tail(arg, 7u64)
+            if val.is_empty() {
+                fail BuildError.InvalidArgs { reason: "empty value for --root=" }
+            }
+            root = val
+            i = i + 1u64
+        } else {
+            fail BuildError.InvalidArgs { reason: "unknown argument: ${arg}" }
+        }
+    }
+
+    BuildOptions {
+        root: move root,
+        skip_client,
+        show_help,
+    }
+}
+
+pub fn resolve_blood_bin_value(env_override: Option<str>) -> str {
+    match env_override {
+        .Some(v) => {
+            let trimmed = v.trim()
+            if trimmed.is_empty() {
+                DEFAULT_BLOOD_BIN.clone()
+            } else {
+                trimmed
+            }
+        }
+        .None => DEFAULT_BLOOD_BIN.clone(),
+    }
+}
+
+pub fn resolve_blood_bin() -> str needs { std.sys.Env } {
+    resolve_blood_bin_value(std.sys.Env.var("BLOOD_BIN"))
+}
+
+pub fn ensure_dir_on_path(existing_path: Option<str>, required_dir: str) -> str {
+    match existing_path {
+        .None => required_dir.clone(),
+        .Some(p) => {
+            if p.is_empty() {
+                return required_dir.clone()
+            }
+            let parts = p.split(":")
+            for part in parts {
+                if part == required_dir {
+                    return p.clone()
+                }
+            }
+            "${required_dir}:${p}"
+        }
+    }
+}
+
+priv fn contains_nul(text: str) -> bool {
+    for i in 0u64..text.len() {
+        if text.byte(i) == 0u8 {
+            return true
+        }
+    }
+    false
+}
+
+pub fn collect_child_env(required_path_dir: str) -> Vec<str> needs { std.sys.Env } {
+    let raw_entries = std.sys.Env.vars_bytes()
+    let out: Vec<str> = []
+    let existing_path: Option<str> = .None
+
+    for entry in raw_entries {
+        let key_opt = try { entry.key.to_str()? }.ok()
+        let val_opt = try { entry.value.to_str()? }.ok()
+        let .Some(key) = key_opt else { continue }
+        let .Some(val) = val_opt else { continue }
+        if key.is_empty() || contains_nul(key) || contains_nul(val) {
+            continue
+        }
+        if key == "PATH" {
+            existing_path = .Some(move val)
+        } else {
+            out.push("${key}=${val}")
+        }
+    }
+
+    let merged_path = ensure_dir_on_path(existing_path, required_path_dir)
+    out.push("PATH=${merged_path}")
+    out
+}
+
+pub fn make_command(program: str, move args: Vec<str>, cwd: str, env: [str]) -> std.sys.Command {
+    let env_copy: Vec<str> = []
+    for item in env {
+        env_copy.push(item.clone())
+    }
+    std.sys.Command {
+        program: program.clone(),
+        args: move args,
+        cwd: cwd.clone(),
+        env: .Some(move env_copy),
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Capture,
+        timeout_ns: 0u64,
+    }
+}
+
+pub fn build_hs_pack_cmd(blood_bin: str, root: str, env: [str]) -> std.sys.Command {
+    let out_bin = std.path.join(root, ".blood-build/hs_pack")
+    let pkg_dir = std.path.join(root, "blood/tools/hs_pack")
+    make_command(
+        blood_bin,
+        ["build", "hs_pack.main", "--release", "-o", move out_bin],
+        pkg_dir,
+        env,
+    )
+}
+
+pub fn run_hs_pack_cmd(root: str, env: [str]) -> std.sys.Command {
+    let pack_bin = std.path.join(root, ".blood-build/hs_pack")
+    let models_dir = std.path.join(root, "public/models")
+    let assets_dir = std.path.join(root, "dist/assets")
+    make_command(
+        pack_bin,
+        [move models_dir, move assets_dir],
+        root,
+        env,
+    )
+}
+
+pub fn build_client_wasm_cmd(blood_bin: str, root: str, env: [str]) -> std.sys.Command {
+    let out_wasm = std.path.join(root, "dist/wasm/heavysim_client.wasm")
+    let pkg_dir = std.path.join(root, "blood/client")
+    make_command(
+        blood_bin,
+        [
+            "build",
+            "hs_client.client_step_frame",
+            "--target",
+            "wasm32-unknown-unknown",
+            "--emit",
+            "cdylib",
+            "--release",
+            "-o",
+            move out_wasm,
+        ],
+        pkg_dir,
+        env,
+    )
+}
+
+pub fn build_api_wasm_cmd(blood_bin: str, root: str, env: [str]) -> std.sys.Command {
+    let out_wasm = std.path.join(root, "functions/heavysim_api.wasm")
+    let pkg_dir = std.path.join(root, "blood/api")
+    make_command(
+        blood_bin,
+        [
+            "build",
+            "hs_api.api_handle_request",
+            "--target",
+            "wasm32-unknown-unknown",
+            "--emit",
+            "cdylib",
+            "--release",
+            "-o",
+            move out_wasm,
+        ],
+        pkg_dir,
+        env,
+    )
+}
+
+priv fn format_exit(exit: std.sys.Exit) -> str {
+    match exit {
+        std.sys.Exit.Code { code } => "exit code ${code}",
+        std.sys.Exit.Signal { number } => "signal ${number}",
+        std.sys.Exit.Unknown => "unknown exit status",
+    }
+}
+
+priv fn run_step_command(step: str, cmd: std.sys.Command) -> std.sys.Output needs { std.sys.Process } fails { BuildError } {
+    try {
+        std.sys.Process.run(cmd)?
+    } catch {
+        std.sys.IoError { path, kind } => {
+            fail BuildError.SubprocessFailed {
+                step: step.clone(),
+                detail: "io error on ${path}: ${kind}",
+            }
+        }
+        std.sys.Nonzero { output } => {
+            let status_text = format_exit(output.status)
+            let err_text = output.stderr.trim()
+            let out_text = output.stdout.trim()
+            let detail = if !err_text.is_empty() {
+                "${status_text}: ${err_text}"
+            } else if !out_text.is_empty() {
+                "${status_text}: ${out_text}"
+            } else {
+                status_text
+            }
+            fail BuildError.SubprocessFailed {
+                step: step.clone(),
+                detail: move detail,
+            }
+        }
+    }
+}
+
+pub fn parse_manifest_asset_count(manifest_path: str, text: str) -> u64 fails { BuildError } {
+    let raw = std.bytes.of_str(text)
+    try {
+        std.json.Cursor.new(raw.view_of()).field("asset_count").as_u64()?
+    } catch {
+        std.json.Bad { .. } => {
+            fail BuildError.InvalidManifest {
+                path: manifest_path.clone(),
+                reason: "missing or invalid asset_count",
+            }
+        }
+    }
+}
+
+pub fn is_excluded_dist_file(name: str) -> bool {
+    name.ends_with(".glb") || name == "heavysim_sim.wasm"
+}
+
+priv fn ensure_parent_dir(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parent_opt = try { std.path.parent(path)? }.ok()
+    if parent_opt is .Some(parent) {
+        if !parent.is_empty() {
+            std.sys.Fs.make_dir_all(parent)?
+        }
+    }
+}
+
+priv fn require_path(path: str) needs { std.sys.Fs } fails { std.sys.IoError, BuildError } {
+    if !std.sys.Fs.exists(path)? {
+        fail BuildError.MissingPath { path: path.clone() }
+    }
+}
+
+pub fn copy_single_file(src: str, dst: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, BuildError } {
+    require_path(src)?
+    ensure_parent_dir(dst)?
+    std.sys.Fs.copy_file_with(src, dst, std.sys.CopyOptions {})?
+}
+
+pub fn copy_dir_recursive(src_dir: str, dst_dir: str, omit_excluded: bool) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, BuildError } {
+    require_path(src_dir)?
+    std.sys.Fs.make_dir_all(dst_dir)?
+    let entries = std.sys.Fs.list(src_dir)?
+    let copied: u64 = 0u64
+
+    for entry in entries {
+        let src_child = std.path.join(src_dir, entry.name)
+        let dst_child = std.path.join(dst_dir, entry.name)
+        match entry.kind {
+            std.sys.FileKind.Dir => {
+                copied = copied + copy_dir_recursive(src_child, dst_child, omit_excluded)?
+            }
+            std.sys.FileKind.File => {
+                if omit_excluded && is_excluded_dist_file(entry.name) {
+                    continue
+                }
+                let _ = std.sys.Fs.copy_file_with(src_child, dst_child, std.sys.CopyOptions {})?
+                copied = copied + 1u64
+            }
+            std.sys.FileKind.Symlink => {
+                if omit_excluded && is_excluded_dist_file(entry.name) {
+                    continue
+                }
+                let data = std.sys.Fs.read(src_child)?
+                std.sys.Fs.write(dst_child, data)?
+                copied = copied + 1u64
+            }
+            std.sys.FileKind.Other => {}
+        }
+    }
+
+    copied
+}
+
+pub fn stage_cf_shim(root: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, BuildError } {
+    let src = std.path.join(root, "blood/cf-shim/functions/[[path]].js")
+    let dst = std.path.join(root, "functions/[[path]].js")
+    copy_single_file(src, dst)?
+}
+
+pub fn stage_static_assets(root: str, skip_client: bool) -> StageResult needs { std.sys.Fs } fails { std.sys.IoError, BuildError } {
+    let dist_dir = std.path.join(root, "dist")
+    let web_dir = std.path.join(root, "web")
+    let public_dir = std.path.join(root, "public")
+    std.sys.Fs.make_dir_all(dist_dir)?
+
+    let web_files_copied: u64 = 0u64
+    let web_skipped = false
+    if std.sys.Fs.exists(web_dir)? {
+        web_files_copied = copy_dir_recursive(web_dir, dist_dir, true)?
+    } else if skip_client {
+        web_skipped = true
+    } else {
+        fail BuildError.MissingPath { path: web_dir }
+    }
+
+    let public_files_copied: u64 = 0u64
+    let public_dirs: Vec<str> = ["audio", "images", "textures", "privacy"]
+    for rel_dir in public_dirs {
+        let src = std.path.join(public_dir, rel_dir)
+        let dst = std.path.join(dist_dir, rel_dir)
+        public_files_copied = public_files_copied + copy_dir_recursive(src, dst, true)?
+    }
+
+    let public_files: Vec<str> = [
+        "_headers",
+        "robots.txt",
+        "sitemap.xml",
+        "models/arena_lightmap.webp",
+        "models/arena_ao.webp",
+    ]
+    for rel_file in public_files {
+        let src = std.path.join(public_dir, rel_file)
+        let dst = std.path.join(dist_dir, rel_file)
+        let _ = copy_single_file(src, dst)?
+        public_files_copied = public_files_copied + 1u64
+    }
+
+    StageResult {
+        web_files_copied,
+        public_files_copied,
+        web_skipped,
+    }
+}
+
+pub fn format_summary(summary: BuildSummary) -> str {
+    let client_line = match summary.client_wasm_bytes {
+        .Some(n) => "${n} bytes",
+        .None => "skipped (--skip-client)",
+    }
+    let web_line = if summary.web_skipped {
+        "skipped (--skip-client)"
+    } else {
+        "${summary.web_files_copied} files"
+    }
+    "hs_build complete:\n  packed_assets: ${summary.packed_assets}\n  heavysim_client.wasm: ${client_line}\n  heavysim_api.wasm: ${summary.api_wasm_bytes} bytes\n  web_assets: ${web_line}\n  public_assets: ${summary.public_files_copied} files\n"
+}
+
+pub fn run_build(opts: BuildOptions) -> BuildSummary needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, BuildError } {
+    let abs_root = std.sys.Fs.resolve(opts.root)?
+    let root_stat = std.sys.Fs.stat(abs_root)?
+    if !(root_stat.kind is std.sys.FileKind.Dir) {
+        fail BuildError.MissingPath { path: abs_root }
+    }
+
+    let raw_blood_bin = resolve_blood_bin()
+    let blood_bin = if raw_blood_bin.contains("/") && !raw_blood_bin.starts_with("/") {
+        std.sys.Fs.resolve(raw_blood_bin)?
+    } else {
+        raw_blood_bin
+    }
+    let child_env = collect_child_env(TOOLCHAIN_BIN_DIR)
+
+    let dist_dir = std.path.join(abs_root, "dist")
+    std.sys.Fs.remove_tree(dist_dir)?
+    std.sys.Fs.make_dir_all(dist_dir)?
+
+    let build_tmp_dir = std.path.join(abs_root, ".blood-build")
+    std.sys.Fs.make_dir_all(build_tmp_dir)?
+    let assets_dir = std.path.join(abs_root, "dist/assets")
+    std.sys.Fs.make_dir_all(assets_dir)?
+
+    require_path(std.path.join(abs_root, "blood/tools/hs_pack"))?
+    require_path(std.path.join(abs_root, "public/models"))?
+    let _ = run_step_command("build hs_pack", build_hs_pack_cmd(blood_bin, abs_root, child_env.view_of()))?
+    let _ = run_step_command("run hs_pack", run_hs_pack_cmd(abs_root, child_env.view_of()))?
+
+    let manifest_path = std.path.join(assets_dir, "pack_manifest.json")
+    require_path(manifest_path)?
+    let manifest_text = try {
+        std.sys.Fs.read_text(manifest_path)?
+    } catch {
+        std.Malformed { .. } => {
+            fail BuildError.InvalidManifest {
+                path: manifest_path.clone(),
+                reason: "pack_manifest.json is not valid UTF-8",
+            }
+        }
+        _ => ?
+    }
+    let packed_assets = parse_manifest_asset_count(manifest_path, manifest_text)?
+
+    let client_wasm_bytes: Option<u64> = if opts.skip_client {
+        .None
+    } else {
+        require_path(std.path.join(abs_root, "blood/client"))?
+        std.sys.Fs.make_dir_all(std.path.join(abs_root, "dist/wasm"))?
+        let _ = run_step_command(
+            "build heavysim_client.wasm",
+            build_client_wasm_cmd(blood_bin, abs_root, child_env.view_of()),
+        )?
+        let client_out = std.path.join(abs_root, "dist/wasm/heavysim_client.wasm")
+        .Some(std.sys.Fs.stat(client_out)?.len)
+    }
+
+    require_path(std.path.join(abs_root, "blood/api"))?
+    std.sys.Fs.make_dir_all(std.path.join(abs_root, "functions"))?
+    let _ = run_step_command(
+        "build heavysim_api.wasm",
+        build_api_wasm_cmd(blood_bin, abs_root, child_env.view_of()),
+    )?
+    let api_out = std.path.join(abs_root, "functions/heavysim_api.wasm")
+    let api_wasm_bytes = std.sys.Fs.stat(api_out)?.len
+
+    let _ = stage_cf_shim(abs_root)?
+    let staged = stage_static_assets(abs_root, opts.skip_client)?
+
+    BuildSummary {
+        packed_assets,
+        client_wasm_bytes,
+        api_wasm_bytes,
+        web_files_copied: staged.web_files_copied,
+        public_files_copied: staged.public_files_copied,
+        web_skipped: staged.web_skipped,
+    }
+}
+
+priv fn usage_text() -> str {
+    "usage: hs_build [--root <dir>] [--skip-client]\n"
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let opts = try {
+            parse_args(args.view_of())?
+        } catch {
+            BuildError.InvalidArgs { reason } => {
+                std.sys.Stdio.eprintln("hs_build: ${reason}")
+                std.sys.Stdio.eprintln(usage_text())
+                return 2u8
+            }
+            BuildError.MissingPath { .. }
+            | BuildError.SubprocessFailed { .. }
+            | BuildError.InvalidManifest { .. } => {
+                return 2u8
+            }
+        }
+
+        if opts.show_help {
+            return try {
+                std.sys.Stdio.write_out(usage_text())?
+                0u8
+            } catch {
+                std.sys.IoError { path, kind } => {
+                    std.sys.Stdio.eprintln("hs_build io error on ${path}: ${kind}")
+                    1u8
+                }
+            }
+        }
+
+        try {
+            let summary = run_build(opts)?
+            std.sys.Stdio.write_out(format_summary(summary))?
+            0u8
+        } catch {
+            std.sys.IoError { path, kind } => {
+                std.sys.Stdio.eprintln("hs_build io error on ${path}: ${kind}")
+                1u8
+            }
+            BuildError.InvalidArgs { reason } => {
+                std.sys.Stdio.eprintln("hs_build invalid args: ${reason}")
+                2u8
+            }
+            BuildError.MissingPath { path } => {
+                std.sys.Stdio.eprintln("hs_build missing path: ${path}")
+                1u8
+            }
+            BuildError.SubprocessFailed { step, detail } => {
+                std.sys.Stdio.eprintln("hs_build step failed (${step}): ${detail}")
+                1u8
+            }
+            BuildError.InvalidManifest { path, reason } => {
+                std.sys.Stdio.eprintln("hs_build invalid manifest (${path}): ${reason}")
+                1u8
+            }
+        }
+    }
+}
