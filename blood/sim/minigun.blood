@@ -1,0 +1,456 @@
+namespace hs_sim.minigun
+
+priv const BARREL_MAX_SPIN_RAD_PER_SEC: f64 = 23.0
+priv const BARREL_FIRE_BOOST_RAD_PER_SEC: f64 = 6.0
+priv const MUZZLE_FLASH_DECAY_RATE: f64 = 18.0
+priv const MAX_VOLLEYS_PER_FRAME: u64 = 2u64
+priv const JUMP_REV_GRACE_SPIN: f64 = 0.09
+priv const FRESH_REV_SPIN_THRESHOLD: f64 = 0.15
+
+pub const SHELL_POOL_SIZE: u64 = 24u64
+priv const SHELL_GRAVITY: f64 = 6.8
+pub const MUZZLE_WORLD_DISTANCE_HU: f64 = 36.0
+
+pub const REST_X: f64 = 0.135
+pub const REST_Y: f64 = -0.292
+pub const REST_Z: f64 = -0.44
+pub const REST_PITCH: f64 = 0.012
+pub const REST_YAW: f64 = 0.145
+pub const REST_ROLL: f64 = -0.015
+
+@derive(Copy, Eq)
+pub enum MinigunState {
+    Idle
+    SpinningUp
+    SpunUp
+    Firing
+    SpinningDown
+}
+
+pub fn sample_spread_direction(
+    forward: hs_sim.math3d.Vec3,
+    right: hs_sim.math3d.Vec3,
+    up: hs_sim.math3d.Vec3,
+    spread_ratio: f64,
+    radial_u: f64,
+    azimuth_u: f64
+) -> hs_sim.math3d.Vec3 {
+    let r = std.f64.sqrt(hs_sim.math3d.clamp_f64(radial_u, 0.0, 1.0)) * spread_ratio
+    let theta = azimuth_u * hs_sim.math3d.TAU
+    let offset_x = std.f64.cos(theta) * r
+    let offset_y = std.f64.sin(theta) * r
+    forward.add_scaled(right, offset_x).add_scaled(up, offset_y).normalize()
+}
+
+pub fn sample_spread_direction_rng(
+    forward: hs_sim.math3d.Vec3,
+    right: hs_sim.math3d.Vec3,
+    up: hs_sim.math3d.Vec3,
+    spread_ratio: f64,
+    mut rng: hs_sim.math3d.Prng
+) -> hs_sim.math3d.Vec3 {
+    let radial_u = rng.next_f64()
+    let azimuth_u = rng.next_f64()
+    sample_spread_direction(forward, right, up, spread_ratio, radial_u, azimuth_u)
+}
+
+@derive(Copy)
+pub struct MinigunVolley {
+    pub spread_ratio: f64
+    pub ramp_progress: f64
+}
+
+@derive(Copy)
+pub struct MinigunUpdateResult {
+    pub did_fire: bool
+    pub volley_count: u64
+    pub volley_0: MinigunVolley
+    pub volley_1: MinigunVolley
+}
+
+@derive(Copy)
+pub struct MinigunController {
+    pub state: MinigunState
+    pub spin_progress: f64
+    pub ramp_progress: f64
+    pub barrel_angle: f64
+    pub muzzle_flash_alpha: f64
+    priv fire_timer: f64
+    priv rev_initiated_from_low_spin: bool
+}
+
+pub fn MinigunController.new() -> MinigunController {
+    MinigunController {
+        state: MinigunState.Idle,
+        spin_progress: 0.0,
+        ramp_progress: 0.0,
+        barrel_angle: 0.0,
+        muzzle_flash_alpha: 0.0,
+        fire_timer: 0.0,
+        rev_initiated_from_low_spin: false,
+    }
+}
+
+pub fn MinigunController.reset(mut m: MinigunController) {
+    m.state = MinigunState.Idle
+    m.spin_progress = 0.0
+    m.ramp_progress = 0.0
+    m.barrel_angle = 0.0
+    m.muzzle_flash_alpha = 0.0
+    m.fire_timer = 0.0
+    m.rev_initiated_from_low_spin = false
+}
+
+pub fn MinigunController.is_revved(m: MinigunController) -> bool {
+    m.state is .SpinningUp | .SpunUp | .Firing
+}
+
+pub fn MinigunController.can_start_jump_rev(m: MinigunController) -> bool {
+    if !m.is_revved() {
+        return true
+    }
+    m.state == MinigunState.SpinningUp &&
+    m.rev_initiated_from_low_spin &&
+    m.spin_progress <= JUMP_REV_GRACE_SPIN
+}
+
+pub fn MinigunController.get_current_spread_ratio(m: MinigunController) -> f64 {
+    let spread_mult =
+        hs_sim.tf2.MINIGUN_INITIAL_SPREAD_MULT +
+        (1.0 - hs_sim.tf2.MINIGUN_INITIAL_SPREAD_MULT) * m.ramp_progress
+    hs_sim.tf2.MINIGUN_SPREAD_RATIO * spread_mult
+}
+
+@derive(Copy)
+pub struct TriggerInput {
+    pub fire_held: bool
+    pub alt_fire_held: bool
+}
+
+pub fn MinigunController.update(
+    mut m: MinigunController,
+    dt: f64,
+    trigger: TriggerInput
+) -> MinigunUpdateResult {
+    let safe_dt = hs_sim.math3d.clamp_f64(dt, 0.0, 0.1)
+    let want_spin = trigger.fire_held || trigger.alt_fire_held
+    let want_fire = trigger.fire_held
+    let was_revved = m.is_revved()
+
+    if want_spin {
+        if !was_revved {
+            m.rev_initiated_from_low_spin = m.spin_progress <= FRESH_REV_SPIN_THRESHOLD
+        }
+        if m.spin_progress < 1.0 {
+            m.state = MinigunState.SpinningUp
+            m.spin_progress = hs_sim.math3d.min_f64(1.0, m.spin_progress + safe_dt / hs_sim.tf2.MINIGUN_SPINUP_TIME)
+            if m.spin_progress >= 1.0 {
+                m.spin_progress = 1.0
+                m.rev_initiated_from_low_spin = false
+                m.state = if want_fire { MinigunState.Firing } else { MinigunState.SpunUp }
+            }
+        } else {
+            m.rev_initiated_from_low_spin = false
+            m.state = if want_fire { MinigunState.Firing } else { MinigunState.SpunUp }
+        }
+    } else {
+        m.rev_initiated_from_low_spin = false
+        if m.spin_progress > 0.0 {
+            m.state = MinigunState.SpinningDown
+            m.spin_progress = hs_sim.math3d.max_f64(0.0, m.spin_progress - safe_dt / hs_sim.tf2.MINIGUN_SPINDOWN_TIME)
+            if m.spin_progress <= 0.0 {
+                m.spin_progress = 0.0
+                m.state = MinigunState.Idle
+            }
+        } else {
+            m.state = MinigunState.Idle
+        }
+    }
+
+    if m.state is .SpunUp | .Firing {
+        m.ramp_progress = hs_sim.math3d.min_f64(1.0, m.ramp_progress + safe_dt / hs_sim.tf2.MINIGUN_RAMPUP_DURATION)
+    } else {
+        m.ramp_progress = hs_sim.math3d.max_f64(0.0, m.ramp_progress - safe_dt / hs_sim.tf2.MINIGUN_RAMPUP_DURATION)
+    }
+
+    let did_fire = false
+    let volley_count = 0u64
+    let volley_0 = MinigunVolley { spread_ratio: 0.0, ramp_progress: 0.0 }
+    let volley_1 = MinigunVolley { spread_ratio: 0.0, ramp_progress: 0.0 }
+    m.fire_timer = hs_sim.math3d.max_f64(0.0, m.fire_timer - safe_dt)
+
+    if m.state == MinigunState.Firing {
+        while m.fire_timer <= 0.0 && volley_count < MAX_VOLLEYS_PER_FRAME {
+            m.fire_timer = m.fire_timer + hs_sim.tf2.MINIGUN_FIRE_INTERVAL
+            m.muzzle_flash_alpha = 1.0
+            did_fire = true
+            let v = MinigunVolley {
+                spread_ratio: m.get_current_spread_ratio(),
+                ramp_progress: m.ramp_progress,
+            }
+            if volley_count == 0u64 {
+                volley_0 = v
+            } else {
+                volley_1 = v
+            }
+            volley_count = volley_count + 1u64
+        }
+        if m.fire_timer < 0.0 {
+            m.fire_timer = 0.0
+        }
+    }
+
+    if !did_fire && m.muzzle_flash_alpha > 0.0 {
+        m.muzzle_flash_alpha = hs_sim.math3d.max_f64(0.0, m.muzzle_flash_alpha - safe_dt * MUZZLE_FLASH_DECAY_RATE)
+    }
+
+    let spin_curve = m.spin_progress * (0.25 + 0.75 * m.spin_progress)
+    let fire_boost = if m.state == MinigunState.Firing { BARREL_FIRE_BOOST_RAD_PER_SEC } else { 0.0 }
+    let angular_speed = spin_curve * BARREL_MAX_SPIN_RAD_PER_SEC + fire_boost
+    m.barrel_angle = m.barrel_angle + angular_speed * safe_dt
+    while m.barrel_angle >= hs_sim.math3d.TAU {
+        m.barrel_angle = m.barrel_angle - hs_sim.math3d.TAU
+    }
+
+    MinigunUpdateResult { did_fire, volley_count, volley_0, volley_1 }
+}
+
+pub struct ShellSlot {
+    pub active: bool
+    pub pos: hs_sim.math3d.Vec3
+    pub vel: hs_sim.math3d.Vec3
+    pub rot: hs_sim.math3d.Vec3
+    pub rot_vel: hs_sim.math3d.Vec3
+    pub age: f64
+    pub max_age: f64
+}
+
+pub fn ShellSlot.inactive() -> ShellSlot {
+    ShellSlot {
+        active: false,
+        pos: hs_sim.math3d.Vec3.zero(),
+        vel: hs_sim.math3d.Vec3.zero(),
+        rot: hs_sim.math3d.Vec3.zero(),
+        rot_vel: hs_sim.math3d.Vec3.zero(),
+        age: 0.0,
+        max_age: 0.5,
+    }
+}
+
+pub struct ViewmodelState {
+    pub pos: hs_sim.math3d.Vec3
+    pub rot: hs_sim.math3d.Vec3
+    pub barrel_angle: f64
+    pub fire_heat: f64
+    pub heat_emissive: f64
+    pub muzzle_flash_alpha: f64
+    pub muzzle_flash_rot_z: f64
+    pub muzzle_flash_scale: f64
+    pub flash_tongue_scale_z: f64
+    pub bob_phase: f64
+    pub bob_strength: f64
+    pub kick_offset_z: f64
+    pub kick_pitch: f64
+    pub rumble_time: f64
+    pub rumble_amt: f64
+    pub idle_time: f64
+    pub shells: Vec<ShellSlot>
+    pub shell_cursor: u64
+}
+
+pub fn ViewmodelState.new() -> ViewmodelState {
+    let shells = Vec.with_capacity<ShellSlot>(SHELL_POOL_SIZE)
+    for _i in 0..SHELL_POOL_SIZE {
+        shells.push(ShellSlot.inactive())
+    }
+    ViewmodelState {
+        pos: hs_sim.math3d.Vec3 { x: REST_X, y: REST_Y, z: REST_Z },
+        rot: hs_sim.math3d.Vec3 { x: REST_PITCH, y: REST_YAW, z: REST_ROLL },
+        barrel_angle: 0.0,
+        fire_heat: 0.0,
+        heat_emissive: 0.0,
+        muzzle_flash_alpha: 0.0,
+        muzzle_flash_rot_z: 0.0,
+        muzzle_flash_scale: 1.0,
+        flash_tongue_scale_z: 1.0,
+        bob_phase: 0.0,
+        bob_strength: 0.0,
+        kick_offset_z: 0.0,
+        kick_pitch: 0.0,
+        rumble_time: 0.0,
+        rumble_amt: 0.0,
+        idle_time: 0.0,
+        shells,
+        shell_cursor: 0u64,
+    }
+}
+
+pub fn ViewmodelState.reset(mut vm: ViewmodelState) {
+    vm.pos = hs_sim.math3d.Vec3 { x: REST_X, y: REST_Y, z: REST_Z }
+    vm.rot = hs_sim.math3d.Vec3 { x: REST_PITCH, y: REST_YAW, z: REST_ROLL }
+    vm.barrel_angle = 0.0
+    vm.fire_heat = 0.0
+    vm.heat_emissive = 0.0
+    vm.muzzle_flash_alpha = 0.0
+    vm.muzzle_flash_rot_z = 0.0
+    vm.muzzle_flash_scale = 1.0
+    vm.flash_tongue_scale_z = 1.0
+    vm.bob_phase = 0.0
+    vm.bob_strength = 0.0
+    vm.kick_offset_z = 0.0
+    vm.kick_pitch = 0.0
+    vm.rumble_time = 0.0
+    vm.rumble_amt = 0.0
+    vm.idle_time = 0.0
+    vm.shell_cursor = 0u64
+    for i in 0..vm.shells.len() {
+        vm.shells[i].active = false
+    }
+}
+
+@derive(Copy)
+pub struct ViewmodelStepInput {
+    pub state: MinigunState
+    pub spin_progress: f64
+    pub barrel_angle: f64
+    pub muzzle_flash_alpha: f64
+    pub move_speed_ratio: f64
+    pub is_grounded: bool
+    pub did_fire_volley: bool
+}
+
+pub fn ViewmodelState.update(
+    mut vm: ViewmodelState,
+    dt: f64,
+    input: ViewmodelStepInput,
+    mut rng: hs_sim.math3d.Prng
+) {
+    let safe_dt = hs_sim.math3d.clamp_f64(dt, 0.0, 0.1)
+    let spin = hs_sim.math3d.clamp_f64(input.spin_progress, 0.0, 1.0)
+    vm.barrel_angle = input.barrel_angle
+
+    let target_bob = if input.is_grounded { hs_sim.math3d.clamp_f64(input.move_speed_ratio, 0.0, 1.0) } else { 0.0 }
+    vm.bob_strength = vm.bob_strength + (target_bob - vm.bob_strength) * (1.0 - std.f64.exp(-10.0 * safe_dt))
+    vm.bob_phase = vm.bob_phase + safe_dt * (6.6 + vm.bob_strength * 2.4)
+    let rev_damp = 1.0 - 0.55 * spin
+    let bob_amt = vm.bob_strength * rev_damp
+    let bob_x = std.f64.cos(vm.bob_phase) * 0.008 * bob_amt
+    let bob_y = std.f64.abs(std.f64.sin(vm.bob_phase)) * 0.0065 * bob_amt
+    let bob_roll = std.f64.cos(vm.bob_phase) * 0.008 * bob_amt
+
+    vm.idle_time = vm.idle_time + safe_dt
+    let breathe = std.f64.sin(vm.idle_time * 1.5) * 0.0014 * (1.0 - vm.bob_strength)
+
+    let spin_smooth = spin * spin * (3.0 - 2.0 * spin)
+    let target_rumble = match input.state {
+        MinigunState.Firing => 1.0,
+        MinigunState.SpunUp => 0.28,
+        _ => spin * 0.14,
+    }
+    vm.rumble_amt = vm.rumble_amt + (target_rumble - vm.rumble_amt) * (1.0 - std.f64.exp(-14.0 * safe_dt))
+    vm.rumble_time = vm.rumble_time + safe_dt * (40.0 + 34.0 * spin)
+    let rt = vm.rumble_time
+    let rumble_x = (std.f64.sin(rt * 1.31) + std.f64.sin(rt * 2.73) * 0.5) * 0.0018 * vm.rumble_amt
+    let rumble_y = (std.f64.cos(rt * 1.87) + std.f64.sin(rt * 3.11) * 0.5) * 0.0018 * vm.rumble_amt
+    let rumble_roll = std.f64.sin(rt * 2.29) * 0.004 * vm.rumble_amt
+
+    if input.state == MinigunState.Firing {
+        vm.fire_heat = hs_sim.math3d.min_f64(1.0, vm.fire_heat + safe_dt * 0.45)
+    } else {
+        vm.fire_heat = hs_sim.math3d.max_f64(0.0, vm.fire_heat - safe_dt * 0.6)
+    }
+
+    if input.did_fire_volley {
+        vm.kick_offset_z = hs_sim.math3d.max_f64(vm.kick_offset_z, 0.011)
+        vm.kick_pitch = hs_sim.math3d.max_f64(vm.kick_pitch, 0.008)
+        vm.muzzle_flash_rot_z = rng.next_f64() * hs_sim.math3d.TAU
+        vm.muzzle_flash_scale = 0.85 + rng.next_f64() * 0.32
+        vm.flash_tongue_scale_z = 0.7 + rng.next_f64() * 0.55
+        spawn_shell_casing(mut vm, mut rng)
+    }
+
+    let kick_decay = std.f64.exp(-24.0 * safe_dt)
+    vm.kick_offset_z = vm.kick_offset_z * kick_decay
+    vm.kick_pitch = vm.kick_pitch * kick_decay
+    let sustained_push = vm.rumble_amt * 0.0055
+
+    let base_x = REST_X - spin_smooth * 0.018
+    let base_y = REST_Y + spin_smooth * 0.022
+    let base_z = REST_Z - spin_smooth * 0.015 + vm.kick_offset_z + sustained_push
+
+    vm.pos = hs_sim.math3d.Vec3 {
+        x: base_x + bob_x + rumble_x,
+        y: base_y - bob_y + rumble_y + breathe,
+        z: base_z,
+    }
+    vm.rot = hs_sim.math3d.Vec3 {
+        x: REST_PITCH - spin_smooth * 0.02 + vm.kick_pitch + rumble_y * 0.5 + breathe * 0.7,
+        y: REST_YAW - spin_smooth * 0.018,
+        z: REST_ROLL + spin_smooth * 0.015 + rumble_roll + bob_roll,
+    }
+    vm.muzzle_flash_alpha = hs_sim.math3d.clamp_f64(input.muzzle_flash_alpha, 0.0, 1.0)
+    vm.heat_emissive = vm.fire_heat * 0.55
+
+    update_shells(mut vm, safe_dt)
+}
+
+pub fn compute_muzzle_world_pos(
+    eye_pos: hs_sim.math3d.Vec3,
+    basis: hs_sim.math3d.Basis3
+) -> hs_sim.math3d.Vec3 {
+    eye_pos
+        .add_scaled(basis.forward, MUZZLE_WORLD_DISTANCE_HU)
+        .add_scaled(basis.right, 6.5)
+        .add_scaled(basis.up, -8.5)
+}
+
+priv fn spawn_shell_casing(mut vm: ViewmodelState, mut rng: hs_sim.math3d.Prng) {
+    let idx = vm.shell_cursor
+    vm.shell_cursor = (vm.shell_cursor + 1u64) % SHELL_POOL_SIZE
+    let eject_pos = hs_sim.math3d.Vec3 {
+        x: vm.pos.x + 0.13,
+        y: vm.pos.y - 0.01,
+        z: vm.pos.z - 0.02,
+    }
+    vm.shells[idx] = ShellSlot {
+        active: true,
+        pos: eject_pos,
+        vel: hs_sim.math3d.Vec3 {
+            x: 0.95 + rng.next_f64() * 0.5,
+            y: 0.65 + rng.next_f64() * 0.4,
+            z: -0.2 + rng.next_f64() * 0.24,
+        },
+        rot: hs_sim.math3d.Vec3 {
+            x: rng.next_f64() * std.f64.PI,
+            y: rng.next_f64() * std.f64.PI,
+            z: std.f64.PI * 0.5 + (rng.next_f64() - 0.5) * 0.6,
+        },
+        rot_vel: hs_sim.math3d.Vec3 {
+            x: (rng.next_f64() - 0.5) * 28.0,
+            y: (rng.next_f64() - 0.5) * 12.0,
+            z: (rng.next_f64() - 0.5) * 28.0,
+        },
+        age: 0.0,
+        max_age: 0.42 + rng.next_f64() * 0.18,
+    }
+}
+
+priv fn update_shells(mut vm: ViewmodelState, dt: f64) {
+    for i in 0..vm.shells.len() {
+        if !vm.shells[i].active {
+            continue
+        }
+        vm.shells[i].age = vm.shells[i].age + dt
+        if vm.shells[i].age >= vm.shells[i].max_age {
+            vm.shells[i].active = false
+            continue
+        }
+        vm.shells[i].vel.y = vm.shells[i].vel.y - SHELL_GRAVITY * dt
+        vm.shells[i].pos.x = vm.shells[i].pos.x + vm.shells[i].vel.x * dt
+        vm.shells[i].pos.y = vm.shells[i].pos.y + vm.shells[i].vel.y * dt
+        vm.shells[i].pos.z = vm.shells[i].pos.z + vm.shells[i].vel.z * dt
+        vm.shells[i].rot.x = vm.shells[i].rot.x + vm.shells[i].rot_vel.x * dt
+        vm.shells[i].rot.y = vm.shells[i].rot.y + vm.shells[i].rot_vel.y * dt
+        vm.shells[i].rot.z = vm.shells[i].rot.z + vm.shells[i].rot_vel.z * dt
+    }
+}

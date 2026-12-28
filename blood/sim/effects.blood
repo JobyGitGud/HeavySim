@@ -1,0 +1,495 @@
+namespace hs_sim.effects
+
+pub const MAX_TRACERS: u64 = 48u64
+pub const MAX_SPARKS: u64 = 96u64
+pub const MAX_DECALS: u64 = 96u64
+pub const MAX_EXPLOSIONS: u64 = 12u64
+pub const BATCH_WINDOW_SEC: f64 = 0.55
+pub const DAMAGE_NUM_LIFETIME: f64 = 0.95
+pub const MAX_DAMAGE_NUMBERS: u64 = 40u64
+pub const DECAL_NORMAL_LIFT: f64 = 0.35
+pub const TRACER_TAIL_BRIGHTNESS: f64 = 0.25
+pub const TRACER_PEAK_OPACITY: f64 = 0.9
+
+pub struct TracerSlot {
+    pub active: bool
+    pub age: f64
+    pub max_age: f64
+    pub start: hs_sim.math3d.Vec3
+    pub end: hs_sim.math3d.Vec3
+    pub r: f64
+    pub g: f64
+    pub b: f64
+}
+
+pub fn TracerSlot.inactive() -> TracerSlot {
+    TracerSlot {
+        active: false,
+        age: 0.0,
+        max_age: 0.06,
+        start: hs_sim.math3d.Vec3.zero(),
+        end: hs_sim.math3d.Vec3.zero(),
+        r: 1.0,
+        g: 1.0,
+        b: 1.0,
+    }
+}
+
+pub struct SparkSlot {
+    pub active: bool
+    pub pos: hs_sim.math3d.Vec3
+    pub vel: hs_sim.math3d.Vec3
+    pub rot: hs_sim.math3d.Quat
+    pub r: f64
+    pub g: f64
+    pub b: f64
+    pub age: f64
+    pub max_age: f64
+    pub base_scale: f64
+    pub current_scale: f64
+    pub gravity_scale: f64
+}
+
+pub fn SparkSlot.inactive() -> SparkSlot {
+    SparkSlot {
+        active: false,
+        pos: hs_sim.math3d.Vec3.zero(),
+        vel: hs_sim.math3d.Vec3.zero(),
+        rot: hs_sim.math3d.Quat.identity(),
+        r: 1.0,
+        g: 1.0,
+        b: 1.0,
+        age: 0.0,
+        max_age: 0.22,
+        base_scale: 2.0,
+        current_scale: 0.0,
+        gravity_scale: 1.0,
+    }
+}
+
+pub struct ExplosionSlot {
+    pub active: bool
+    pub pos: hs_sim.math3d.Vec3
+    pub age: f64
+    pub max_age: f64
+    pub max_radius: f64
+    pub core_radius: f64
+    pub outer_radius: f64
+    pub ring_radius: f64
+    pub core_opacity: f64
+    pub outer_opacity: f64
+    pub ring_opacity: f64
+}
+
+pub fn ExplosionSlot.inactive() -> ExplosionSlot {
+    ExplosionSlot {
+        active: false,
+        pos: hs_sim.math3d.Vec3.zero(),
+        age: 0.0,
+        max_age: 0.34,
+        max_radius: 120.0,
+        core_radius: 6.0,
+        outer_radius: 9.0,
+        ring_radius: 10.0,
+        core_opacity: 0.0,
+        outer_opacity: 0.0,
+        ring_opacity: 0.0,
+    }
+}
+
+pub struct DecalSlot {
+    pub active: bool
+    pub variant: u8
+    pub pos: hs_sim.math3d.Vec3
+    pub normal: hs_sim.math3d.Vec3
+    pub rot: hs_sim.math3d.Quat
+    pub scale_x: f64
+    pub scale_y: f64
+}
+
+pub fn DecalSlot.inactive() -> DecalSlot {
+    DecalSlot {
+        active: false,
+        variant: 0u8,
+        pos: hs_sim.math3d.Vec3.zero(),
+        normal: hs_sim.math3d.Vec3 { x: 0.0, y: 1.0, z: 0.0 },
+        rot: hs_sim.math3d.Quat.identity(),
+        scale_x: 1.0,
+        scale_y: 1.0,
+    }
+}
+
+@derive(Copy)
+pub struct DamageNumberSlot {
+    pub id: u32
+    pub enemy_id: u32
+    pub amount: i64
+    pub world_pos: hs_sim.math3d.Vec3
+    pub age: f64
+    pub max_age: f64
+}
+
+pub struct CombatEffects {
+    pub tracers: Vec<TracerSlot>
+    pub tracer_cursor: u64
+    pub sparks: Vec<SparkSlot>
+    pub spark_cursor: u64
+    pub decals: Vec<DecalSlot>
+    pub decal_cursor: u64
+    pub decal_toggle: u64
+    pub explosions: Vec<ExplosionSlot>
+    pub explosion_cursor: u64
+    pub damage_numbers: Vec<DamageNumberSlot>
+    pub next_damage_id: u32
+}
+
+pub fn CombatEffects.new() -> CombatEffects {
+    let tracers = Vec.with_capacity<TracerSlot>(MAX_TRACERS)
+    for _i in 0..MAX_TRACERS { tracers.push(TracerSlot.inactive()) }
+    let sparks = Vec.with_capacity<SparkSlot>(MAX_SPARKS)
+    for _i in 0..MAX_SPARKS { sparks.push(SparkSlot.inactive()) }
+    let decals = Vec.with_capacity<DecalSlot>(MAX_DECALS)
+    for _i in 0..MAX_DECALS { decals.push(DecalSlot.inactive()) }
+    let explosions = Vec.with_capacity<ExplosionSlot>(MAX_EXPLOSIONS)
+    for _i in 0..MAX_EXPLOSIONS { explosions.push(ExplosionSlot.inactive()) }
+
+    CombatEffects {
+        tracers,
+        tracer_cursor: 0u64,
+        sparks,
+        spark_cursor: 0u64,
+        decals,
+        decal_cursor: 0u64,
+        decal_toggle: 0u64,
+        explosions,
+        explosion_cursor: 0u64,
+        damage_numbers: Vec.with_capacity<DamageNumberSlot>(MAX_DAMAGE_NUMBERS),
+        next_damage_id: 1u32,
+    }
+}
+
+pub fn CombatEffects.reset(mut fx: CombatEffects) {
+    for i in 0..fx.tracers.len() { fx.tracers[i].active = false }
+    for i in 0..fx.sparks.len() { fx.sparks[i].active = false }
+    for i in 0..fx.decals.len() { fx.decals[i].active = false }
+    for i in 0..fx.explosions.len() { fx.explosions[i].active = false }
+    fx.tracer_cursor = 0u64
+    fx.spark_cursor = 0u64
+    fx.decal_cursor = 0u64
+    fx.decal_toggle = 0u64
+    fx.explosion_cursor = 0u64
+    fx.damage_numbers.clear()
+}
+
+priv fn hex_to_rgb(hex: u32) -> (f64, f64, f64) {
+    let r = ((hex >> 16u32) & 0xffu32).to_f64() / 255.0
+    let g = ((hex >> 8u32) & 0xffu32).to_f64() / 255.0
+    let b = (hex & 0xffu32).to_f64() / 255.0
+    (r, g, b)
+}
+
+pub fn CombatEffects.add_tracer(
+    mut fx: CombatEffects,
+    start: hs_sim.math3d.Vec3,
+    end: hs_sim.math3d.Vec3,
+    mut rng: hs_sim.math3d.Prng
+) {
+    let diff = end.sub(start)
+    let total_len = diff.length()
+    if total_len < 4.0 {
+        return
+    }
+    let inv = 1.0 / total_len
+    let idx = fx.tracer_cursor
+    fx.tracer_cursor = (fx.tracer_cursor + 1u64) % MAX_TRACERS
+    let start_offset = hs_sim.math3d.min_f64(26.0, total_len * 0.25)
+    let col = hex_to_rgb(if rng.next_f64() > 0.35 { 0xffcb57u32 } else { 0xff9b32u32 })
+
+    fx.tracers[idx] = TracerSlot {
+        active: true,
+        age: 0.0,
+        max_age: 0.06,
+        start: start.add_scaled(diff, inv * start_offset),
+        end,
+        r: col.0,
+        g: col.1,
+        b: col.2,
+    }
+}
+
+priv fn spawn_spark(
+    mut fx: CombatEffects,
+    pos: hs_sim.math3d.Vec3,
+    vel: hs_sim.math3d.Vec3,
+    hex: u32,
+    max_age: f64,
+    base_scale: f64,
+    gravity_scale: f64,
+    mut rng: hs_sim.math3d.Prng
+) {
+    let idx = fx.spark_cursor
+    fx.spark_cursor = (fx.spark_cursor + 1u64) % MAX_SPARKS
+    let col = hex_to_rgb(hex)
+    let rot = hs_sim.math3d.Quat.from_euler_xyz(
+        rng.next_f64() * 6.28,
+        rng.next_f64() * 6.28,
+        rng.next_f64() * 6.28
+    )
+    fx.sparks[idx] = SparkSlot {
+        active: true,
+        pos,
+        vel,
+        rot,
+        r: col.0,
+        g: col.1,
+        b: col.2,
+        age: 0.0,
+        max_age,
+        base_scale,
+        current_scale: base_scale,
+        gravity_scale,
+    }
+}
+
+pub fn CombatEffects.add_impact(
+    mut fx: CombatEffects,
+    pos: hs_sim.math3d.Vec3,
+    is_enemy: bool,
+    surface_normal: Option<hs_sim.math3d.Vec3>,
+    mut rng: hs_sim.math3d.Prng
+) {
+    let count = if is_enemy { 4u64 } else { 5u64 }
+    for i in 0..count {
+        let speed = if is_enemy {
+            85.0 + rng.next_f64() * 125.0
+        } else {
+            70.0 + rng.next_f64() * 140.0
+        }
+        let theta = rng.next_f64() * hs_sim.math3d.TAU
+        let phi = (rng.next_f64() - 0.35) * std.f64.PI * 0.8
+        let cp = std.f64.cos(phi)
+        let vx = std.f64.cos(theta) * cp * speed
+        let vy = (std.f64.sin(phi) * 0.7 + 0.35) * speed
+        let vz = std.f64.sin(theta) * cp * speed
+
+        if !is_enemy {
+            if surface_normal is .Some(n) {
+                let dot = vx * n.x + vy * n.y + vz * n.z
+                if dot < 0.0 {
+                    vx = vx - 1.8 * dot * n.x
+                    vy = vy - 1.8 * dot * n.y
+                    vz = vz - 1.8 * dot * n.z
+                }
+                vx = vx + n.x * speed * 0.35
+                vy = vy + n.y * speed * 0.35
+                vz = vz + n.z * speed * 0.35
+            }
+        }
+
+        let hex = if is_enemy {
+            if i == 0u64 { 0xfff2a6u32 } else { 0xff9f38u32 }
+        } else {
+            if i < 2u64 { 0xffe484u32 } else { 0xcbc4b8u32 }
+        }
+        let max_age = if is_enemy {
+            0.14 + rng.next_f64() * 0.08
+        } else {
+            0.18 + rng.next_f64() * 0.12
+        }
+        let base_scale = if is_enemy {
+            2.2 + rng.next_f64() * 1.6
+        } else {
+            1.8 + rng.next_f64() * 1.8
+        }
+        let grav = if is_enemy { 0.45 } else { 0.9 }
+        spawn_spark(
+            mut fx,
+            pos,
+            hs_sim.math3d.Vec3 { x: vx, y: vy, z: vz },
+            hex,
+            max_age,
+            base_scale,
+            grav,
+            mut rng
+        )
+    }
+}
+
+pub fn CombatEffects.add_impact_decal(
+    mut fx: CombatEffects,
+    pos: hs_sim.math3d.Vec3,
+    normal: hs_sim.math3d.Vec3,
+    mut rng: hs_sim.math3d.Prng
+) {
+    let n_len = normal.length()
+    if n_len < 1e-4 {
+        return
+    }
+    let n = normal.scale(1.0 / n_len)
+    let lifted = pos.add_scaled(n, DECAL_NORMAL_LIFT)
+    let base_q = hs_sim.math3d.Quat.from_unit_z_to(n)
+    let roll_q = hs_sim.math3d.Quat.from_axis_angle(
+        hs_sim.math3d.Vec3 { x: 0.0, y: 0.0, z: 1.0 },
+        rng.next_f64() * hs_sim.math3d.TAU
+    )
+    let rot = base_q.mul(roll_q)
+    let diameter = 6.6 + rng.next_f64() * 2.8
+    let aspect = 0.88 + rng.next_f64() * 0.24
+    let variant: u8 = (fx.decal_toggle % 2u64).to_u8()
+    fx.decal_toggle = fx.decal_toggle + 1u64
+    let idx = fx.decal_cursor
+    fx.decal_cursor = (fx.decal_cursor + 1u64) % MAX_DECALS
+    fx.decals[idx] = DecalSlot {
+        active: true,
+        variant,
+        pos: lifted,
+        normal: n,
+        rot,
+        scale_x: diameter * aspect,
+        scale_y: diameter / aspect,
+    }
+}
+
+pub fn CombatEffects.add_explosion(
+    mut fx: CombatEffects,
+    pos: hs_sim.math3d.Vec3,
+    radius: f64,
+    mut rng: hs_sim.math3d.Prng
+) {
+    let idx = fx.explosion_cursor
+    fx.explosion_cursor = (fx.explosion_cursor + 1u64) % MAX_EXPLOSIONS
+    fx.explosions[idx] = ExplosionSlot {
+        active: true,
+        pos,
+        age: 0.0,
+        max_age: 0.34,
+        max_radius: hs_sim.math3d.max_f64(22.0, radius * 0.52),
+        core_radius: 6.0,
+        outer_radius: 9.0,
+        ring_radius: 10.0,
+        core_opacity: 0.48,
+        outer_opacity: 0.36,
+        ring_opacity: 0.32,
+    }
+
+    for i in 0..8u64 {
+        let speed = 160.0 + rng.next_f64() * 220.0
+        let a = rng.next_f64() * hs_sim.math3d.TAU
+        let elev = rng.next_f64() * 1.1
+        let ce = std.f64.cos(elev)
+        spawn_spark(
+            mut fx,
+            pos,
+            hs_sim.math3d.Vec3 {
+                x: std.f64.cos(a) * ce * speed,
+                y: std.f64.sin(elev) * speed + 70.0,
+                z: std.f64.sin(a) * ce * speed,
+            },
+            if i % 2u64 == 0u64 { 0xffb84du32 } else { 0xff5e1au32 },
+            0.25 + rng.next_f64() * 0.2,
+            3.2 + rng.next_f64() * 2.5,
+            0.65,
+            mut rng
+        )
+    }
+}
+
+pub fn CombatEffects.add_damage_number(
+    mut fx: CombatEffects,
+    enemy_id: u32,
+    amount: f64,
+    head_pos: hs_sim.math3d.Vec3,
+    batching: bool
+) {
+    let raw = std.f64.round(amount).to_i64()
+    let rounded = if raw < 1 { 1 } else { raw }
+
+    if batching && fx.damage_numbers.len() > 0u64 {
+        let i = fx.damage_numbers.len()
+        while i > 0u64 {
+            i = i - 1u64
+            if fx.damage_numbers[i].enemy_id == enemy_id && fx.damage_numbers[i].age <= BATCH_WINDOW_SEC {
+                fx.damage_numbers[i].amount = fx.damage_numbers[i].amount + rounded
+                fx.damage_numbers[i].age = hs_sim.math3d.min_f64(fx.damage_numbers[i].age, 0.14)
+                fx.damage_numbers[i].world_pos = head_pos
+                return
+            }
+        }
+    }
+
+    if fx.damage_numbers.len() >= MAX_DAMAGE_NUMBERS {
+        let trimmed = Vec.with_capacity<DamageNumberSlot>(MAX_DAMAGE_NUMBERS)
+        for j in 1..fx.damage_numbers.len() {
+            trimmed.push(fx.damage_numbers[j])
+        }
+        fx.damage_numbers = trimmed
+    }
+
+    let id = fx.next_damage_id
+    fx.next_damage_id = fx.next_damage_id + 1u32
+    fx.damage_numbers.push(DamageNumberSlot {
+        id,
+        enemy_id,
+        amount: rounded,
+        world_pos: head_pos,
+        age: 0.0,
+        max_age: DAMAGE_NUM_LIFETIME,
+    })
+}
+
+pub fn CombatEffects.update(mut fx: CombatEffects, dt: f64) {
+    let clamped_dt = hs_sim.math3d.min_f64(dt, 0.1)
+
+    for i in 0..fx.tracers.len() {
+        if !fx.tracers[i].active { continue }
+        fx.tracers[i].age = fx.tracers[i].age + clamped_dt
+        if fx.tracers[i].age >= fx.tracers[i].max_age {
+            fx.tracers[i].active = false
+        }
+    }
+
+    for i in 0..fx.sparks.len() {
+        if !fx.sparks[i].active { continue }
+        fx.sparks[i].age = fx.sparks[i].age + clamped_dt
+        if fx.sparks[i].age >= fx.sparks[i].max_age {
+            fx.sparks[i].active = false
+            continue
+        }
+        let t = fx.sparks[i].age / fx.sparks[i].max_age
+        fx.sparks[i].vel.y = fx.sparks[i].vel.y - 520.0 * fx.sparks[i].gravity_scale * clamped_dt
+        fx.sparks[i].pos.x = fx.sparks[i].pos.x + fx.sparks[i].vel.x * clamped_dt
+        fx.sparks[i].pos.y = fx.sparks[i].pos.y + fx.sparks[i].vel.y * clamped_dt
+        fx.sparks[i].pos.z = fx.sparks[i].pos.z + fx.sparks[i].vel.z * clamped_dt
+        fx.sparks[i].current_scale = fx.sparks[i].base_scale * (1.0 - t * t * 0.96)
+    }
+
+    for i in 0..fx.explosions.len() {
+        if !fx.explosions[i].active { continue }
+        fx.explosions[i].age = fx.explosions[i].age + clamped_dt
+        if fx.explosions[i].age >= fx.explosions[i].max_age {
+            fx.explosions[i].active = false
+        } else {
+            let t = fx.explosions[i].age / fx.explosions[i].max_age
+            let inv = 1.0 - t
+            let ease_out = 1.0 - inv * inv * inv
+            let max_r = fx.explosions[i].max_radius
+            fx.explosions[i].outer_radius = max_r * (0.2 + 0.8 * ease_out)
+            fx.explosions[i].core_radius = hs_sim.math3d.max_f64(1.0, max_r * (0.14 + 0.45 * ease_out) * (1.0 - t * 0.45))
+            fx.explosions[i].ring_radius = max_r * (0.25 + 1.05 * ease_out)
+            fx.explosions[i].outer_opacity = 0.36 * (1.0 - t) * (1.0 - t * 0.35)
+            fx.explosions[i].core_opacity = hs_sim.math3d.max_f64(0.0, 0.48 * (1.0 - t * 1.45))
+            fx.explosions[i].ring_opacity = 0.32 * (1.0 - t)
+        }
+    }
+
+    let kept_nums = Vec.with_capacity<DamageNumberSlot>(fx.damage_numbers.len())
+    for i in 0..fx.damage_numbers.len() {
+        let item = fx.damage_numbers[i]
+        item.age = item.age + clamped_dt
+        item.world_pos.y = item.world_pos.y + 28.0 * clamped_dt
+        if item.age < item.max_age {
+            kept_nums.push(item)
+        }
+    }
+    fx.damage_numbers = kept_nums
+}

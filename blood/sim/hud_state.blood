@@ -1,0 +1,482 @@
+namespace hs_sim.hud_state
+
+pub const IDLE_RENDER_INTERVAL_MS: f64 = 50.0
+pub const REFRESH_WINDOW_LEN: u64 = 30u64
+pub const REFRESH_MIN_SAMPLES: u64 = 12u64
+
+@derive(Copy, Eq)
+pub enum GameModeState {
+    Menu
+    Playing
+    Paused
+    GameOver
+}
+
+@derive(Copy, Eq)
+pub enum CrosshairStyle {
+    Cross
+    Dot
+    CircleDot
+    Tf2Classic
+}
+
+@derive(Copy, Eq)
+pub enum GraphicsQuality {
+    Fast
+    Balanced
+    High
+}
+
+@derive(Copy, Eq)
+pub enum RefreshRateSetting {
+    Auto
+    Hz(u32)
+}
+
+pub fn is_selectable_refresh_hz(hz: u32) -> bool {
+    hz == 60u32 || hz == 75u32 || hz == 120u32 || hz == 144u32 || hz == 165u32 || hz == 240u32 || hz == 360u32
+}
+
+pub fn snap_detected_refresh_rate(raw_hz: f64) -> u32 {
+    if !std.f64.is_finite(raw_hz) || raw_hz <= 0.0 {
+        return 60u32
+    }
+    let hz = hs_sim.math3d.clamp_f64(raw_hz, 24.0, 540.0)
+    let standards: [f64; 12] = [60.0, 75.0, 90.0, 100.0, 120.0, 144.0, 165.0, 180.0, 240.0, 300.0, 360.0, 480.0]
+    let nearest = standards[0u64]
+    let best_diff = std.f64.abs(nearest - hz)
+    for i in 1..12u64 {
+        let s = standards[i]
+        let diff = std.f64.abs(s - hz)
+        if diff < best_diff {
+            best_diff = diff
+            nearest = s
+        }
+    }
+    let tol = hs_sim.math3d.max_f64(4.0, nearest * 0.06)
+    if hz >= nearest - tol && hz <= nearest + tol {
+        std.f64.round(nearest).to_u32()
+    } else {
+        std.f64.round(hz).to_u32()
+    }
+}
+
+pub struct RefreshRateDetector {
+    pub intervals: Vec<f64>
+    pub count: u64
+    pub cursor: u64
+    pub detected_hz: u32
+}
+
+pub fn RefreshRateDetector.new() -> RefreshRateDetector {
+    let intervals = Vec.with_capacity<f64>(REFRESH_WINDOW_LEN)
+    for _i in 0..REFRESH_WINDOW_LEN {
+        intervals.push(1e30)
+    }
+    RefreshRateDetector {
+        intervals,
+        count: 0u64,
+        cursor: 0u64,
+        detected_hz: 60u32,
+    }
+}
+
+pub fn RefreshRateDetector.reset(mut det: RefreshRateDetector) {
+    for i in 0..det.intervals.len() {
+        det.intervals[i] = 1e30
+    }
+    det.count = 0u64
+    det.cursor = 0u64
+    det.detected_hz = 60u32
+}
+
+pub fn RefreshRateDetector.has_detection(det: RefreshRateDetector) -> bool {
+    det.count >= REFRESH_MIN_SAMPLES
+}
+
+pub fn RefreshRateDetector.sample(mut det: RefreshRateDetector, delta_ms: f64) -> u32 {
+    if !std.f64.is_finite(delta_ms) || !(delta_ms > 1.5 && delta_ms <= 100.0) {
+        return det.detected_hz
+    }
+    det.intervals[det.cursor] = delta_ms
+    det.cursor = (det.cursor + 1u64) % REFRESH_WINDOW_LEN
+    if det.count < REFRESH_WINDOW_LEN {
+        det.count = det.count + 1u64
+    }
+    if det.count >= REFRESH_MIN_SAMPLES {
+        let sorted = Vec.with_capacity<f64>(det.count)
+        for i in 0..det.count {
+            sorted.push(det.intervals[i])
+        }
+        for i in 1..sorted.len() {
+            let key = sorted[i]
+            let j = i
+            while j > 0u64 && sorted[j - 1u64] > key {
+                sorted[j] = sorted[j - 1u64]
+                j = j - 1u64
+            }
+            sorted[j] = key
+        }
+        let middle = det.count / 2u64
+        let prev = (det.count - 1u64) / 2u64
+        let median = (sorted[middle] + sorted[prev]) * 0.5
+        det.detected_hz = snap_detected_refresh_rate(1000.0 / median)
+    }
+    det.detected_hz
+}
+
+@derive(Copy)
+pub struct FramePacer {
+    pub next_due_ms: Option<f64>
+}
+
+pub fn FramePacer.new() -> FramePacer {
+    FramePacer { next_due_ms: .None }
+}
+
+pub fn FramePacer.reset(mut pacer: FramePacer) {
+    pacer.next_due_ms = .None
+}
+
+pub fn FramePacer.should_render(mut pacer: FramePacer, now_ms: f64, target: RefreshRateSetting) -> bool {
+    match target {
+        RefreshRateSetting.Auto => {
+            pacer.reset()
+            true
+        }
+        RefreshRateSetting.Hz(hz) => {
+            let safe_hz = if hz == 0u32 { 60u32 } else { hz }
+            let interval_ms = 1000.0 / safe_hz.to_f64()
+            let due = match pacer.next_due_ms {
+                .Some(d) => d,
+                .None => now_ms,
+            }
+            let lead = hs_sim.math3d.min_f64(1.5, interval_ms * 0.12)
+            if now_ms + lead < due {
+                return false
+            }
+            let next_due = due + interval_ms
+            if next_due <= now_ms {
+                pacer.next_due_ms = .Some(now_ms + interval_ms)
+            } else {
+                pacer.next_due_ms = .Some(next_due)
+            }
+            true
+        }
+    }
+}
+
+pub fn compute_fps_status_level(fps: f64, target_hz: u32) -> u8 {
+    if fps <= 0.0 {
+        return 0u8
+    }
+    let thz = target_hz.to_f64()
+    if fps < hs_sim.math3d.min_f64(30.0, thz * 0.5) {
+        return 2u8
+    }
+    if fps < hs_sim.math3d.min_f64(55.0, thz * 0.9) {
+        1u8
+    } else {
+        0u8
+    }
+}
+
+pub fn effective_refresh_cap_hz(setting: RefreshRateSetting, detected_hz: u32) -> u32 {
+    match setting {
+        RefreshRateSetting.Auto => detected_hz,
+        RefreshRateSetting.Hz(hz) => if hz < detected_hz { hz } else { detected_hz },
+    }
+}
+
+pub fn parse_refresh_rate(raw: str, fallback: RefreshRateSetting) -> RefreshRateSetting {
+    let trimmed = raw.trim()
+    if trimmed == "auto" || trimmed == "AUTO" || trimmed == "Auto" {
+        return RefreshRateSetting.Auto
+    }
+    let n = trimmed.len()
+    if n == 0u64 || n > 4u64 {
+        return fallback
+    }
+    let acc: u32 = 0u32
+    for i in 0..n {
+        let b = trimmed.byte(i)
+        if b < 48u8 || b > 57u8 {
+            return fallback
+        }
+        acc = acc * 10u32 + (b - 48u8).to_u32()
+    }
+    if is_selectable_refresh_hz(acc) {
+        RefreshRateSetting.Hz(acc)
+    } else {
+        fallback
+    }
+}
+
+pub struct GameSettings {
+    pub sensitivity: f64
+    pub m_yaw: f64
+    pub mouse_dpi: u32
+    pub fov_desired: u32
+    pub viewmodel_fov: u32
+    pub draw_viewmodel: bool
+    pub master_volume: f64
+    pub minigun_volume: f64
+    pub hitsound_enabled: bool
+    pub hitsound_volume: f64
+    pub death_sound_enabled: bool
+    pub death_sound_volume: f64
+    pub crosshair_style: CrosshairStyle
+    pub crosshair_color: str
+    pub crosshair_size: f64
+    pub show_hitmarker: bool
+    pub combat_text_batching: bool
+    pub screen_shake: bool
+    pub graphics_quality: GraphicsQuality
+    pub refresh_rate: RefreshRateSetting
+}
+
+pub fn GameSettings.default() -> GameSettings {
+    GameSettings {
+        sensitivity: hs_sim.tf2.DEFAULT_SENSITIVITY,
+        m_yaw: hs_sim.tf2.M_YAW,
+        mouse_dpi: 800u32,
+        fov_desired: 90u32,
+        viewmodel_fov: 70u32,
+        draw_viewmodel: true,
+        master_volume: 0.35,
+        minigun_volume: 0.35,
+        hitsound_enabled: true,
+        hitsound_volume: 0.45,
+        death_sound_enabled: true,
+        death_sound_volume: 0.6,
+        crosshair_style: CrosshairStyle.Tf2Classic,
+        crosshair_color: "#5dff7b",
+        crosshair_size: 1.0,
+        show_hitmarker: true,
+        combat_text_batching: true,
+        screen_shake: true,
+        graphics_quality: GraphicsQuality.Balanced,
+        refresh_rate: RefreshRateSetting.Auto,
+    }
+}
+
+priv fn is_hex_digit(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 70u8) || (b >= 97u8 && b <= 102u8)
+}
+
+priv fn sanitize_crosshair_color(raw: str) -> str {
+    let trimmed = raw.trim()
+    let n = trimmed.len()
+    if n == 4u64 || n == 5u64 || n == 7u64 || n == 9u64 {
+        if trimmed.byte(0u64) == 35u8 {
+            let ok = for i in 1..n {
+                if !is_hex_digit(trimmed.byte(i)) {
+                    break false
+                }
+            } else {
+                true
+            }
+            if ok {
+                return trimmed
+            }
+        }
+    }
+    "#5dff7b"
+}
+
+priv fn sanitize_f64(val: f64, fallback: f64, lo: f64, hi: f64) -> f64 {
+    if !std.f64.is_finite(val) {
+        return hs_sim.math3d.clamp_f64(fallback, lo, hi)
+    }
+    hs_sim.math3d.clamp_f64(val, lo, hi)
+}
+
+pub fn sanitize_settings(raw: GameSettings) -> GameSettings {
+    let def = GameSettings.default()
+    let clean_rr = match raw.refresh_rate {
+        RefreshRateSetting.Auto => RefreshRateSetting.Auto,
+        RefreshRateSetting.Hz(hz) => {
+            if is_selectable_refresh_hz(hz) { RefreshRateSetting.Hz(hz) } else { RefreshRateSetting.Auto }
+        }
+    }
+    let dpi_clamped = if raw.mouse_dpi < 100u32 {
+        100u32
+    } else if raw.mouse_dpi > 12800u32 {
+        12800u32
+    } else {
+        raw.mouse_dpi
+    }
+    let fov_clamped = if raw.fov_desired < 70u32 {
+        70u32
+    } else if raw.fov_desired > 90u32 {
+        90u32
+    } else {
+        raw.fov_desired
+    }
+    let vm_fov_clamped = if raw.viewmodel_fov < 54u32 {
+        54u32
+    } else if raw.viewmodel_fov > 90u32 {
+        90u32
+    } else {
+        raw.viewmodel_fov
+    }
+
+    GameSettings {
+        sensitivity: hs_sim.math3d.round_2dp(sanitize_f64(raw.sensitivity, def.sensitivity, 0.05, 30.0)),
+        m_yaw: hs_sim.math3d.round_4dp(sanitize_f64(raw.m_yaw, def.m_yaw, 0.005, 0.1)),
+        mouse_dpi: dpi_clamped,
+        fov_desired: fov_clamped,
+        viewmodel_fov: vm_fov_clamped,
+        draw_viewmodel: raw.draw_viewmodel,
+        master_volume: hs_sim.math3d.round_2dp(sanitize_f64(raw.master_volume, def.master_volume, 0.0, 1.0)),
+        minigun_volume: hs_sim.math3d.round_2dp(sanitize_f64(raw.minigun_volume, def.minigun_volume, 0.0, 1.0)),
+        hitsound_enabled: raw.hitsound_enabled,
+        hitsound_volume: hs_sim.math3d.round_2dp(sanitize_f64(raw.hitsound_volume, def.hitsound_volume, 0.0, 1.0)),
+        death_sound_enabled: raw.death_sound_enabled,
+        death_sound_volume: hs_sim.math3d.round_2dp(sanitize_f64(raw.death_sound_volume, def.death_sound_volume, 0.0, 1.0)),
+        crosshair_style: raw.crosshair_style,
+        crosshair_color: sanitize_crosshair_color(raw.crosshair_color),
+        crosshair_size: hs_sim.math3d.round_2dp(sanitize_f64(raw.crosshair_size, def.crosshair_size, 0.6, 2.0)),
+        show_hitmarker: raw.show_hitmarker,
+        combat_text_batching: raw.combat_text_batching,
+        screen_shake: raw.screen_shake,
+        graphics_quality: raw.graphics_quality,
+        refresh_rate: clean_rr,
+    }
+}
+
+pub struct KillfeedEntry {
+    pub id: u32
+    pub killer: str
+    pub victim: str
+    pub weapon: str
+    pub timestamp: f64
+}
+
+@derive(Copy)
+pub struct DamageIndicator {
+    pub id: u32
+    pub angle_rad: f64
+    pub age: f64
+    pub max_age: f64
+    pub intensity: f64
+}
+
+@derive(Copy)
+pub struct WaveCheckpoint {
+    pub wave: u64
+    pub elapsed_sec: f64
+    pub kills: u64
+    pub damage: i64
+    pub shots_fired: u64
+    pub shots_hit: u64
+}
+
+@derive(Copy, Eq)
+pub enum AudioEventKind {
+    HitSound
+    KillSound
+    HealTick
+    MedkitPickup
+    PlayerHurt
+    EnemyPain
+    EnemyDeath
+    EnemyWeapon
+    Explosion
+    WaveStart
+    WaveClear
+    MinigunState
+}
+
+@derive(Copy)
+pub struct AudioEvent {
+    pub kind: AudioEventKind
+    pub value: f64
+    pub distance: f64
+    pub class_id: hs_sim.enemies.EnemyClassId
+    pub weapon_slot: hs_sim.enemies.EnemyWeaponSlot
+    pub minigun_state: hs_sim.minigun.MinigunState
+    pub wave: u64
+}
+
+pub struct HudState {
+    pub mode: GameModeState
+    pub hp: i64
+    pub max_hp: i64
+    pub overheal_cap: i64
+    pub heal_flash: f64
+    pub minigun_state: hs_sim.minigun.MinigunState
+    pub spin_progress: f64
+    pub ramp_progress: f64
+    pub speed_hu: i64
+    pub is_crouching: bool
+    pub is_grounded: bool
+    pub wave: u64
+    pub wave_phase: hs_sim.enemies.WavePhase
+    pub wave_intermission_sec: f64
+    pub enemies_remaining: u64
+    pub enemies_alive: u64
+    pub kills: u64
+    pub killstreak: u64
+    pub best_streak: u64
+    pub score: i64
+    pub total_damage: i64
+    pub shots_fired: u64
+    pub shots_hit: u64
+    pub accuracy_pct: f64
+    pub recent_dps: i64
+    pub raw_input_active: bool
+    pub fps: i64
+    pub detected_refresh_hz: u32
+    pub target_refresh_hz: u32
+    pub pointer_locked: bool
+    pub hitmarker_alpha: f64
+    pub killmarker_alpha: f64
+    pub killfeed: Vec<KillfeedEntry>
+    pub damage_indicators: Vec<DamageIndicator>
+}
+
+pub struct PlayerView {
+    pub pos: hs_sim.math3d.Vec3
+    pub prev_pos: hs_sim.math3d.Vec3
+    pub eye_pos: hs_sim.math3d.Vec3
+    pub yaw: f64
+    pub pitch: f64
+    pub shake_pitch: f64
+    pub shake_yaw: f64
+    pub shake_roll: f64
+    pub vertical_fov_deg: f64
+    pub viewmodel_vertical_fov_deg: f64
+    pub draw_viewmodel: bool
+    pub is_crouching: bool
+    pub is_grounded: bool
+    pub speed_hu: f64
+}
+
+pub struct RenderSnapshot {
+    pub mode: GameModeState
+    pub alpha: f64
+    pub elapsed_sec: f64
+    pub should_render_frame: bool
+    pub player_view: PlayerView
+    pub viewmodel_pos: hs_sim.math3d.Vec3
+    pub viewmodel_rot: hs_sim.math3d.Vec3
+    pub barrel_angle: f64
+    pub fire_heat: f64
+    pub heat_emissive: f64
+    pub muzzle_flash_alpha: f64
+    pub muzzle_flash_rot_z: f64
+    pub muzzle_flash_scale: f64
+    pub flash_tongue_scale_z: f64
+    pub shells: Vec<hs_sim.minigun.ShellSlot>
+    pub enemies: Vec<hs_sim.enemies.EnemyRenderSlot>
+    pub projectiles: Vec<hs_sim.projectiles.ProjectileSlot>
+    pub tracers: Vec<hs_sim.effects.TracerSlot>
+    pub sparks: Vec<hs_sim.effects.SparkSlot>
+    pub explosions: Vec<hs_sim.effects.ExplosionSlot>
+    pub decals: Vec<hs_sim.effects.DecalSlot>
+    pub heal_beams: Vec<hs_sim.enemies.HealBeamSlot>
+    pub medkits: Vec<hs_sim.arena.MedkitSlot>
+    pub damage_numbers: Vec<hs_sim.effects.DamageNumberSlot>
+    pub cp_emblem_intensity: f64
+}

@@ -1,0 +1,272 @@
+namespace hs_sim.math3d
+
+pub const TAU: f64 = 6.283185307179586
+pub const DEG_TO_RAD: f64 = 0.017453292519943295
+
+pub fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+pub fn min_f64(a: f64, b: f64) -> f64 {
+    if a < b { a } else { b }
+}
+
+pub fn max_f64(a: f64, b: f64) -> f64 {
+    if a > b { a } else { b }
+}
+
+pub fn lerp_f64(a: f64, b: f64, t: f64) -> f64 {
+    a + (b - a) * t
+}
+
+pub fn wrap_yaw(yaw: f64) -> f64 {
+    let y = yaw
+    while y > std.f64.PI {
+        y = y - TAU
+    }
+    while y < -std.f64.PI {
+        y = y + TAU
+    }
+    y
+}
+
+pub fn angle_delta(from: f64, to: f64) -> f64 {
+    wrap_yaw(to - from)
+}
+
+pub fn round_f64_to_i64(x: f64) -> i64 {
+    if !std.f64.is_finite(x) {
+        return 0
+    }
+    std.f64.round(x).to_i64()
+}
+
+pub fn round_2dp(x: f64) -> f64 {
+    std.f64.round(x * 100.0) / 100.0
+}
+
+pub fn round_1dp(x: f64) -> f64 {
+    std.f64.round(x * 10.0) / 10.0
+}
+
+pub fn round_4dp(x: f64) -> f64 {
+    std.f64.round(x * 10000.0) / 10000.0
+}
+
+@derive(Copy, Eq)
+pub struct Vec3 {
+    pub x: f64
+    pub y: f64
+    pub z: f64
+}
+
+pub fn Vec3.zero() -> Vec3 {
+    Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+}
+
+pub fn Vec3.new(x: f64, y: f64, z: f64) -> Vec3 {
+    Vec3 { x, y, z }
+}
+
+pub fn Vec3.add(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
+}
+
+pub fn Vec3.sub(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+}
+
+pub fn Vec3.scale(v: Vec3, s: f64) -> Vec3 {
+    Vec3 { x: v.x * s, y: v.y * s, z: v.z * s }
+}
+
+pub fn Vec3.add_scaled(a: Vec3, b: Vec3, s: f64) -> Vec3 {
+    Vec3 { x: a.x + b.x * s, y: a.y + b.y * s, z: a.z + b.z * s }
+}
+
+pub fn Vec3.dot(a: Vec3, b: Vec3) -> f64 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+pub fn Vec3.cross(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 {
+        x: a.y * b.z - a.z * b.y,
+        y: a.z * b.x - a.x * b.z,
+        z: a.x * b.y - a.y * b.x,
+    }
+}
+
+pub fn Vec3.length_sq(v: Vec3) -> f64 {
+    v.x * v.x + v.y * v.y + v.z * v.z
+}
+
+pub fn Vec3.length(v: Vec3) -> f64 {
+    std.f64.sqrt(v.length_sq())
+}
+
+pub fn Vec3.horiz_length(v: Vec3) -> f64 {
+    std.f64.hypot(v.x, v.z)
+}
+
+pub fn Vec3.distance_to(a: Vec3, b: Vec3) -> f64 {
+    a.sub(b).length()
+}
+
+pub fn Vec3.normalize(v: Vec3) -> Vec3 {
+    let len = v.length()
+    if len > 1e-12 {
+        Vec3 { x: v.x / len, y: v.y / len, z: v.z / len }
+    } else {
+        Vec3.zero()
+    }
+}
+
+pub fn Vec3.lerp(a: Vec3, b: Vec3, t: f64) -> Vec3 {
+    Vec3 {
+        x: a.x + (b.x - a.x) * t,
+        y: a.y + (b.y - a.y) * t,
+        z: a.z + (b.z - a.z) * t,
+    }
+}
+
+pub struct Basis3 {
+    pub forward: Vec3
+    pub right: Vec3
+    pub up: Vec3
+}
+
+pub fn euler_yxz_basis(pitch: f64, yaw: f64) -> Basis3 {
+    let sp = std.f64.sin(pitch)
+    let cp = std.f64.cos(pitch)
+    let sy = std.f64.sin(yaw)
+    let cy = std.f64.cos(yaw)
+    let forward = Vec3 {
+        x: -sy * cp,
+        y: sp,
+        z: -cy * cp,
+    }
+    let right = Vec3 {
+        x: cy,
+        y: 0.0,
+        z: -sy,
+    }
+    let up = Vec3 {
+        x: sy * sp,
+        y: cp,
+        z: cy * sp,
+    }
+    Basis3 { forward, right, up }
+}
+
+@derive(Copy, Eq)
+pub struct Quat {
+    pub x: f64
+    pub y: f64
+    pub z: f64
+    pub w: f64
+}
+
+pub fn Quat.identity() -> Quat {
+    Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+}
+
+pub fn Quat.from_euler_xyz(rx: f64, ry: f64, rz: f64) -> Quat {
+    let c1 = std.f64.cos(rx * 0.5)
+    let c2 = std.f64.cos(ry * 0.5)
+    let c3 = std.f64.cos(rz * 0.5)
+    let s1 = std.f64.sin(rx * 0.5)
+    let s2 = std.f64.sin(ry * 0.5)
+    let s3 = std.f64.sin(rz * 0.5)
+    Quat {
+        x: s1 * c2 * c3 + c1 * s2 * s3,
+        y: c1 * s2 * c3 - s1 * c2 * s3,
+        z: c1 * c2 * s3 + s1 * s2 * c3,
+        w: c1 * c2 * c3 - s1 * s2 * s3,
+    }
+}
+
+pub fn Quat.mul(a: Quat, b: Quat) -> Quat {
+    Quat {
+        x: a.x * b.w + a.w * b.x + a.y * b.z - a.z * b.y,
+        y: a.y * b.w + a.w * b.y + a.z * b.x - a.x * b.z,
+        z: a.z * b.w + a.w * b.z + a.x * b.y - a.y * b.x,
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+    }
+}
+
+pub fn Quat.from_axis_angle(axis: Vec3, angle: f64) -> Quat {
+    let half = angle * 0.5
+    let s = std.f64.sin(half)
+    Quat {
+        x: axis.x * s,
+        y: axis.y * s,
+        z: axis.z * s,
+        w: std.f64.cos(half),
+    }
+}
+
+pub fn Quat.from_unit_z_to(normal: Vec3) -> Quat {
+    if normal.z < -0.999 {
+        return Quat { x: 0.0, y: 1.0, z: 0.0, w: 0.0 }
+    }
+    let w = 1.0 + normal.z
+    let x = -normal.y
+    let y = normal.x
+    let len = std.f64.sqrt(x * x + y * y + w * w)
+    if len > 1e-12 {
+        Quat { x: x / len, y: y / len, z: 0.0, w: w / len }
+    } else {
+        Quat.identity()
+    }
+}
+
+@derive(Copy, Eq)
+pub struct Prng {
+    pub state: u64
+}
+
+pub fn Prng.new(seed: u64) -> Prng {
+    let s = if seed == 0u64 { 0x9e3779b97f4a7c15u64 } else { seed }
+    Prng { state: s }
+}
+
+pub fn Prng.next_u64(mut rng: Prng) -> u64 {
+    rng.state = rng.state.wrapping_add(0x9e3779b97f4a7c15u64)
+    let z = rng.state
+    z = (z ^ (z >> 30u64)).wrapping_mul(0xbf58476d1ce4e5b9u64)
+    z = (z ^ (z >> 27u64)).wrapping_mul(0x94d049bb133111ebu64)
+    z ^ (z >> 31u64)
+}
+
+pub fn Prng.next_f64(mut rng: Prng) -> f64 {
+    let bits = rng.next_u64() >> 11u64
+    bits.to_f64() / 9007199254740992.0
+}
+
+pub fn Prng.next_range(mut rng: Prng, lo: f64, hi: f64) -> f64 {
+    lo + rng.next_f64() * (hi - lo)
+}
+
+pub fn Prng.next_u64_bound(mut rng: Prng, bound: u64) -> u64 {
+    if bound <= 1u64 {
+        return 0u64
+    }
+    rng.next_u64() % bound
+}
+
+pub fn hash_1d(n: i64) -> f64 {
+    let u = n.to_u32()
+    let x = u.wrapping_mul(374761393u32)
+    x = (x ^ (x >> 13u32)).wrapping_mul(1274126177u32)
+    let h = x ^ (x >> 16u32)
+    (h.to_f64() / 2147483648.0) - 1.0
+}
+
+pub fn smooth_noise_1d(t: f64, seed: i64) -> f64 {
+    let i = std.f64.floor(t).to_i64()
+    let f = t - i.to_f64()
+    let u = f * f * (3.0 - 2.0 * f)
+    let a = hash_1d(i + seed * 1013)
+    let b = hash_1d(i + 1 + seed * 1013)
+    a + (b - a) * u
+}

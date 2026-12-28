@@ -1,0 +1,303 @@
+namespace hs_sim.projectiles
+
+@derive(Copy, Eq)
+pub enum ProjectileKind {
+    Rocket
+    Pipe
+    Sticky
+    Flame
+    Pellet
+    Bullet
+    Pistol
+    Syringe
+}
+
+@derive(Copy)
+pub struct PlayerDamageEvent {
+    pub amount: f64
+    pub source_pos: hs_sim.math3d.Vec3
+    pub attacker_class: u8
+}
+
+@derive(Copy)
+pub struct ExplosionTrigger {
+    pub pos: hs_sim.math3d.Vec3
+    pub radius: f64
+    pub dist_to_player: f64
+}
+
+pub struct ProjectileSlot {
+    pub id: u32
+    pub kind: ProjectileKind
+    pub pos: hs_sim.math3d.Vec3
+    pub prev_pos: hs_sim.math3d.Vec3
+    pub vel: hs_sim.math3d.Vec3
+    pub rot_x: f64
+    pub rot_z: f64
+    pub age: f64
+    pub max_age: f64
+    pub gravity: f64
+    pub splash_radius: f64
+    pub direct_damage: f64
+    pub splash_damage: f64
+    pub bounces_left: i32
+    pub stuck: bool
+    pub arm_time: f64
+    pub scale: f64
+    pub opacity: f64
+    pub attacker_class: u8
+    pub radius: f64
+}
+
+pub struct ProjectileStepEvents {
+    pub damage_events: Vec<PlayerDamageEvent>
+    pub explosions: Vec<ExplosionTrigger>
+}
+
+pub fn ProjectileStepEvents.new() -> ProjectileStepEvents {
+    ProjectileStepEvents {
+        damage_events: Vec.new<PlayerDamageEvent>(),
+        explosions: Vec.new<ExplosionTrigger>(),
+    }
+}
+
+pub struct ProjectileWorld {
+    pub items: Vec<ProjectileSlot>
+    priv next_id: u32
+}
+
+pub fn ProjectileWorld.new() -> ProjectileWorld {
+    ProjectileWorld {
+        items: Vec.with_capacity<ProjectileSlot>(64u64),
+        next_id: 1u32,
+    }
+}
+
+pub fn ProjectileWorld.reset(mut w: ProjectileWorld) {
+    w.items.clear()
+    w.next_id = 1u32
+}
+
+pub fn ProjectileWorld.capture_prev(mut w: ProjectileWorld) {
+    for i in 0..w.items.len() {
+        w.items[i].prev_pos = w.items[i].pos
+    }
+}
+
+pub fn ProjectileWorld.spawn(
+    mut w: ProjectileWorld,
+    kind: ProjectileKind,
+    pos: hs_sim.math3d.Vec3,
+    vel: hs_sim.math3d.Vec3,
+    gravity: f64,
+    splash_radius: f64,
+    direct_damage: f64,
+    splash_damage: f64,
+    bounces_left: i32,
+    attacker_class: u8
+) {
+    let max_age = match kind {
+        ProjectileKind.Rocket => 3.6,
+        ProjectileKind.Pipe => 1.7,
+        ProjectileKind.Sticky => 3.4,
+        ProjectileKind.Flame => 0.44,
+        ProjectileKind.Pellet => 0.7,
+        ProjectileKind.Pistol => 0.75,
+        ProjectileKind.Syringe => 1.3,
+        ProjectileKind.Bullet => 0.8,
+    }
+    let radius = match kind {
+        ProjectileKind.Rocket => 5.5,
+        ProjectileKind.Pipe => 5.0,
+        ProjectileKind.Sticky => 5.0,
+        ProjectileKind.Flame => 12.0,
+        ProjectileKind.Pellet => 3.5,
+        ProjectileKind.Pistol => 3.0,
+        ProjectileKind.Syringe => 3.2,
+        ProjectileKind.Bullet => 3.5,
+    }
+    let id = w.next_id
+    w.next_id = w.next_id + 1u32
+    w.items.push(ProjectileSlot {
+        id,
+        kind,
+        pos,
+        prev_pos: pos,
+        vel,
+        rot_x: 0.0,
+        rot_z: 0.0,
+        age: 0.0,
+        max_age,
+        gravity,
+        splash_radius,
+        direct_damage,
+        splash_damage,
+        bounces_left,
+        stuck: false,
+        arm_time: if kind == ProjectileKind.Sticky { 0.7 } else { 0.0 },
+        scale: if kind == ProjectileKind.Flame { 0.65 } else { 1.0 },
+        opacity: if kind == ProjectileKind.Flame { 0.78 } else { 1.0 },
+        attacker_class,
+        radius,
+    })
+}
+
+priv fn detonate_projectile(
+    p: ProjectileSlot,
+    pos: hs_sim.math3d.Vec3,
+    player_feet: hs_sim.math3d.Vec3,
+    player_center_y: f64,
+    is_direct_hit: bool,
+    mut events: ProjectileStepEvents
+) {
+    let dx = player_feet.x - pos.x
+    let dy = player_center_y - pos.y
+    let dz = player_feet.z - pos.z
+    let dist_to_player = std.f64.sqrt(dx * dx + dy * dy + dz * dz)
+
+    events.explosions.push(ExplosionTrigger {
+        pos,
+        radius: p.splash_radius,
+        dist_to_player,
+    })
+
+    if is_direct_hit {
+        events.damage_events.push(PlayerDamageEvent {
+            amount: p.direct_damage,
+            source_pos: pos,
+            attacker_class: p.attacker_class,
+        })
+    } else if dist_to_player < p.splash_radius && p.splash_radius > 0.0 {
+        let falloff = 1.0 - dist_to_player / p.splash_radius
+        let dmg = std.f64.round(p.splash_damage * (0.45 + 0.55 * falloff))
+        if dmg > 0.0 {
+            events.damage_events.push(PlayerDamageEvent {
+                amount: dmg,
+                source_pos: pos,
+                attacker_class: p.attacker_class,
+            })
+        }
+    }
+}
+
+pub fn ProjectileWorld.update(
+    mut w: ProjectileWorld,
+    dt: f64,
+    player_feet: hs_sim.math3d.Vec3,
+    boxes: [hs_sim.arena.BoxCollider],
+    ramps: [hs_sim.arena.RampCollider],
+    mut events: ProjectileStepEvents
+) {
+    let player_center_y = player_feet.y + 40.0
+    let kept = Vec.with_capacity<ProjectileSlot>(w.items.len())
+
+    for p in move std.mem.take(mut w.items) {
+        p.age = p.age + dt
+
+        if p.age >= p.max_age {
+            if p.kind is .Pipe | .Sticky {
+                detonate_projectile(p, p.pos, player_feet, player_center_y, false, mut events)
+            }
+            continue
+        }
+
+        if p.kind == ProjectileKind.Sticky && p.stuck {
+            p.scale = 1.0 + std.f64.sin(p.age * 14.0) * 0.14
+            if p.age >= p.arm_time {
+                let dx = player_feet.x - p.pos.x
+                let dy = player_center_y - p.pos.y
+                let dz = player_feet.z - p.pos.z
+                if dx * dx + dy * dy + dz * dz <= p.splash_radius * p.splash_radius * 0.85 {
+                    detonate_projectile(p, p.pos, player_feet, player_center_y, false, mut events)
+                    continue
+                }
+            }
+            kept.push(move p)
+            continue
+        }
+
+        if p.gravity != 0.0 {
+            p.vel.y = p.vel.y - p.gravity * dt
+        }
+
+        let speed = p.vel.length()
+        let step_dist = speed * dt
+        if step_dist < 1e-4 {
+            kept.push(move p)
+            continue
+        }
+        let dir = p.vel.scale(1.0 / speed)
+
+        let hit_player_t = hs_sim.arena.raycast_cylinder(
+            p.pos,
+            dir,
+            step_dist,
+            player_feet,
+            22.0 + p.radius,
+            78.0
+        )
+        let world_hit = hs_sim.arena.raycast_world(
+            p.pos,
+            dir,
+            step_dist + p.radius * 0.5,
+            boxes,
+            ramps,
+            true
+        )
+
+        let direct_hit: Option<f64> = match (hit_player_t, world_hit) {
+            (.Some(pt), .Some(wh)) => if pt <= wh.dist { .Some(pt) } else { .None },
+            (.Some(pt), .None) => .Some(pt),
+            _ => .None,
+        }
+
+        if direct_hit is .Some(pt) {
+            let hit_pos = p.pos.add_scaled(dir, pt)
+            if p.splash_radius > 0.0 {
+                detonate_projectile(p, hit_pos, player_feet, player_center_y, true, mut events)
+            } else {
+                events.damage_events.push(PlayerDamageEvent {
+                    amount: p.direct_damage,
+                    source_pos: hit_pos,
+                    attacker_class: p.attacker_class,
+                })
+            }
+            continue
+        }
+
+        if world_hit is .Some(wh) {
+            if p.kind == ProjectileKind.Sticky {
+                p.stuck = true
+                p.pos = wh.point.add_scaled(wh.normal, 4.2)
+                p.vel = hs_sim.math3d.Vec3.zero()
+                kept.push(move p)
+                continue
+            }
+            if p.kind == ProjectileKind.Pipe && p.bounces_left > 0 {
+                p.bounces_left = p.bounces_left - 1
+                p.pos = wh.point.add_scaled(wh.normal, 4.5)
+                let vn = p.vel.dot(wh.normal)
+                p.vel = p.vel.add_scaled(wh.normal, -1.55 * vn).scale(0.76)
+                kept.push(move p)
+                continue
+            }
+            if p.splash_radius > 0.0 {
+                detonate_projectile(p, wh.point, player_feet, player_center_y, false, mut events)
+            }
+            continue
+        }
+
+        p.pos = p.pos.add_scaled(p.vel, dt)
+        if p.kind == ProjectileKind.Pipe {
+            p.rot_x = p.rot_x + 12.0 * dt
+            p.rot_z = p.rot_z + 7.0 * dt
+        } else if p.kind == ProjectileKind.Flame {
+            let t = p.age / p.max_age
+            p.scale = 0.65 + t * 1.6
+            p.opacity = 0.78 * (1.0 - t)
+        }
+        kept.push(move p)
+    }
+
+    w.items = kept
+}
