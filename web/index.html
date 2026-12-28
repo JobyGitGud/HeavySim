@@ -1,0 +1,1100 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>HeavySim — Free 3D Heavy Minigun Tracking Arena in Your Browser</title>
+    <meta
+      name="description"
+      content="Play HeavySim free in your browser: a fast 3D Heavy Minigun tracking arena with 1:1 Source-style sensitivity and raw mouse input, 450 HP overheal sustain, 6-class enemy squads with Medics, and a Blood / WebAssembly physics engine."
+    />
+    <meta
+      name="keywords"
+      content="HeavySim, heavy minigun trainer, rotary minigun tracking trainer, browser FPS aim trainer, minigun arena, Source engine sensitivity, raw input aim practice, 3D browser shooter"
+    />
+    <meta name="theme-color" content="#1a1410" />
+    <link rel="canonical" href="https://playheavysim.com/" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="HeavySim" />
+    <meta property="og:url" content="https://playheavysim.com/" />
+    <meta property="og:title" content="HeavySim — Free 3D Heavy Minigun Tracking Arena" />
+    <meta
+      property="og:description"
+      content="Spin up the Ironclad rotary minigun in your browser. Exact Source-style movement, 1:1 m_yaw raw input, 450 HP overheal sustain, Medics, and 6-class enemy squads."
+    />
+    <meta property="og:image" content="https://playheavysim.com/images/og-card.jpg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="HeavySim painterly key art of a heavy gunner firing a rotary minigun across an industrial desert arena against blue squad classes and a field medic"
+    />
+
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="HeavySim — Free 3D Heavy Minigun Tracking Arena" />
+    <meta
+      name="twitter:description"
+      content="1:1 Source-style Heavy minigun tracking arena in your browser. Zero download, raw mouse input, 450 HP overheal, and Blood / WebAssembly physics."
+    />
+    <meta name="twitter:image" content="https://playheavysim.com/images/og-card.jpg" />
+
+    <link rel="preload" as="image" href="/images/hero-art.webp" type="image/webp" />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%23c84b31' stroke='%23f2c14e' stroke-width='4'/%3E%3Ccircle cx='32' cy='32' r='22' fill='%231e1b18'/%3E%3Ccircle cx='47.5' cy='32' r='4.6' fill='%23ece3d2'/%3E%3Ccircle cx='39.75' cy='45.4' r='4.6' fill='%23ece3d2'/%3E%3Ccircle cx='24.25' cy='45.4' r='4.6' fill='%23ece3d2'/%3E%3Ccircle cx='16.5' cy='32' r='4.6' fill='%23ece3d2'/%3E%3Ccircle cx='24.25' cy='18.6' r='4.6' fill='%23ece3d2'/%3E%3Ccircle cx='39.75' cy='18.6' r='4.6' fill='%23ece3d2'/%3E%3Ccircle cx='47.5' cy='32' r='2.3' fill='%231e1b18'/%3E%3Ccircle cx='39.75' cy='45.4' r='2.3' fill='%231e1b18'/%3E%3Ccircle cx='24.25' cy='45.4' r='2.3' fill='%231e1b18'/%3E%3Ccircle cx='16.5' cy='32' r='2.3' fill='%231e1b18'/%3E%3Ccircle cx='24.25' cy='18.6' r='2.3' fill='%231e1b18'/%3E%3Ccircle cx='39.75' cy='18.6' r='2.3' fill='%231e1b18'/%3E%3Ccircle cx='32' cy='32' r='4.2' fill='%23f2c14e'/%3E%3C/svg%3E"
+    />
+
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "VideoGame",
+        "name": "HeavySim",
+        "url": "https://playheavysim.com/",
+        "image": "https://playheavysim.com/images/og-card.jpg",
+        "description": "Free 3D browser Heavy Minigun tracking arena featuring Source-engine style movement, 1:1 m_yaw raw mouse input, 450 HP overheal sustain, 6-class stock-loadout enemy squads with Medics, and a Blood / WebAssembly simulation engine.",
+        "genre": ["First-Person Shooter", "Aim Trainer", "Arena Shooter"],
+        "playMode": "SinglePlayer",
+        "applicationCategory": "Game",
+        "operatingSystem": "Web Browser (Desktop)",
+        "gamePlatform": "Web Browser",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD",
+          "availability": "https://schema.org/InStock"
+        }
+      }
+    </script>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <div id="landing-page" class="landing-page">
+      <header class="lp-nav">
+        <a href="#top" class="lp-brand">
+          <span class="lp-brand-mark" aria-hidden="true"></span>
+          <span>HEAVYSIM</span>
+        </a>
+        <nav class="lp-nav-links" aria-label="Primary">
+          <a href="#leaderboard">Leaderboard</a>
+          <a href="#features">Features</a>
+          <a href="#roster">Enemy Squad</a>
+          <a href="#controls">Controls</a>
+          <a href="#faq">FAQ</a>
+        </nav>
+        <div class="lp-nav-actions">
+          <button type="button" class="lp-account-btn" data-open-account>SIGN IN</button>
+          <button type="button" class="tf2-btn tf2-btn-primary lp-nav-cta" data-launch-game="play">
+            PLAY NOW
+          </button>
+        </div>
+      </header>
+
+      <main id="top">
+        <section class="lp-hero" aria-label="HeavySim hero showcase">
+          <div class="lp-hero-media">
+            <img
+              src="/images/hero-art.webp"
+              alt="Painterly illustration of a red heavy gunner firing a spinning six-barrel minigun across a desert industrial courtyard while a blue medic beams healing energy to advancing squadmates"
+              width="1200"
+              height="630"
+              fetchpriority="high"
+            />
+            <div class="lp-hero-scrim"></div>
+          </div>
+
+          <div class="lp-hero-content">
+            <span class="lp-eyebrow">FREE 3D BROWSER TRACKING ARENA · ZERO DOWNLOAD</span>
+            <h1 class="lp-title">SPIN UP.<br />HOLD THE POINT.<br />SHRED THE WAVE.</h1>
+            <p class="lp-lead">
+              <strong>HeavySim</strong> is a dedicated 3D minigun tracking simulator built for desktop
+              browsers. Train real 1:1 Source-style aim with raw mouse input, jump-rev physics,
+              <strong>450 HP</strong> heal-on-hit overheal, and relentless 6-class enemy squads backed
+              by pocket Medics.
+            </p>
+            <div class="lp-hero-actions">
+              <button type="button" class="tf2-btn tf2-btn-primary lp-btn-lg" data-launch-game="play">
+                PLAY FREE IN BROWSER
+              </button>
+              <a href="#leaderboard" class="tf2-btn tf2-btn-secondary lp-btn-lg lp-btn-link">
+                HIGH SCORES
+              </a>
+              <button
+                type="button"
+                class="tf2-btn tf2-btn-secondary lp-btn-lg"
+                data-launch-game="settings"
+              >
+                AIM &amp; AUDIO
+              </button>
+            </div>
+            <ul class="lp-pills" aria-label="Key technical specs">
+              <li>1:1 m_yaw Raw Input</li>
+              <li>450 HP Medic-Cap Overheal</li>
+              <li>Exact HU Class Sizes</li>
+              <li>Blood / WebAssembly Sim</li>
+              <li>Settings Saved Automatically</li>
+            </ul>
+          </div>
+        </section>
+
+        <section id="leaderboard" class="lp-section lp-leaderboard-section" aria-label="Global High Scores">
+          <div class="lp-section-head lp-section-head-row">
+            <div class="lp-section-head-copy">
+              <span class="lp-kicker">GLOBAL STANDINGS · ANTI-CHEAT VERIFIED</span>
+              <h2>Highest Wave Leaderboard</h2>
+              <p>
+                Every completed run auto-submits to the global board with wave reached, eliminations,
+                tracking accuracy, and total damage. Set a callsign or sign in optionally to claim
+                your name and track career stats.
+              </p>
+            </div>
+            <div class="lp-section-head-actions">
+              <button
+                type="button"
+                class="tf2-btn tf2-btn-primary lb-back-play-btn"
+                data-launch-game="play"
+                data-back-to-game-btn
+              >
+                PLAY NOW
+              </button>
+            </div>
+          </div>
+          <div id="leaderboard-root" class="lb-root">
+            <div id="totals" class="lb-summary-strip"></div>
+            <div class="lb-toolbar">
+              <div class="lb-control-group">
+                <button class="lb-pill-btn" data-sort="wave">Highest Wave</button>
+                <button class="lb-pill-btn" data-sort="score">Top Score</button>
+                <button class="lb-pill-btn" data-sort="kills">Most Kills</button>
+              </div>
+              <div class="lb-control-group">
+                <button class="lb-pill-btn" data-scope="best">Best Per Player</button>
+                <button class="lb-pill-btn" data-scope="all">All Runs</button>
+              </div>
+              <div class="lb-identity-group">
+                <button class="lb-profile-btn" data-open-account>Set Display Name</button>
+                <button class="lb-pill-btn" id="refresh">Refresh</button>
+              </div>
+            </div>
+            <div id="standings" aria-live="polite"></div>
+          </div>
+        </section>
+
+        <section id="features" class="lp-section lp-showcase">
+          <div class="lp-showcase-media">
+            <img
+              src="/images/arena-art.webp"
+              alt="Industrial desert control point battle with a heavy gunner bracing a rotary minigun against a rocket-jumping soldier, flamethrower trooper, scout, and blue combat medic"
+              width="1600"
+              height="900"
+              loading="lazy"
+            />
+          </div>
+          <div class="lp-showcase-copy">
+            <span class="lp-kicker">BUILT FOR REAL TRACKING PRACTICE</span>
+            <h2>Source-Engine Feel Without Launching a 25 GB Client</h2>
+            <p>
+              HeavySim reproduces the exact Heavy hull, 0.87s rotary spin-up, 1.0s spin-up accuracy
+              and damage ramp, and unsmoothed raw mouse counts so your muscle memory transfers directly.
+            </p>
+            <div class="lp-feature-list">
+              <article class="lp-feature-card">
+                <h3>1:1 Source Sensitivity &amp; Persistent Settings</h3>
+                <p>
+                  Dial in Source / TF2 compatible sensitivity from <strong>0.05 to 30.00</strong>, customize
+                  <code>m_yaw</code>, pick your mouse DPI for instant <code>cm/360°</code> math, and
+                  toggle or lower the hit sound ping. Every setting saves automatically between visits.
+                </p>
+              </article>
+              <article class="lp-feature-card">
+                <h3>450 HP Lifesteal Overheal Sustain</h3>
+                <p>
+                  Stay locked onto fast strafers and airborne jumpers to build overheal all the way up
+                  to Heavy's full <strong>450 HP</strong> Medic-pocket cap, with authentic 10 HP/s
+                  overheal decay.
+                </p>
+              </article>
+              <article class="lp-feature-card">
+                <h3>Blood / WebAssembly Physics &amp; Hitscan</h3>
+                <p>
+                  World raycasts, bullet hit detection, and batched enemy ramp collisions run inside a
+                  compiled Blood / WebAssembly kernel for crisp high-refresh play.
+                </p>
+              </article>
+            </div>
+          </div>
+        </section>
+
+        <section id="roster" class="lp-section">
+          <div class="lp-section-head">
+            <span class="lp-kicker">6-CLASS ENEMY FLEET · FULL STOCK LOADOUTS</span>
+            <h2>Exact Hammer-Unit Proportions &amp; Smart Weapon Switching</h2>
+            <p>
+              Every class uses exact Hammer-Unit scale height and movement speed, fights with primary
+              and secondary weapons, and switches to melee in close-quarters scrambles.
+            </p>
+          </div>
+          <div class="lp-roster-grid">
+            <article class="lp-class-card">
+              <div class="lp-class-top">
+                <h3>Scout</h3>
+                <span class="lp-class-tag">125 HP · 75 HU · 400 HU/s</span>
+              </div>
+              <p>Double-jumping flanker weaving tight arcs around the control point.</p>
+              <span class="lp-loadout">Scattergun · Pistol · Bat</span>
+            </article>
+            <article class="lp-class-card">
+              <div class="lp-class-top">
+                <h3>Soldier</h3>
+                <span class="lp-class-tag">200 HP · 79 HU · 240 HU/s</span>
+              </div>
+              <p>Parabolic rocket-jumper built for vertical air-tracking drills.</p>
+              <span class="lp-loadout">Rocket Launcher · Shotgun · Shovel</span>
+            </article>
+            <article class="lp-class-card">
+              <div class="lp-class-top">
+                <h3>Pyro</h3>
+                <span class="lp-class-tag">175 HP · 77 HU · 300 HU/s</span>
+              </div>
+              <p>Zig-zag rusher pressuring close with flames and poking mid-range with Shotgun.</p>
+              <span class="lp-loadout">Flamethrower · Shotgun · Fire Axe</span>
+            </article>
+            <article class="lp-class-card">
+              <div class="lp-class-top">
+                <h3>Demoman</h3>
+                <span class="lp-class-tag">175 HP · 80 HU · 280 HU/s</span>
+              </div>
+              <p>Arcing grenade bombardier laying armed blue stickies on ramps and cover.</p>
+              <span class="lp-loadout">Grenade Launcher · Stickybomb · Bottle</span>
+            </article>
+            <article class="lp-class-card">
+              <div class="lp-class-top">
+                <h3>Heavy</h3>
+                <span class="lp-class-tag">300 HP · 83 HU · 230 HU/s</span>
+              </div>
+              <p>High-HP bruiser spinning up his Minigun on sight for sustained suppressive fire.</p>
+              <span class="lp-loadout">Minigun · Shotgun · Fists</span>
+            </article>
+            <article class="lp-class-card lp-class-medic">
+              <div class="lp-class-top">
+                <h3>Medic</h3>
+                <span class="lp-class-tag">150 HP · 81 HU · 320 HU/s</span>
+              </div>
+              <p>Priority support pocketing teammates up to 150% overheal with a live heal beam.</p>
+              <span class="lp-loadout">Syringe Gun · Medi Gun · Bonesaw</span>
+            </article>
+          </div>
+        </section>
+
+        <section id="controls" class="lp-section lp-controls-band">
+          <div class="lp-controls-grid">
+            <div>
+              <span class="lp-kicker">CONTROLS &amp; MECHANICS</span>
+              <h2>Jump Right In</h2>
+              <p>
+                HeavySim runs in any modern desktop browser with Pointer Lock and WebGL2. Press
+                <strong>ESC</strong> anytime mid-run to live-tune sensitivity, FOV, crosshair,
+                graphics quality, or hit sound volume.
+              </p>
+              <button type="button" class="tf2-btn tf2-btn-primary" data-launch-game="play">
+                LAUNCH ARENA
+              </button>
+            </div>
+            <dl class="lp-keybinds">
+              <div>
+                <dt>Left Click (LMB)</dt>
+                <dd>Spin up &amp; fire the Ironclad minigun (40 hitscan bullets/sec)</dd>
+              </div>
+              <div>
+                <dt>Right Click (RMB)</dt>
+                <dd>Pre-rev barrels &amp; jump-rev around corners</dd>
+              </div>
+              <div>
+                <dt>W A S D + Space</dt>
+                <dd>Source-style air-strafe &amp; jump movement</dd>
+              </div>
+              <div>
+                <dt>Shift</dt>
+                <dd>Slow walk (standing height, fine positioning)</dd>
+              </div>
+              <div>
+                <dt>Ctrl</dt>
+                <dd>Crouch (62 HU hull &amp; 48 HU eye height)</dd>
+              </div>
+              <div>
+                <dt>Esc</dt>
+                <dd>Pause &amp; live-edit aim, FOV, crosshair, and audio</dd>
+              </div>
+            </dl>
+          </div>
+        </section>
+
+        <section id="faq" class="lp-section lp-faq">
+          <div class="lp-section-head">
+            <span class="lp-kicker">FREQUENTLY ASKED QUESTIONS</span>
+            <h2>About HeavySim</h2>
+          </div>
+          <div class="lp-faq-grid">
+            <article class="lp-faq-item">
+              <h3>Is HeavySim free to play? Do I need an account?</h3>
+              <p>
+                Yes — HeavySim runs 100% free in your browser at playheavysim.com with no install
+                and no login required. Finished runs auto-submit to the global leaderboard; setting
+                a custom callsign or creating an account to save career stats is completely optional.
+              </p>
+            </article>
+            <article class="lp-faq-item">
+              <h3>Does HeavySim match my Source / TF2 mouse sensitivity?</h3>
+              <p>
+                Yes. HeavySim uses Chromium's unadjusted raw mouse input and the exact Source formula
+                (<code>counts × sensitivity × m_yaw</code>) with 4:3 Hor+ <code>fov_desired</code> so
+                your <code>cm/360°</code> matches 1:1.
+              </p>
+            </article>
+            <article class="lp-faq-item">
+              <h3>Are my settings saved automatically?</h3>
+              <p>
+                Yes. Your sensitivity, <code>m_yaw</code>, DPI, FOV, crosshair, graphics quality, and
+                audio/hit sound toggle persist automatically in browser cookies and local storage.
+              </p>
+            </article>
+            <article class="lp-faq-item">
+              <h3>Can I turn off or lower the hit sound ping?</h3>
+              <p>
+                Yes. Open Settings (or press ESC in-game) and uncheck <strong>Hit Sound (Ping)</strong>
+                or drag the volume slider anywhere from 0% to 100%.
+              </p>
+            </article>
+          </div>
+        </section>
+      </main>
+
+      <footer class="lp-footer">
+        <div class="lp-footer-inner">
+          <span><strong>HEAVYSIM</strong> · playheavysim.com · <a href="/privacy" style="color:var(--tf2-gold);text-decoration:none">Privacy</a> · <button type="button" class="lp-footer-link" data-open-credits>Credits &amp; Licenses</button></span>
+          <span>Independent 3D browser tracking arena. Not affiliated with or endorsed by Valve Corporation.</span>
+        </div>
+      </footer>
+    </div>
+
+    <div id="app" class="app-hidden">
+      <canvas id="game-canvas"></canvas>
+      <div id="hud-root">
+        <div class="hud-gameplay is-hidden" data-el="gameplay">
+          <div class="hud-flash" data-el="damage-flash"></div>
+          <div class="hud-dmg-layer" data-el="dmg-layer"></div>
+
+          <div class="hud-top-center">
+            <div class="hud-wave-bar">
+              <div class="hud-stat-cell is-wave">
+                <span class="hud-stat-label">Wave</span>
+                <span class="hud-stat-value" data-el="wave-val">1</span>
+              </div>
+              <div class="hud-stat-cell">
+                <span class="hud-stat-label">Enemies</span>
+                <span class="hud-stat-value" data-el="enemies-val">0</span>
+              </div>
+              <div class="hud-stat-cell">
+                <span class="hud-stat-label">Score</span>
+                <span class="hud-stat-value" data-el="score-val">0</span>
+              </div>
+              <div class="hud-stat-cell">
+                <span class="hud-stat-label">Streak</span>
+                <span class="hud-stat-value" data-el="streak-val">0</span>
+              </div>
+            </div>
+
+            <div class="hud-telemetry-bar">
+              <div class="hud-telemetry-item">
+                <span class="hud-telemetry-label">FPS</span>
+                <span class="hud-telemetry-val is-fps" data-el="fps-val">--</span>
+              </div>
+              <span class="hud-telemetry-sep"></span>
+              <div class="hud-telemetry-item">
+                <span class="hud-telemetry-label">Acc</span>
+                <span class="hud-telemetry-val is-acc" data-el="acc-val">0.0%</span>
+              </div>
+              <span class="hud-telemetry-sep"></span>
+              <div class="hud-telemetry-item">
+                <span class="hud-telemetry-label">DPS</span>
+                <span class="hud-telemetry-val is-dps" data-el="dps-val">0</span>
+              </div>
+              <span class="hud-telemetry-sep"></span>
+              <span class="hud-raw-pill" data-el="top-raw-pill">RAW INPUT</span>
+            </div>
+          </div>
+
+          <div class="hud-killfeed" data-el="killfeed"></div>
+
+          <div class="hud-center">
+            <div class="hud-dmg-arcs" data-el="dmg-arcs"></div>
+            <div class="hud-crosshair" data-el="crosshair"></div>
+            <div class="hud-hitmarker" data-el="hitmarker">
+              <svg viewBox="0 0 42 42" fill="none" aria-hidden="true">
+                <g stroke="#ffffff" stroke-width="2.4" stroke-linecap="round">
+                  <line x1="9" y1="9" x2="16" y2="16"/>
+                  <line x1="33" y1="9" x2="26" y2="16"/>
+                  <line x1="9" y1="33" x2="16" y2="26"/>
+                  <line x1="33" y1="33" x2="26" y2="26"/>
+                </g>
+              </svg>
+            </div>
+            <div class="hud-hitmarker hud-hitmarker-kill" data-el="killmarker">
+              <svg viewBox="0 0 52 52" fill="none" aria-hidden="true">
+                <g stroke="#f2c14e" stroke-width="3.2" stroke-linecap="round">
+                  <line x1="9" y1="9" x2="19" y2="19"/>
+                  <line x1="43" y1="9" x2="33" y2="19"/>
+                  <line x1="9" y1="43" x2="19" y2="33"/>
+                  <line x1="43" y1="43" x2="33" y2="33"/>
+                </g>
+              </svg>
+            </div>
+          </div>
+
+          <div class="hud-wave-banner" data-el="wave-banner">
+            <div class="hud-wave-banner-title" data-el="wave-banner-title">WAVE 1</div>
+            <div class="hud-wave-banner-sub" data-el="wave-banner-sub"></div>
+          </div>
+
+          <div class="hud-bottom-left" data-el="hp-panel">
+            <div class="hp-cross-wrap">
+              <div class="hp-cross-aura"></div>
+              <div class="hp-cross-shape">
+                <div class="hp-cross-fill" data-el="hp-cross-fill"></div>
+              </div>
+              <div class="hp-heal-plus" data-el="hp-heal-plus">+</div>
+            </div>
+            <div class="hp-readout">
+              <div class="hp-top-row">
+                <span class="hp-number" data-el="hp-num">300</span>
+                <span class="hp-max" data-el="hp-max">/300</span>
+              </div>
+              <div class="hp-sub-row">
+                <span data-el="medkits"></span>
+                <span data-el="elapsed"></span>
+              </div>
+            </div>
+          </div>
+
+          <div class="hud-bottom-right">
+            <div class="ammo-card" data-el="ammo-card">
+              <div class="ammo-inf-block">
+                <span class="ammo-inf-symbol">&infin;</span>
+                <span class="ammo-weapon-name">IRONCLAD</span>
+              </div>
+              <div class="spin-meters">
+                <div class="spin-header">
+                  <span>MINIGUN</span>
+                  <span class="spin-state-label" data-el="spin-state">READY</span>
+                </div>
+                <div class="meter-row">
+                  <div class="meter-label-row">
+                    <span>Spin-Up</span>
+                    <span data-el="spin-pct">0%</span>
+                  </div>
+                  <div class="meter-track">
+                    <div class="meter-fill meter-fill-spin" data-el="spin-fill"></div>
+                  </div>
+                </div>
+                <div class="meter-row">
+                  <div class="meter-label-row">
+                    <span>Heat</span>
+                    <span data-el="heat-pct">0%</span>
+                  </div>
+                  <div class="meter-track">
+                    <div class="meter-fill meter-fill-heat" data-el="heat-fill"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="keybind-pill">
+              <kbd>LMB</kbd> Fire &middot; <kbd>RMB</kbd> Spin &middot; <kbd>WASD</kbd> Move &middot; <kbd>Shift</kbd> Walk &middot; <kbd>Ctrl</kbd> Crouch &middot; <kbd>F11</kbd> Fullscreen &middot; <kbd>Esc</kbd> Menu
+            </div>
+          </div>
+        </div>
+
+        <div class="hud-overlay is-visible" data-el="menu-overlay">
+          <div class="overlay-card">
+            <div class="overlay-header">
+              <div class="overlay-title-group">
+                <span class="overlay-kicker" data-el="menu-kicker">SOURCE-COMPATIBLE 1:1 TRACKING ARENA</span>
+                <h2 class="overlay-title">HEAVYSIM</h2>
+                <p class="overlay-subtitle" data-el="notice" role="status">6-barrel rotary minigun tracking arena with 1:1 raw mouse input &amp; heal-on-hit sustain.</p>
+              </div>
+              <div class="overlay-actions">
+                <button type="button" class="tf2-btn tf2-btn-primary" data-el="btn-play">PLAY</button>
+                <button type="button" class="tf2-btn tf2-btn-primary" data-el="btn-resume" hidden>RESUME</button>
+                <button type="button" class="tf2-btn tf2-btn-secondary" data-el="btn-restart" hidden>RESTART</button>
+                <button type="button" class="tf2-btn tf2-btn-secondary" data-el="btn-home">HOME</button>
+              </div>
+            </div>
+
+            <div class="settings-grid">
+              <div class="settings-col">
+                <section class="settings-section">
+                  <h2 class="section-heading">
+                    <span>1:1 Source Aiming &amp; Raw Input</span>
+                  </h2>
+
+                  <div class="setting-row">
+                    <div class="setting-label-line">
+                      <label for="tf2-sens-input">Sensitivity</label>
+                      <div class="preset-row">
+                        <button type="button" class="preset-btn" data-sens-preset="1.0">1.0</button>
+                        <button type="button" class="preset-btn" data-sens-preset="1.5">1.5</button>
+                        <button type="button" class="preset-btn" data-sens-preset="1.75">1.75</button>
+                        <button type="button" class="preset-btn" data-sens-preset="2.0">2.0</button>
+                      </div>
+                    </div>
+                    <div class="sens-controls">
+                      <input id="tf2-sens-slider" class="tf2-range" aria-label="Sensitivity" type="range" min="0.05" max="30" step="0.01" data-el="sens-slider" />
+                      <input id="tf2-sens-input" class="tf2-num-input" type="number" min="0.05" max="30" step="0.01" data-el="sens-input" />
+                    </div>
+                    <div class="setting-label-line" style="margin-top:4px">
+                      <label for="tf2-myaw-input">m_yaw / DPI</label>
+                      <div class="preset-row">
+                        <input id="tf2-myaw-input" class="tf2-num-input tf2-myaw-input" type="number" min="0.005" max="0.1" step="0.0001" data-el="myaw-input" />
+                        <button type="button" class="preset-btn" data-el="myaw-reset" title="Reset m_yaw to Source default 0.022">0.022</button>
+                        <button type="button" class="preset-btn" data-dpi-preset="400">400</button>
+                        <button type="button" class="preset-btn" data-dpi-preset="800">800</button>
+                        <button type="button" class="preset-btn" data-dpi-preset="1600">1600</button>
+                        <button type="button" class="preset-btn" data-dpi-preset="3200">3200</button>
+                      </div>
+                    </div>
+                    <div class="aim-math-box">
+                      <div class="aim-math-metrics">
+                        <span><strong data-el="aim-cm360">29.7 cm/360&deg;</strong> @ <span data-el="aim-dpi-label">800</span> DPI</span>
+                      </div>
+                      <span class="raw-badge" data-el="menu-raw-badge">Pointer lock on play</span>
+                    </div>
+                  </div>
+
+                  <div class="setting-row">
+                    <div class="setting-label-line">
+                      <label for="tf2-fov-slider">fov_desired (4:3 Hor+)</label>
+                      <span class="setting-value-readout" data-el="fov-readout">90 (vFOV 73.7&deg; / 16:9 106.3&deg;)</span>
+                    </div>
+                    <input id="tf2-fov-slider" class="tf2-range" type="range" min="70" max="90" step="1" data-el="fov-slider" />
+                  </div>
+
+                  <div class="setting-row">
+                    <div class="setting-label-line">
+                      <label for="tf2-vmfov-slider">viewmodel_fov</label>
+                      <span class="setting-value-readout" data-el="vmfov-readout">70&deg;</span>
+                    </div>
+                    <input id="tf2-vmfov-slider" class="tf2-range" type="range" min="54" max="90" step="1" data-el="vmfov-slider" />
+                  </div>
+
+                  <div class="toggle-grid">
+                    <label class="tf2-toggle">
+                      <input type="checkbox" data-el="draw-vm-check" />
+                      <span>Draw Viewmodel</span>
+                    </label>
+                    <label class="tf2-toggle">
+                      <input type="checkbox" data-el="batch-text-check" />
+                      <span>Combat Text Batching</span>
+                    </label>
+                    <label class="tf2-toggle">
+                      <input type="checkbox" data-el="screen-shake-check" />
+                      <span>Screen Shake</span>
+                    </label>
+                  </div>
+
+                  <div class="setting-row">
+                    <div class="setting-label-line">
+                      <label for="tf2-display-name-input">Leaderboard Display Name</label>
+                      <span class="setting-value-readout" data-el="menu-name-hint">Auto-submits on run end</span>
+                    </div>
+                    <form class="menu-name-form" data-el="menu-name-form">
+                      <input
+                        id="tf2-display-name-input"
+                        type="text"
+                        class="hs-text-input menu-name-input"
+                        maxlength="20"
+                        minlength="2"
+                        placeholder="Display name (2–20 chars)"
+                        data-el="menu-name-input"
+                      />
+                      <button type="submit" class="preset-btn menu-name-save" data-el="menu-name-save">Save</button>
+                    </form>
+                  </div>
+
+                  <div class="setting-row">
+                    <div class="setting-label-line">
+                      <label>Graphics Quality</label>
+                    </div>
+                    <div class="gfx-quality-grid">
+                      <button type="button" class="ch-style-btn" data-gfx-quality="fast">Fast</button>
+                      <button type="button" class="ch-style-btn" data-gfx-quality="balanced">Balanced</button>
+                      <button type="button" class="ch-style-btn" data-gfx-quality="high">High</button>
+                    </div>
+                    <div class="gfx-quality-hint" data-el="gfx-hint"></div>
+                  </div>
+                  <div class="setting-row" role="group" aria-labelledby="refresh-rate-label">
+                    <div class="setting-label-line">
+                      <label id="refresh-rate-label">Monitor Refresh Rate (FPS Cap)</label>
+                      <span class="setting-value-readout" data-el="refresh-readout">Auto</span>
+                    </div>
+                    <div class="refresh-rate-grid">
+                      <button type="button" class="ch-style-btn" data-refresh-rate="auto">Auto</button>
+                      <button type="button" class="ch-style-btn" data-refresh-rate="60">60 Hz</button>
+                      <button type="button" class="ch-style-btn" data-refresh-rate="75">75 Hz</button>
+                      <button type="button" class="ch-style-btn" data-refresh-rate="120">120 Hz</button>
+                      <button type="button" class="ch-style-btn" data-refresh-rate="144">144 Hz</button>
+                      <button type="button" class="ch-style-btn" data-refresh-rate="165">165 Hz</button>
+                      <button type="button" class="ch-style-btn" data-refresh-rate="240">240 Hz</button>
+                      <button type="button" class="ch-style-btn" data-refresh-rate="360">360 Hz</button>
+                    </div>
+                    <div class="gfx-quality-hint" data-el="refresh-hint"></div>
+                  </div>
+                </section>
+              </div>
+
+              <div class="settings-col">
+                <section class="settings-section">
+                  <h2 class="section-heading"><span>Crosshair</span></h2>
+
+                  <div class="setting-row">
+                    <div class="crosshair-style-grid">
+                      <button type="button" class="ch-style-btn" data-ch-style="tf2-classic">Classic Bracket</button>
+                      <button type="button" class="ch-style-btn" data-ch-style="cross">Cross</button>
+                      <button type="button" class="ch-style-btn" data-ch-style="dot">Dot</button>
+                      <button type="button" class="ch-style-btn" data-ch-style="circle-dot">Circle+Dot</button>
+                    </div>
+                  </div>
+
+                  <div class="setting-row">
+                    <div class="ch-color-preview-row">
+                      <div class="ch-swatches">
+                        <button type="button" class="ch-swatch" data-ch-color="#5dff7b" title="Arcade Green" aria-label="Arcade Green" style="background:#5dff7b"></button>
+                        <button type="button" class="ch-swatch" data-ch-color="#5ce1e6" title="Overheal Cyan" aria-label="Overheal Cyan" style="background:#5ce1e6"></button>
+                        <button type="button" class="ch-swatch" data-ch-color="#ffe44d" title="Combat Gold" aria-label="Combat Gold" style="background:#ffe44d"></button>
+                        <button type="button" class="ch-swatch" data-ch-color="#ffffff" title="Crisp White" aria-label="Crisp White" style="background:#ffffff"></button>
+                        <button type="button" class="ch-swatch" data-ch-color="#ff5cf4" title="Magenta" aria-label="Magenta" style="background:#ff5cf4"></button>
+                        <button type="button" class="ch-swatch" data-ch-color="#ff4d4d" title="RED" aria-label="RED" style="background:#ff4d4d"></button>
+                      </div>
+                      <div class="ch-preview-box" title="Crosshair preview">
+                        <div class="ch-preview-reticle" data-el="ch-preview"></div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="setting-row">
+                    <div class="setting-label-line">
+                      <label for="tf2-ch-size">Crosshair Size</label>
+                      <span class="setting-value-readout" data-el="ch-size-readout">1.00x</span>
+                    </div>
+                    <input id="tf2-ch-size" class="tf2-range" type="range" min="0.6" max="2.0" step="0.05" data-el="ch-size-slider" />
+                  </div>
+
+                  <div class="setting-row toggle-row">
+                    <label class="tf2-toggle">
+                      <input type="checkbox" data-el="show-hitmarker-check" />
+                      <span>Show Hitmarker</span>
+                    </label>
+                  </div>
+                </section>
+
+                <section class="settings-section">
+                  <h2 class="section-heading"><span>Ear-Safe Audio</span></h2>
+
+                  <div class="setting-row">
+                    <div class="setting-label-line">
+                      <label for="tf2-master-vol">Master Volume</label>
+                      <span class="setting-value-readout" data-el="master-vol-readout">35%</span>
+                    </div>
+                    <input id="tf2-master-vol" class="tf2-range" type="range" min="0" max="1" step="0.01" data-el="master-vol-slider" />
+                  </div>
+
+                  <div class="setting-row">
+                    <div class="setting-label-line">
+                      <label for="tf2-minigun-vol">Minigun Volume</label>
+                      <span class="setting-value-readout" data-el="minigun-vol-readout">35%</span>
+                    </div>
+                    <input id="tf2-minigun-vol" class="tf2-range" type="range" min="0" max="1" step="0.01" data-el="minigun-vol-slider" />
+                  </div>
+
+                  <div class="setting-row">
+                    <div class="setting-label-line">
+                      <label class="tf2-toggle tf2-inline-toggle">
+                        <input type="checkbox" data-el="hitsound-toggle" />
+                        <span>Hit Sound (Ping)</span>
+                      </label>
+                      <span class="setting-value-readout" data-el="hitsound-vol-readout">45%</span>
+                    </div>
+                    <input aria-label="Hit sound volume" id="tf2-hitsound-vol" class="tf2-range" type="range" min="0" max="1" step="0.01" data-el="hitsound-vol-slider" />
+                  </div>
+
+                  <div class="setting-row">
+                    <div class="setting-label-line">
+                      <label class="tf2-toggle tf2-inline-toggle">
+                        <input type="checkbox" data-el="deathsound-toggle" />
+                        <span>Death Sounds</span>
+                      </label>
+                      <span class="setting-value-readout" data-el="deathsound-vol-readout">60%</span>
+                    </div>
+                    <input aria-label="Death sound volume" id="tf2-deathsound-vol" class="tf2-range" type="range" min="0" max="1" step="0.01" data-el="deathsound-vol-slider" />
+                  </div>
+
+                  <label class="tf2-toggle"><input type="checkbox" data-el="audio-toggle" /> Enable audio</label>
+                  <div class="audio-note">Warm low-pass + master limiter active</div>
+                </section>
+              </div>
+            </div>
+
+            <div class="overlay-legal-bar">
+              <span class="overlay-legal-copy">Independent 3D arena · Not affiliated with or endorsed by Valve Corporation.</span>
+              <button type="button" class="overlay-credits-btn" data-open-credits>Audio Credits &amp; Licenses</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="hud-overlay" data-el="gameover-overlay">
+          <div class="overlay-card gameover-card">
+            <span class="overlay-kicker">ARENA RUN COMPLETE</span>
+            <h2 class="overlay-title">MISSION OVER</h2>
+            <p class="overlay-subtitle">Barrels cooled down. Review your tracking stats and jump right back in.</p>
+
+            <div class="gameover-stats">
+              <div class="go-stat-box">
+                <span class="go-stat-label">Wave Reached</span>
+                <span class="go-stat-val is-gold" data-el="go-wave">1</span>
+              </div>
+              <div class="go-stat-box">
+                <span class="go-stat-label">Eliminations</span>
+                <span class="go-stat-val" data-el="go-kills">0</span>
+              </div>
+              <div class="go-stat-box">
+                <span class="go-stat-label">Tracking Accuracy</span>
+                <span class="go-stat-val is-green" data-el="go-acc">0.0%</span>
+              </div>
+              <div class="go-stat-box">
+                <span class="go-stat-label">Total Damage</span>
+                <span class="go-stat-val" data-el="go-damage">0</span>
+              </div>
+              <div class="go-stat-box">
+                <span class="go-stat-label">Best Streak</span>
+                <span class="go-stat-val is-gold" data-el="go-streak">0</span>
+              </div>
+              <div class="go-stat-box">
+                <span class="go-stat-label">Final Score</span>
+                <span class="go-stat-val" data-el="go-score">0</span>
+              </div>
+            </div>
+
+            <div class="go-lb-banner" data-el="go-lb-banner">
+              <span class="go-lb-status" data-el="go-lb-status">Auto-submitting run to global leaderboard...</span>
+              <span class="go-lb-badge is-hidden" data-el="go-lb-badge">NEW PERSONAL BEST</span>
+            </div>
+
+            <div class="go-identity-box" data-el="go-identity-box">
+              <form class="go-name-form" data-el="go-name-form">
+                <input
+                  type="text"
+                  class="hs-text-input go-name-input"
+                  maxlength="20"
+                  minlength="2"
+                  placeholder="Display name on leaderboard"
+                  aria-label="Leaderboard display name"
+                  data-el="go-name-input"
+                />
+                <button type="submit" class="tf2-btn tf2-btn-secondary hs-btn-sm" data-el="go-name-save">
+                  SET NAME
+                </button>
+                <button type="button" class="tf2-btn tf2-btn-secondary hs-btn-sm" data-open-account>
+                  SIGN IN
+                </button>
+              </form>
+              <div class="go-name-hint" data-el="go-name-hint">Guests get a #xxxx tag. Sign in to claim your name and track career stats.</div>
+            </div>
+
+            <div class="gameover-actions">
+              <button type="button" class="tf2-btn tf2-btn-primary" data-el="btn-play-again">PLAY AGAIN</button>
+              <button type="button" class="tf2-btn tf2-btn-secondary" data-el="btn-go-leaderboard">VIEW LEADERBOARD</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <template id="indicator">
+      <div class="hud-dmg-arc">
+        <svg viewBox="0 0 260 260" fill="none" aria-hidden="true">
+          <path d="M 88 20 A 116 116 0 0 1 172 20" stroke="#ef3b2d" stroke-width="11" stroke-linecap="round"/>
+          <path d="M 98 24 A 110 110 0 0 1 162 24" stroke="#ff9a8a" stroke-width="3.5" stroke-linecap="round" opacity="0.85"/>
+        </svg>
+      </div>
+    </template>
+    <template id="number"><span class="dmg-num"></span></template>
+    <template id="kill">
+      <div class="kf-row is-visible">
+        <span class="kf-killer"></span>
+        <span class="kf-icon">
+          <svg viewBox="0 0 64 26" fill="currentColor" aria-hidden="true">
+            <path d="M5 10h9v-4h13v4h4v2h27v2H31v2h27v2H31v2h24v2H31v1h-5v-2h-7c-1.5 3-4 4.5-7 4.5S6.5 24 5.5 21H3v-5h2v-6zm11-2v2h9V8h-9z"/>
+            <rect x="44" y="10" width="3" height="12" rx="1"/>
+            <rect x="55" y="10" width="3" height="12" rx="1"/>
+          </svg>
+        </span>
+        <span class="kf-victim"></span>
+      </div>
+    </template>
+    <template id="ch-dot">
+      <svg viewBox="0 0 48 48" fill="none" aria-hidden="true">
+        <circle cx="24" cy="24" r="2.7" fill="currentColor"/>
+      </svg>
+    </template>
+    <template id="ch-cross">
+      <svg viewBox="0 0 48 48" fill="none" aria-hidden="true">
+        <g stroke="currentColor" stroke-width="2.2" stroke-linecap="square">
+          <line x1="24" y1="11" x2="24" y2="19"/>
+          <line x1="24" y1="29" x2="24" y2="37"/>
+          <line x1="11" y1="24" x2="19" y2="24"/>
+          <line x1="29" y1="24" x2="37" y2="24"/>
+        </g>
+      </svg>
+    </template>
+    <template id="ch-circle-dot">
+      <svg viewBox="0 0 48 48" fill="none" aria-hidden="true">
+        <circle cx="24" cy="24" r="10.5" stroke="currentColor" stroke-width="1.9" opacity="0.9"/>
+        <circle cx="24" cy="24" r="2.1" fill="currentColor"/>
+      </svg>
+    </template>
+    <template id="ch-tf2-classic">
+      <svg viewBox="0 0 48 48" fill="none" aria-hidden="true">
+        <path d="M 15.5 16.5 A 11.5 11.5 0 0 0 15.5 31.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" opacity="0.88"/>
+        <path d="M 32.5 16.5 A 11.5 11.5 0 0 1 32.5 31.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" opacity="0.88"/>
+        <g stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+          <line x1="24" y1="9" x2="24" y2="15"/>
+          <line x1="24" y1="33" x2="24" y2="39"/>
+          <line x1="9" y1="24" x2="13.5" y2="24"/>
+          <line x1="34.5" y1="24" x2="39" y2="24"/>
+        </g>
+        <circle cx="24" cy="24" r="1.9" fill="currentColor"/>
+      </svg>
+    </template>
+    <dialog id="credits" class="hs-modal-card hs-credits-card" aria-labelledby="credits-title">
+      <header class="hs-modal-header">
+        <div class="hs-modal-title-group">
+          <span class="lp-kicker">THIRD-PARTY ATTRIBUTIONS &amp; NOTICE</span>
+          <h2 class="hs-modal-title" id="credits-title">CREDITS &amp; LICENSES</h2>
+        </div>
+        <button class="hs-modal-close" aria-label="Close credits modal">Close</button>
+      </header>
+      <div class="hs-credits-notice">HeavySim is an independent 3D browser tracking arena built with original code, custom 3D models, and freely licensed sound effects. Not affiliated with or endorsed by Valve Corporation.</div>
+      <section class="hs-credits-section">
+        <h3 class="hs-subhead">Audio — Attribution Required (CC-BY 3.0)</h3>
+        <ul class="hs-credit-list">
+          <li class="hs-credit-item">
+            <div class="hs-credit-top">
+              <div class="hs-credit-title-wrap">
+                <strong class="hs-credit-title">Chaingun, pistol, rifle, shotgun shots</strong>
+                <span class="hs-credit-author">by Michel Baradari (apollo-music.de)</span>
+              </div>
+              <a class="hs-credit-badge" target="_blank" rel="noopener noreferrer" href="https://creativecommons.org/licenses/by/3.0/">CC-BY 3.0</a>
+            </div>
+            <div class="hs-credit-meta">
+              <code class="hs-credit-files">minigun_fire.mp3, shotgun_fire.mp3</code>
+              <a class="hs-credit-link" target="_blank" rel="noopener noreferrer" href="https://opengameart.org/content/chaingun-pistol-rifle-shotgun-shots">OpenGameArt (shots.mp3)</a>
+            </div>
+            <p class="hs-credit-changes">Trimmed chaingun and shotgun segments, normalized, looped, and pitch/gain-processed.</p>
+          </li>
+          <li class="hs-credit-item">
+            <div class="hs-credit-top">
+              <div class="hs-credit-title-wrap">
+                <strong class="hs-credit-title">4 projectile launches</strong>
+                <span class="hs-credit-author">by Michel Baradari</span>
+              </div>
+              <a class="hs-credit-badge" target="_blank" rel="noopener noreferrer" href="https://creativecommons.org/licenses/by/3.0/">CC-BY 3.0</a>
+            </div>
+            <div class="hs-credit-meta">
+              <code class="hs-credit-files">rocket_fire.mp3, grenade_fire.mp3</code>
+              <a class="hs-credit-link" target="_blank" rel="noopener noreferrer" href="https://opengameart.org/content/4-projectile-launches">OpenGameArt (la.mp3)</a>
+            </div>
+            <p class="hs-credit-changes">Trimmed projectile launch segments, normalized, and converted to MP3.</p>
+          </li>
+          <li class="hs-credit-item">
+            <div class="hs-credit-top">
+              <div class="hs-credit-title-wrap">
+                <strong class="hs-credit-title">2 High Quality Explosions</strong>
+                <span class="hs-credit-author">by Michel Baradari</span>
+              </div>
+              <a class="hs-credit-badge" target="_blank" rel="noopener noreferrer" href="https://creativecommons.org/licenses/by/3.0/">CC-BY 3.0</a>
+            </div>
+            <div class="hs-credit-meta">
+              <code class="hs-credit-files">explosion.mp3</code>
+              <a class="hs-credit-link" target="_blank" rel="noopener noreferrer" href="https://opengameart.org/content/2-high-quality-explosions">OpenGameArt (exp.mp3)</a>
+            </div>
+            <p class="hs-credit-changes">Extracted first explosion, normalized, faded, and converted to MP3.</p>
+          </li>
+          <li class="hs-credit-item">
+            <div class="hs-credit-top">
+              <div class="hs-credit-title-wrap">
+                <strong class="hs-credit-title">Life Pickup (Yo Frankie!)</strong>
+                <span class="hs-credit-author">by Blender Foundation (Yo Frankie! project)</span>
+              </div>
+              <a class="hs-credit-badge" target="_blank" rel="noopener noreferrer" href="https://creativecommons.org/licenses/by/3.0/">CC-BY 3.0</a>
+            </div>
+            <div class="hs-credit-meta">
+              <code class="hs-credit-files">medkit.mp3</code>
+              <a class="hs-credit-link" target="_blank" rel="noopener noreferrer" href="https://opengameart.org/content/life-pickup-yo-frankie">OpenGameArt (life_pickup_0.mp3)</a>
+            </div>
+            <p class="hs-credit-changes">Trimmed, normalized, and converted to MP3.</p>
+          </li>
+        </ul>
+      </section>
+      <section class="hs-credits-section">
+        <h3 class="hs-subhead">Audio — Public Domain (CC0 1.0)</h3>
+        <ul class="hs-credit-list">
+          <li class="hs-credit-item">
+            <div class="hs-credit-top">
+              <div class="hs-credit-title-wrap">
+                <strong class="hs-credit-title">Generator (loop) &amp; (defect) motor loop</strong>
+                <span class="hs-credit-author">by YCbCr; qubodup</span>
+              </div>
+              <a class="hs-credit-badge" target="_blank" rel="noopener noreferrer" href="https://creativecommons.org/publicdomain/zero/1.0/">CC0 1.0</a>
+            </div>
+            <div class="hs-credit-meta">
+              <code class="hs-credit-files">minigun_spin.mp3, minigun_spinup.mp3, minigun_spindown.mp3</code>
+              <a class="hs-credit-link" target="_blank" rel="noopener noreferrer" href="https://opengameart.org/content/generator-loop">OpenGameArt (CC0)</a>
+            </div>
+            <p class="hs-credit-changes">Pitch-shifted, layered, and swept for rotary spin-up/spin-down cues.</p>
+          </li>
+          <li class="hs-credit-item">
+            <div class="hs-credit-top">
+              <div class="hs-credit-title-wrap">
+                <strong class="hs-credit-title">Catching fire &amp; Fire Staff Sound Effects</strong>
+                <span class="hs-credit-author">by themightyglider; LEGIT Audio</span>
+              </div>
+              <a class="hs-credit-badge" target="_blank" rel="noopener noreferrer" href="https://creativecommons.org/publicdomain/zero/1.0/">CC0 1.0</a>
+            </div>
+            <div class="hs-credit-meta">
+              <code class="hs-credit-files">flame_burst.mp3</code>
+              <a class="hs-credit-link" target="_blank" rel="noopener noreferrer" href="https://opengameart.org/content/catching-fire">OpenGameArt (CC0)</a>
+            </div>
+            <p class="hs-credit-changes">Layered and trimmed to 1.3s.</p>
+          </li>
+          <li class="hs-credit-item">
+            <div class="hs-credit-top">
+              <div class="hs-credit-title-wrap">
+                <strong class="hs-credit-title">Grunts of male death and pain</strong>
+                <span class="hs-credit-author">by thebardofblasphemy</span>
+              </div>
+              <a class="hs-credit-badge" target="_blank" rel="noopener noreferrer" href="https://creativecommons.org/publicdomain/zero/1.0/">CC0 1.0</a>
+            </div>
+            <div class="hs-credit-meta">
+              <code class="hs-credit-files">voice_pain_1.mp3, voice_pain_2.mp3</code>
+              <a class="hs-credit-link" target="_blank" rel="noopener noreferrer" href="https://opengameart.org/content/grunts-male-death-and-pain">OpenGameArt (CC0)</a>
+            </div>
+            <p class="hs-credit-changes">Extracted short grunt segments and normalized.</p>
+          </li>
+          <li class="hs-credit-item">
+            <div class="hs-credit-top">
+              <div class="hs-credit-title-wrap">
+                <strong class="hs-credit-title">Aargh! (male screams / Freesound #173944)</strong>
+                <span class="hs-credit-author">by JohnsonBrandEditing (via congusbongus OGA pack)</span>
+              </div>
+              <a class="hs-credit-badge" target="_blank" rel="noopener noreferrer" href="https://creativecommons.org/publicdomain/zero/1.0/">CC0 1.0</a>
+            </div>
+            <div class="hs-credit-meta">
+              <code class="hs-credit-files">voice_death_1.mp3, voice_death_2.mp3</code>
+              <a class="hs-credit-link" target="_blank" rel="noopener noreferrer" href="https://opengameart.org/content/aargh-male-screams">OpenGameArt (CC0)</a>
+            </div>
+            <p class="hs-credit-changes">Extracted screams and normalized.</p>
+          </li>
+          <li class="hs-credit-item">
+            <div class="hs-credit-top">
+              <div class="hs-credit-title-wrap">
+                <strong class="hs-credit-title">Pleasing Bell Sound Effect &amp; Bell dings/chimes</strong>
+                <span class="hs-credit-author">by Spring Spring; PWL</span>
+              </div>
+              <a class="hs-credit-badge" target="_blank" rel="noopener noreferrer" href="https://creativecommons.org/publicdomain/zero/1.0/">CC0 1.0</a>
+            </div>
+            <div class="hs-credit-meta">
+              <code class="hs-credit-files">hitsound.mp3, killsound.mp3</code>
+              <a class="hs-credit-link" target="_blank" rel="noopener noreferrer" href="https://opengameart.org/content/pleasing-bell-sound-effect">OpenGameArt (CC0)</a>
+            </div>
+            <p class="hs-credit-changes">Trimmed, normalized, and converted to MP3.</p>
+          </li>
+        </ul>
+      </section>
+      <section class="hs-credits-section">
+        <h3 class="hs-subhead">Locomotion Motion Capture (CC-BY 4.0)</h3>
+        <ul class="hs-credit-list">
+          <li class="hs-credit-item">
+            <div class="hs-credit-top">
+              <div class="hs-credit-title-wrap">
+                <strong class="hs-credit-title">The 100STYLE Dataset (Real-Time Style Modelling of Human Locomotion, PACMCGIT 2022)</strong>
+                <span class="hs-credit-author">by Ian Mason, Sebastian Starke, Taku Komura (BVH retarget by Daniel Holden / orangeduck)</span>
+              </div>
+              <a class="hs-credit-badge" target="_blank" rel="noopener noreferrer" href="https://creativecommons.org/licenses/by/4.0/">CC-BY 4.0</a>
+            </div>
+            <div class="hs-credit-meta">
+              <code class="hs-credit-files">run_fwd, run_back, run_left, run_right (Heavyset, Proud, Drunk, BentForward, Rushed, Neutral)</code>
+              <a class="hs-credit-link" target="_blank" rel="noopener noreferrer" href="https://www.ianxmason.com/100style/">ianxmason.com/100style</a>
+            </div>
+            <p class="hs-credit-changes">Extracted in-place 2-step cycles and retargeted lower-body locomotion onto HeavySim rigs.</p>
+          </li>
+        </ul>
+      </section>
+      <section class="hs-credits-section">
+        <h3 class="hs-subhead">Engine &amp; Runtime</h3>
+        <p class="hs-modal-note">Powered by Blood / WebAssembly, WebGL2 and Web Audio.</p>
+      </section>
+      <form method="dialog" class="hs-modal-footer"><button class="tf2-btn tf2-btn-secondary hs-btn-sm">Done</button></form>
+    </dialog>
+    <dialog id="account" class="hs-modal-card" aria-labelledby="account-title">
+      <header class="hs-modal-header">
+        <div class="hs-modal-title-group">
+          <span class="overlay-kicker">PLAYER IDENTITY</span>
+          <h2 class="hs-modal-title" id="account-title">Your callsign</h2>
+        </div>
+        <button class="hs-modal-close">Close</button>
+      </header>
+      <p class="hs-modal-note" id="name-note">Guests get a #xxxx tag. Sign in to claim your name and track career stats.</p>
+      <form class="hs-inline-form" data-el="profile-name-form">
+        <input class="hs-text-input" data-el="profile-name-input" aria-label="Display name" placeholder="Display name" required minlength="2" maxlength="20" />
+        <button class="tf2-btn tf2-btn-secondary hs-btn-sm">Save Name</button>
+      </form>
+      <div class="hs-form-status" role="status" data-el="profile-name-hint"></div>
+      <a class="hs-google-btn" id="google" href="/api/auth/google/start?returnTo=%2F%23leaderboard" hidden>Continue with Google</a>
+      <div id="profile" hidden>
+        <div id="career" class="hs-stat-grid"></div>
+        <h3 class="hs-subhead">Recent Verified Runs</h3>
+        <div id="recent" class="hs-cp-list"></div>
+        <div class="hs-modal-footer"><button id="logout" class="tf2-btn tf2-btn-secondary hs-btn-sm">Sign Out</button></div>
+      </div>
+      <div id="sign-in" class="hs-panel-block">
+        <div class="hs-auth-tabs">
+          <button class="lb-pill-btn" data-auth="register">Create account</button>
+          <button class="lb-pill-btn" data-auth="login">Sign in</button>
+        </div>
+        <form id="auth" class="hs-auth-form" method="post">
+          <label class="hs-field"><span class="hs-field-label">Username</span>
+            <input class="hs-text-input" name="username" required autocomplete="username" minlength="3" maxlength="20" />
+          </label>
+          <label class="hs-field" id="register-name"><span class="hs-field-label">Display name (optional)</span>
+            <input class="hs-text-input" name="displayName" maxlength="20" />
+          </label>
+          <label class="hs-field"><span class="hs-field-label">Password</span>
+            <input class="hs-text-input" name="password" type="password" required minlength="6" autocomplete="new-password" />
+          </label>
+          <div id="challenge"></div>
+          <button class="tf2-btn tf2-btn-primary hs-btn-sm">Create account</button>
+        </form>
+      </div>
+      <div class="hs-form-status" id="auth-status" role="status"></div>
+    </dialog>
+    <dialog id="detail" class="hs-modal-card" aria-labelledby="detail-title">
+      <header class="hs-modal-header">
+        <div class="hs-modal-title-group">
+          <span class="overlay-kicker">VERIFIED ARENA RUN</span>
+          <h2 class="hs-modal-title" id="detail-title">Run stats</h2>
+        </div>
+        <button class="hs-modal-close">Close</button>
+      </header>
+      <div id="telemetry" aria-live="polite"></div>
+    </dialog>
+    <script type="module" src="/host.js"></script>
+  </body>
+</html>
