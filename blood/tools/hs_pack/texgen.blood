@@ -141,46 +141,84 @@ priv fn locker(x: f64, y: f64) -> Finish {
     p
 }
 
-priv fn emblem(x: f64, y: f64) -> Finish {
+priv fn emblem_sample(x: f64, y: f64) -> Finish {
     let r = std.f64.hypot(x, y)
     let angle = std.f64.atan2(y, x) / std.f64.TAU + 1.0
     if r > 246.0 {
-        let p = finish(0x363433u32, -1.0, 0.8, 0.0)
-        p.alpha = std.f64.max(0.0, 247.0 - r)
+        let p = finish(0x1b1d22u32, -1.0, 0.8, 0.0)
+        p.alpha = std.f64.max(0.0, 247.5 - r)
         return p
     }
-    if r > 230.0 {
+    if r > 228.0 {
         let bolt = (frac(angle * 12.0 + 0.5) - 0.5) * 124.6
-        if std.f64.hypot(bolt, r - 238.0) < 4.0 { return finish(0xb39974u32, 3.0, 0.34, 0.8) }
-        return finish(0x494541u32, std.f64.min(2.0, (246.0 - r) * 0.65), 0.48, 0.68)
+        if std.f64.hypot(bolt, r - 237.0) < 4.5 { return finish(0xd8b174u32, 2.6, 0.42, 0.42) }
+        return finish(0x262930u32, std.f64.min(1.8, (246.0 - r) * 0.5), 0.64, 0.22)
     }
-    if r > 202.0 && r < 222.0 {
-        let tick = std.f64.floor(angle * 24.0 + (r - 212.0) * 0.014).to_u32()
-        if tick % 2u32 == 0u32 { return finish(0xe4a739u32, 0.8, 0.39, 0.57) }
-        return finish(0x242425u32, 0.5, 0.68, 0.31)
+    if r > 198.0 && r < 220.0 {
+        let tick = std.f64.floor(angle * 24.0 + (r - 209.0) * 0.014).to_u32()
+        if tick % 2u32 == 0u32 { return finish(0xe2a030u32, 0.7, 0.48, 0.24) }
+        return finish(0x181a1fu32, 0.4, 0.72, 0.14)
     }
-    if r >= 166.0 && r <= 181.0 {
-        if r < 170.0 { return finish(0xf4ca94u32, 2.4, 0.31, 0.72) }
-        return finish(0xb1693cu32, 1.7, 0.44, 0.75)
+    if r >= 164.0 && r <= 182.0 {
+        if r < 169.0 { return finish(0xf0b85cu32, 1.8, 0.42, 0.34) }
+        return finish(0x9e2a1fu32, 1.3, 0.54, 0.16)
     }
     let hex = std.f64.max(std.f64.abs(x), std.f64.abs(x) * 0.5 + std.f64.abs(y) * 0.8660254)
-    if hex > 128.0 {
-        let p = finish(0x514e48u32, 0.0, 0.59, 0.46)
-        p.gain = 1.15 - r * 0.0014
+    if hex > 130.0 {
+        let p = finish(0x26282fu32, 0.0, 0.68, 0.16)
+        p.gain = 1.08 - r * 0.001
         return p
     }
-    if hex > 121.0 { return finish(0xd39449u32, 2.0, 0.37, 0.72) }
-    if r < 44.0 {
-        let p = finish(0xc08b5du32, 3.0 - r * r * 0.001, 0.36, 0.77)
-        p.gain = 1.38 - 0.019 * r
+    if hex > 120.0 { return finish(0xe5a43cu32, 1.8, 0.44, 0.32) }
+    if r < 42.0 {
+        let p = finish(0xc47b3eu32, 2.4 - r * r * 0.0008, 0.42, 0.36)
+        p.gain = 1.24 - 0.015 * r
         return p
     }
     let theta = (frac(angle * 6.0 + 0.5) - 0.5) * std.f64.TAU / 6.0
-    let bore = std.f64.hypot(r * std.f64.cos(theta) - 88.0, r * std.f64.sin(theta))
-    if bore < 21.0 { return recess(0x121316u32) }
-    if bore < 25.0 || (bore > 32.0 && bore < 35.0) { return finish(0xe0b988u32, 2.6, 0.32, 0.74) }
-    if bore < 35.0 { return finish(0x62636au32, 2.0, 0.35, 0.83) }
-    finish(0x312d2au32, 0.45, 0.63, 0.42)
+    let bore = std.f64.hypot(r * std.f64.cos(theta) - 86.0, r * std.f64.sin(theta))
+    if bore < 20.0 { return recess(0x0f1014u32) }
+    if bore < 31.0 { return finish(0x9e241bu32, 1.8, 0.52, 0.14) }
+    if bore < 36.0 { return finish(0xe4b064u32, 2.1, 0.42, 0.32) }
+    finish(0x1d1f25u32, 0.4, 0.7, 0.16)
+}
+
+priv fn emblem(x: f64, y: f64) -> Finish {
+    let acc_r = 0.0
+    let acc_g = 0.0
+    let acc_b = 0.0
+    let acc_a = 0.0
+    let acc_rel = 0.0
+    let acc_rgh = 0.0
+    let acc_met = 0.0
+    let acc_ao = 0.0
+    let offsets: [f64; 4] = [-0.375, -0.125, 0.125, 0.375]
+    for oy in 0u64..4u64 {
+        for ox in 0u64..4u64 {
+            let s = emblem_sample(x + offsets[ox], y + offsets[oy])
+            acc_r = acc_r + ((s.rgb >> 16u32) & 255u32).to_f64() * s.gain
+            acc_g = acc_g + ((s.rgb >> 8u32) & 255u32).to_f64() * s.gain
+            acc_b = acc_b + (s.rgb & 255u32).to_f64() * s.gain
+            acc_a = acc_a + s.alpha
+            acc_rel = acc_rel + s.relief
+            acc_rgh = acc_rgh + s.rough
+            acc_met = acc_met + s.metal
+            acc_ao = acc_ao + s.ao
+        }
+    }
+    let inv = 0.0625
+    let rr = std.f64.clamp(acc_r * inv, 0.0, 255.0).to_u32()
+    let gg = std.f64.clamp(acc_g * inv, 0.0, 255.0).to_u32()
+    let bb = std.f64.clamp(acc_b * inv, 0.0, 255.0).to_u32()
+    Finish {
+        rgb: (rr << 16u32) | (gg << 8u32) | bb,
+        gain: 1.0,
+        alpha: acc_a * inv,
+        relief: acc_rel * inv,
+        rough: acc_rgh * inv,
+        metal: acc_met * inv,
+        ao: acc_ao * inv,
+    }
 }
 
 priv fn corrugated(key: str, u: f64, v: f64, wear: f64) -> Finish {
@@ -304,6 +342,7 @@ priv fn surface(key: str, u: f64, v: f64, wear: f64, fleck: f64) -> Finish {
 }
 
 priv fn texture_size(key: str) -> (u64, u64) {
+    if key == "cp_emblem" { return (1024u64, 1024u64) }
     if key == "exitSign" { return (256u64, 96u64) }
     if key == "lockerFront" { return (256u64, 384u64) }
     if key == "contact_ao" || key == "warmEmissive" || key == "coneOrange" || key == "cross" || key == "brass" {

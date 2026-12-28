@@ -18,7 +18,9 @@ void main() {
         float halo = 1.0 - smoothstep(0.0, 1.0, r);
         glow = color * vec3(1.0, 0.85, 0.62) * halo * halo + hot * exp(-22.0 * r * r);
     } else if (mode == 1.0) {
-        float alpha = a * (1.0 - smoothstep(0.08, 1.0, r));
+        float penumbra = 1.0 - smoothstep(0.14, 0.98, r);
+        float core = 1.0 - smoothstep(0.0, 0.56, r);
+        float alpha = clamp(a * (0.52 * penumbra + 0.58 * core), 0.0, 0.92);
         fragColor = vec4(color * alpha, alpha);
         return;
     } else if (mode == 2.0) {

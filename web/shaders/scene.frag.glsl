@@ -168,8 +168,9 @@ vec3 worldLight(Surface s, float rim) {
     light += lamp(s, vec3(-300, 260, end));
     light += lamp(s, vec3(300, 260, end));
     if (team) {
-        light += directLight(s, normalize(vec3(-0.4, 1.0, -0.25)), vec3(1.1, 1.6, 2.3), 0.48);
-        light += vec3(0.25, 0.52, 0.85) * rim;
+        light += directLight(s, normalize(vec3(-0.4, 1.0, -0.25)), vec3(0.55, 0.80, 1.15), 0.35);
+        float upper = smoothstep(-0.15, 0.55, s.n.y);
+        light += vec3(0.07, 0.15, 0.26) * pow(1.0 - s.nv, 2.6) * upper;
     }
     return light;
 }
@@ -178,11 +179,11 @@ vec3 studioLight(Surface s, float rim) {
     vec3 light = directLight(s, normalize(vec3(-0.6, 0.85, 0.4)), vec3(3.4, 2.8, 2.1), 0.0);
     light += directLight(s, normalize(vec3(0.9, 0.2, -0.5)), vec3(0.82, 1.35, 2.1), 0.0);
     light += vec3(0.16, 0.22, 0.31) * rim;
-    vec3 muzzle = vec3(0.08, -0.22, -0.95) - vPosition;
-    float power = (2.2 * uMuzzleFlash + 0.13 * uFireHeat) / (0.035 + dot(muzzle, muzzle));
-    vec3 flash = vec3(1.0, 0.36, 0.045) * power;
-    vec3 bounce = 0.13 * (s.diffuse + s.f0) + vec3(0.012 * rim);
-    return light + directLight(s, normalize(muzzle), flash, 0.24) + flash * bounce;
+    vec3 muzzle = vec3(0.10, -0.18, -1.25) - vPosition;
+    float power = (1.15 * uMuzzleFlash + 0.08 * uFireHeat) / (0.28 + dot(muzzle, muzzle));
+    vec3 flash = vec3(1.0, 0.42, 0.06) * power;
+    vec3 bounce = 0.045 * s.f0 + vec3(0.015 * rim);
+    return light + directLight(s, normalize(muzzle), flash, 0.14) + flash * bounce;
 }
 
 vec3 barrelGlow() {

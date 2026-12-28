@@ -257,7 +257,7 @@ priv fn emit_contact_shadow(
         hs_render.VFX_SHADOW,
         hs_render.Vec3.new(pos.x.to_f32(), (ground_y + 0.35).to_f32(), pos.z.to_f32()),
         normal, diameter.to_f32(), 0.0f32,
-        hs_render.Vec4 { x: 0.04f32, y: 0.03f32, z: 0.03f32, w: alpha },
+        hs_render.Vec4 { x: 0.02f32, y: 0.015f32, z: 0.015f32, w: alpha },
     )
 }
 
@@ -364,9 +364,9 @@ priv fn emit_enemies(
         if assets.get_view(a_slot.to_u64()) is .Some(actor_opt) {
             if actor_opt is .Some(actor_asset) {
                 let shadow_alpha = if e.state == hs_sim.enemies.EnemyState.Dying {
-                    alpha * 0.35f32
+                    alpha * 0.48f32
                 } else {
-                    0.54f32
+                    0.84f32
                 }
                 emit_contact_shadow(mut fb, arena, e.pos, spec.radius, shadow_alpha)
                 let palette = enemy_anims[anim_idx].eval.evaluate(actor_asset, anim_in)
