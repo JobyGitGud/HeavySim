@@ -1,0 +1,10 @@
+Package {
+    name: "hs_render"
+    ffi: Ffi {
+        symbols: [
+            "hs_render_parse_hsbin_check",
+            "hs_render_eval_camera_vp",
+            "hs_render_version",
+        ]
+    }
+}

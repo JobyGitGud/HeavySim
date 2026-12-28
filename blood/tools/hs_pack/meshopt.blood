@@ -1,0 +1,559 @@
+namespace hs_pack
+
+@derive(Eq, Show)
+pub enum PackError {
+    InvalidGlb { reason: str }
+    MeshoptFailed { reason: str }
+    UnsupportedFormat { reason: str }
+}
+
+@overflow(wrap)
+priv fn unzigzag8(v: u8) -> u8 {
+    let mask = 0u8 - (v & 1u8)
+    (v >> 1u8) ^ mask
+}
+
+@overflow(wrap)
+priv fn wrap_add_u8(a: u8, b: u8) -> u8 {
+    a + b
+}
+
+@overflow(wrap)
+priv fn wrap_add_u32(a: u32, b: u32) -> u32 {
+    a + b
+}
+
+@overflow(wrap)
+priv fn wrap_sub_u32(a: u32, b: u32) -> u32 {
+    a - b
+}
+
+@overflow(wrap)
+priv fn unzigzag32(v: u32) -> u32 {
+    let mask = 0u32 - (v & 1u32)
+    (v >> 1u32) ^ mask
+}
+
+priv fn read_u16_le(data: [u8], at: u64) -> u16 {
+    let b0 = data[at].to_u16()
+    let b1 = data[at + 1u64].to_u16()
+    b0 | (b1 << 8u16)
+}
+
+priv fn read_u32_le(data: [u8], at: u64) -> u32 {
+    let b0 = data[at].to_u32()
+    let b1 = data[at + 1u64].to_u32()
+    let b2 = data[at + 2u64].to_u32()
+    let b3 = data[at + 3u64].to_u32()
+    b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)
+}
+
+priv fn write_u16_le(mut data: Vec<u8>, at: u64, val: u16) {
+    data[at] = (val & 255u16).to_u8()
+    data[at + 1u64] = ((val >> 8u16) & 255u16).to_u8()
+}
+
+priv fn write_u32_le(mut data: Vec<u8>, at: u64, val: u32) {
+    data[at] = (val & 255u32).to_u8()
+    data[at + 1u64] = ((val >> 8u32) & 255u32).to_u8()
+    data[at + 2u64] = ((val >> 16u32) & 255u32).to_u8()
+    data[at + 3u64] = ((val >> 24u32) & 255u32).to_u8()
+}
+
+priv fn decode_bytes_group(
+    buf: [u8],
+    mut pos: u64,
+    data_end: u64,
+    bits: u8,
+    mut grp: [u8; 16],
+) fails { PackError } {
+    if bits == 0u8 {
+        for i in 0u64..16u64 {
+            grp[i] = 0u8
+        }
+        return
+    }
+    if bits == 1u8 {
+        if pos + 4u64 > data_end {
+            fail PackError.MeshoptFailed { reason: "truncated 2-bit group" }
+        }
+        let p0 = buf[pos]
+        let p1 = buf[pos + 1u64]
+        let p2 = buf[pos + 2u64]
+        let p3 = buf[pos + 3u64]
+        let packed: [u8; 4] = [p0, p1, p2, p3]
+        pos = pos + 4u64
+        for i in 0u64..16u64 {
+            let shift = (6u64 - (i % 4u64) * 2u64).to_u8()
+            let v = (packed[i / 4u64] >> shift) & 3u8
+            if v == 3u8 {
+                if pos >= data_end {
+                    fail PackError.MeshoptFailed { reason: "truncated 2-bit escape" }
+                }
+                grp[i] = buf[pos]
+                pos = pos + 1u64
+            } else {
+                grp[i] = v
+            }
+        }
+        return
+    }
+    if bits == 2u8 {
+        if pos + 8u64 > data_end {
+            fail PackError.MeshoptFailed { reason: "truncated 4-bit group" }
+        }
+        let packed: [u8; 8] = [
+            buf[pos],
+            buf[pos + 1u64],
+            buf[pos + 2u64],
+            buf[pos + 3u64],
+            buf[pos + 4u64],
+            buf[pos + 5u64],
+            buf[pos + 6u64],
+            buf[pos + 7u64],
+        ]
+        pos = pos + 8u64
+        for i in 0u64..16u64 {
+            let shift = (4u64 - (i % 2u64) * 4u64).to_u8()
+            let v = (packed[i / 2u64] >> shift) & 15u8
+            if v == 15u8 {
+                if pos >= data_end {
+                    fail PackError.MeshoptFailed { reason: "truncated 4-bit escape" }
+                }
+                grp[i] = buf[pos]
+                pos = pos + 1u64
+            } else {
+                grp[i] = v
+            }
+        }
+        return
+    }
+    if pos + 16u64 > data_end {
+        fail PackError.MeshoptFailed { reason: "truncated 8-bit group" }
+    }
+    for i in 0u64..16u64 {
+        grp[i] = buf[pos + i]
+    }
+    pos = pos + 16u64
+}
+
+pub fn decode_vertex_buffer(buf: [u8], count: u64, stride: u64) -> Vec<u8> fails { PackError } {
+    if stride == 0u64 || stride > 256u64 || (stride % 4u64) != 0u64 {
+        fail PackError.MeshoptFailed { reason: "invalid vertex stride" }
+    }
+    let tail = if stride < 32u64 { 32u64 } else { stride }
+    if buf.len() < 1u64 + tail {
+        fail PackError.MeshoptFailed { reason: "vertex buffer too short" }
+    }
+    let hdr = buf[0u64]
+    if (hdr & 0xf0u8) != 0xa0u8 {
+        fail PackError.MeshoptFailed { reason: "invalid vertex header" }
+    }
+    if (hdr & 0x0fu8) != 0u8 {
+        fail PackError.MeshoptFailed { reason: "unsupported vertex codec version" }
+    }
+
+    let last = Vec.filled<u8>(stride, 0u8)
+    let tail_start = buf.len() - stride
+    for k in 0u64..stride {
+        last[k] = buf[tail_start + k]
+    }
+
+    let data_end = buf.len() - tail
+    let pos: u64 = 1u64
+    let raw_block = ((8192u64 / stride) / 16u64) * 16u64
+    let block_size = if raw_block < 256u64 { raw_block } else { 256u64 }
+    let out = Vec.filled<u8>(count * stride, 0u8)
+    let grp: [u8; 16] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+
+    let offset: u64 = 0u64
+    while offset < count {
+        let remain = count - offset
+        let bcount = if remain < block_size { remain } else { block_size }
+        let aligned = ((bcount + 15u64) / 16u64) * 16u64
+        let groups = aligned / 16u64
+        let hdr_size = (groups + 3u64) / 4u64
+
+        for k in 0u64..stride {
+            if pos + hdr_size > data_end {
+                fail PackError.MeshoptFailed { reason: "truncated channel header" }
+            }
+            let ch_hdr_start = pos
+            pos = pos + hdr_size
+            let v = last[k]
+            let idx: u64 = 0u64
+            for g in 0u64..groups {
+                let shift = ((g % 4u64) * 2u64).to_u8()
+                let bits = (buf[ch_hdr_start + g / 4u64] >> shift) & 3u8
+                decode_bytes_group(buf, mut pos, data_end, bits, mut grp)?
+                for j in 0u64..16u64 {
+                    if idx < bcount {
+                        v = wrap_add_u8(v, unzigzag8(grp[j]))
+                        out[(offset + idx) * stride + k] = v
+                    }
+                    idx = idx + 1u64
+                }
+            }
+            last[k] = v
+        }
+        offset = offset + bcount
+    }
+
+    if pos != data_end {
+        fail PackError.MeshoptFailed { reason: "trailing vertex stream bytes" }
+    }
+    out
+}
+
+priv fn decode_vbyte(buf: [u8], mut pos: u64, data_end: u64) -> u32 fails { PackError } {
+    if pos >= data_end {
+        fail PackError.MeshoptFailed { reason: "truncated vbyte" }
+    }
+    let lead = buf[pos]
+    pos = pos + 1u64
+    if lead < 128u8 {
+        return lead.to_u32()
+    }
+    let result = (lead & 127u8).to_u32()
+    let shift: u32 = 7u32
+    while true {
+        if pos >= data_end || shift >= 32u32 {
+            fail PackError.MeshoptFailed { reason: "malformed vbyte" }
+        }
+        let g = buf[pos]
+        pos = pos + 1u64
+        result = result | ((g & 127u8).to_u32() << shift)
+        if g < 128u8 {
+            break
+        }
+        shift = shift + 7u32
+    }
+    result
+}
+
+priv fn decode_index_delta(buf: [u8], mut pos: u64, data_end: u64, last: u32) -> u32 fails { PackError } {
+    let v = decode_vbyte(buf, mut pos, data_end)?
+    wrap_add_u32(last, unzigzag32(v))
+}
+
+pub fn decode_index_buffer(buf: [u8], count: u64) -> Vec<u32> fails { PackError } {
+    if (count % 3u64) != 0u64 {
+        fail PackError.MeshoptFailed { reason: "index count not multiple of 3" }
+    }
+    let tri_count = count / 3u64
+    if buf.len() < 1u64 + tri_count + 16u64 {
+        fail PackError.MeshoptFailed { reason: "index buffer too short" }
+    }
+    let hdr = buf[0u64]
+    if (hdr & 0xf0u8) != 0xe0u8 {
+        fail PackError.MeshoptFailed { reason: "invalid index header" }
+    }
+    let version = hdr & 0x0fu8
+    if version > 1u8 {
+        fail PackError.MeshoptFailed { reason: "unsupported index codec version" }
+    }
+
+    let code_start: u64 = 1u64
+    let data_start = 1u64 + tri_count
+    let table_start = buf.len() - 16u64
+    let pos = data_start
+
+    let vfifo: [u32; 16] = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    let voff: u64 = 0u64
+    let efifo_a: [u32; 16] = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    let efifo_b: [u32; 16] = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    let eoff: u64 = 0u64
+    let next_v: u32 = 0u32
+    let last_v: u32 = 0u32
+
+    let out = Vec.with_capacity<u32>(count)
+
+    for i in 0u64..tri_count {
+        let ct = buf[code_start + i]
+        if ct < 0xf0u8 {
+            let fe = (ct >> 4u8).to_u64()
+            let eidx = (eoff + 15u64 - fe) & 15u64
+            let a = efifo_a[eidx]
+            let b = efifo_b[eidx]
+            let fec = (ct & 15u8).to_u64()
+            let c: u32 = if fec < 13u64 {
+                if fec == 0u64 {
+                    let nv = next_v
+                    next_v = next_v + 1u32
+                    vfifo[voff] = nv
+                    voff = (voff + 1u64) & 15u64
+                    nv
+                } else {
+                    vfifo[(voff + 15u64 - fec) & 15u64]
+                }
+            } else if fec == 13u64 {
+                let dv = wrap_sub_u32(last_v, 1u32)
+                last_v = dv
+                vfifo[voff] = dv
+                voff = (voff + 1u64) & 15u64
+                dv
+            } else if fec == 14u64 {
+                let dv = wrap_add_u32(last_v, 1u32)
+                last_v = dv
+                vfifo[voff] = dv
+                voff = (voff + 1u64) & 15u64
+                dv
+            } else {
+                let dv = decode_index_delta(buf, mut pos, table_start, last_v)?
+                last_v = dv
+                vfifo[voff] = dv
+                voff = (voff + 1u64) & 15u64
+                dv
+            }
+            out.push(a)
+            out.push(b)
+            out.push(c)
+            efifo_a[eoff] = c
+            efifo_b[eoff] = b
+            eoff = (eoff + 1u64) & 15u64
+            efifo_a[eoff] = a
+            efifo_b[eoff] = c
+            eoff = (eoff + 1u64) & 15u64
+        } else if ct < 0xfeu8 {
+            let ca = buf[table_start + (ct & 15u8).to_u64()]
+            let feb = (ca >> 4u8).to_u64()
+            let fec = (ca & 15u8).to_u64()
+            let a = next_v
+            next_v = next_v + 1u32
+            let b = if feb == 0u64 {
+                let nv = next_v
+                next_v = next_v + 1u32
+                nv
+            } else {
+                vfifo[(voff + 16u64 - feb) & 15u64]
+            }
+            let c = if fec == 0u64 {
+                let nv = next_v
+                next_v = next_v + 1u32
+                nv
+            } else {
+                vfifo[(voff + 16u64 - fec) & 15u64]
+            }
+            out.push(a)
+            out.push(b)
+            out.push(c)
+            vfifo[voff] = a
+            voff = (voff + 1u64) & 15u64
+            if feb == 0u64 {
+                vfifo[voff] = b
+                voff = (voff + 1u64) & 15u64
+            }
+            if fec == 0u64 {
+                vfifo[voff] = c
+                voff = (voff + 1u64) & 15u64
+            }
+            efifo_a[eoff] = b
+            efifo_b[eoff] = a
+            eoff = (eoff + 1u64) & 15u64
+            efifo_a[eoff] = c
+            efifo_b[eoff] = b
+            eoff = (eoff + 1u64) & 15u64
+            efifo_a[eoff] = a
+            efifo_b[eoff] = c
+            eoff = (eoff + 1u64) & 15u64
+        } else {
+            if pos >= table_start {
+                fail PackError.MeshoptFailed { reason: "truncated codeaux byte" }
+            }
+            let ca = buf[pos]
+            pos = pos + 1u64
+            if version >= 1u8 && ca == 0u8 {
+                next_v = 0u32
+            }
+            let fea: u64 = if ct == 0xfeu8 { 0u64 } else { 15u64 }
+            let feb = (ca >> 4u8).to_u64()
+            let fec = (ca & 15u8).to_u64()
+            let a = if fea == 0u64 {
+                let nv = next_v
+                next_v = next_v + 1u32
+                nv
+            } else {
+                let dv = decode_index_delta(buf, mut pos, table_start, last_v)?
+                last_v = dv
+                dv
+            }
+            let b = if feb == 0u64 {
+                let nv = next_v
+                next_v = next_v + 1u32
+                nv
+            } else if feb == 15u64 {
+                let dv = decode_index_delta(buf, mut pos, table_start, last_v)?
+                last_v = dv
+                dv
+            } else {
+                vfifo[(voff + 16u64 - feb) & 15u64]
+            }
+            let c = if fec == 0u64 {
+                let nv = next_v
+                next_v = next_v + 1u32
+                nv
+            } else if fec == 15u64 {
+                let dv = decode_index_delta(buf, mut pos, table_start, last_v)?
+                last_v = dv
+                dv
+            } else {
+                vfifo[(voff + 16u64 - fec) & 15u64]
+            }
+            out.push(a)
+            out.push(b)
+            out.push(c)
+            vfifo[voff] = a
+            voff = (voff + 1u64) & 15u64
+            if feb == 0u64 || feb == 15u64 {
+                vfifo[voff] = b
+                voff = (voff + 1u64) & 15u64
+            }
+            if fec == 0u64 || fec == 15u64 {
+                vfifo[voff] = c
+                voff = (voff + 1u64) & 15u64
+            }
+            efifo_a[eoff] = b
+            efifo_b[eoff] = a
+            eoff = (eoff + 1u64) & 15u64
+            efifo_a[eoff] = c
+            efifo_b[eoff] = b
+            eoff = (eoff + 1u64) & 15u64
+            efifo_a[eoff] = a
+            efifo_b[eoff] = c
+            eoff = (eoff + 1u64) & 15u64
+        }
+    }
+
+    if pos != table_start {
+        fail PackError.MeshoptFailed { reason: "trailing index stream bytes" }
+    }
+    out
+}
+
+priv fn round_to_i8(v: f32) -> u8 {
+    let shifted = if v >= 0.0f32 { v + 0.5f32 } else { v - 0.5f32 }
+    let clamped = std.f32.clamp(shifted, -127.0f32, 127.0f32)
+    clamped.to_i32().to_i8().to_u8()
+}
+
+priv fn round_to_i16(v: f32) -> u16 {
+    let shifted = if v >= 0.0f32 { v + 0.5f32 } else { v - 0.5f32 }
+    let clamped = std.f32.clamp(shifted, -32767.0f32, 32767.0f32)
+    clamped.to_i32().to_i16().to_u16()
+}
+
+priv fn sqrt_f64(x: f64) -> f64 {
+    if x <= 0.0f64 {
+        return 0.0f64
+    }
+    let g = x
+    if g < 1.0f64 {
+        g = 1.0f64
+    }
+    for _ in 0u64..24u64 {
+        g = 0.5f64 * (g + x / g)
+    }
+    g
+}
+
+priv fn abs_f32(x: f32) -> f32 {
+    if x < 0.0f32 { 0.0f32 - x } else { x }
+}
+
+priv fn pow2_f64(exp: i32) -> f64 {
+    let out: f64 = 1.0f64
+    if exp >= 0i32 {
+        for _ in 0i32..exp {
+            out = out * 2.0f64
+        }
+    } else {
+        let steps = 0i32 - exp
+        for _ in 0i32..steps {
+            out = out * 0.5f64
+        }
+    }
+    out
+}
+
+pub fn apply_filter_octahedral(mut data: Vec<u8>, count: u64, stride: u64) fails { PackError } {
+    if stride != 4u64 {
+        fail PackError.UnsupportedFormat { reason: "octahedral filter requires stride 4" }
+    }
+    for i in 0u64..count {
+        let off = i * 4u64
+        let x = data[off].to_i8().to_f32()
+        let y = data[off + 1u64].to_i8().to_f32()
+        let z = data[off + 2u64].to_i8().to_f32()
+        let one = if abs_f32(z) < 0.5f32 { 127.0f32 } else { z }
+        let fx = x / one
+        let fy = y / one
+        let fz = 1.0f32 - abs_f32(fx) - abs_f32(fy)
+        let t = if fz < 0.0f32 { 0.0f32 - fz } else { 0.0f32 }
+        fx = if fx >= 0.0f32 { fx - t } else { fx + t }
+        fy = if fy >= 0.0f32 { fy - t } else { fy + t }
+        let len = sqrt_f64((fx * fx + fy * fy + fz * fz).to_f64()).to_f32()
+        let h = if len > 1e-7f32 { 127.0f32 / len } else { 0.0f32 }
+        data[off] = round_to_i8(fx * h)
+        data[off + 1u64] = round_to_i8(fy * h)
+        data[off + 2u64] = round_to_i8(fz * h)
+    }
+}
+
+pub fn apply_filter_quaternion(mut data: Vec<u8>, count: u64, stride: u64) fails { PackError } {
+    if stride != 8u64 {
+        fail PackError.UnsupportedFormat { reason: "quaternion filter requires stride 8" }
+    }
+    let inv_sqrt2: f64 = 0.7071067811865475f64
+    for i in 0u64..count {
+        let off = i * 8u64
+        let x = read_u16_le(data, off).to_i16()
+        let y = read_u16_le(data, off + 2u64).to_i16()
+        let z = read_u16_le(data, off + 4u64).to_i16()
+        let w = read_u16_le(data, off + 6u64).to_i16()
+        let qc = (w.to_u16() & 3u16).to_u64()
+        let denom = (w | 3i16).to_f64()
+        let scale = if denom == 0.0f64 { 0.0f64 } else { inv_sqrt2 / denom }
+        let fx = x.to_f64() * scale
+        let fy = y.to_f64() * scale
+        let fz = z.to_f64() * scale
+        let rem = 1.0f64 - fx * fx - fy * fy - fz * fz
+        let fw = if rem > 0.0f64 { sqrt_f64(rem) } else { 0.0f64 }
+        let s: f32 = 32767.0f32
+        let ox = round_to_i16(fx.to_f32() * s)
+        let oy = round_to_i16(fy.to_f32() * s)
+        let oz = round_to_i16(fz.to_f32() * s)
+        let ow = round_to_i16(fw.to_f32() * s)
+        let res: [u16; 4] = [0u16, 0u16, 0u16, 0u16]
+        res[(qc + 1u64) & 3u64] = ox
+        res[(qc + 2u64) & 3u64] = oy
+        res[(qc + 3u64) & 3u64] = oz
+        res[qc & 3u64] = ow
+        write_u16_le(mut data, off, res[0u64])
+        write_u16_le(mut data, off + 2u64, res[1u64])
+        write_u16_le(mut data, off + 4u64, res[2u64])
+        write_u16_le(mut data, off + 6u64, res[3u64])
+    }
+}
+
+pub fn f32_to_bits(x: f32) -> u32 {
+    std.f32.to_bits(x)
+}
+
+pub fn f32_from_bits(bits: u32) -> f32 {
+    std.f32.from_bits(bits)
+}
+
+pub fn apply_filter_exponential(mut data: Vec<u8>, count: u64, stride: u64) fails { PackError } {
+    if (stride % 4u64) != 0u64 {
+        fail PackError.UnsupportedFormat { reason: "exponential filter requires stride multiple of 4" }
+    }
+    let words = count * (stride / 4u64)
+    for i in 0u64..words {
+        let off = i * 4u64
+        let v = read_u32_le(data, off)
+        let e = v.to_i32() >> 24i32
+        let m_raw = (v << 8u32).to_i32() >> 8i32
+        let f = (m_raw.to_f64() * pow2_f64(e)).to_f32()
+        write_u32_le(mut data, off, f32_to_bits(f))
+    }
+}

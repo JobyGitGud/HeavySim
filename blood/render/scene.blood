@@ -1,0 +1,357 @@
+namespace hs_render
+
+pub const DRAW_CMD_STRIDE_U32: u64 = 8u64
+pub const INSTANCE_MAT_STRIDE_F32: u64 = 16u64
+pub const INSTANCE_PARAM_STRIDE_F32: u64 = 4u64
+pub const BILLBOARD_VERT_STRIDE_F32: u64 = 9u64
+
+pub const DRAW_FLAG_SKINNED: u32 = 1u32
+pub const DRAW_FLAG_VIEWMODEL: u32 = 2u32
+pub const DRAW_FLAG_ALPHA_BLEND: u32 = 4u32
+pub const DRAW_FLAG_DOUBLE_SIDED: u32 = 8u32
+pub const DRAW_FLAG_HEAT_TIP: u32 = 16u32
+
+@derive(Copy)
+pub struct InstanceParams {
+    pub hit_flash: f32
+    pub emissive_intensity: f32
+    pub alpha: f32
+    pub team_tint: f32
+}
+
+pub struct SceneFrameBuffers {
+    pub draw_cmds: Vec<u32>
+    pub instance_mats: Vec<f32>
+    pub instance_params: Vec<f32>
+    pub skin_mats: Vec<f32>
+    pub billboard_verts: Vec<f32>
+    pub billboard_indices: Vec<u32>
+}
+
+pub fn InstanceParams.default() -> InstanceParams {
+    InstanceParams {
+        hit_flash: 0.0f32,
+        emissive_intensity: 0.0f32,
+        alpha: 1.0f32,
+        team_tint: 0.0f32,
+    }
+}
+
+pub fn SceneFrameBuffers.new() -> SceneFrameBuffers {
+    SceneFrameBuffers {
+        draw_cmds: Vec.with_capacity<u32>(512u64),
+        instance_mats: Vec.with_capacity<f32>(2048u64),
+        instance_params: Vec.with_capacity<f32>(512u64),
+        skin_mats: Vec.with_capacity<f32>(4096u64),
+        billboard_verts: Vec.with_capacity<f32>(2304u64),
+        billboard_indices: Vec.with_capacity<u32>(1536u64),
+    }
+}
+
+pub fn SceneFrameBuffers.clear(mut fb: SceneFrameBuffers) {
+    fb.draw_cmds.clear()
+    fb.instance_mats.clear()
+    fb.instance_params.clear()
+    fb.skin_mats.clear()
+    fb.billboard_verts.clear()
+    fb.billboard_indices.clear()
+}
+
+pub fn SceneFrameBuffers.draw_count(fb: SceneFrameBuffers) -> u64 {
+    fb.draw_cmds.len() / DRAW_CMD_STRIDE_U32
+}
+
+pub fn SceneFrameBuffers.instance_count(fb: SceneFrameBuffers) -> u64 {
+    fb.instance_mats.len() / INSTANCE_MAT_STRIDE_F32
+}
+
+pub fn SceneFrameBuffers.skin_bone_count(fb: SceneFrameBuffers) -> u64 {
+    fb.skin_mats.len() / 16u64
+}
+
+pub fn SceneFrameBuffers.billboard_quad_count(fb: SceneFrameBuffers) -> u64 {
+    fb.billboard_indices.len() / 6u64
+}
+
+priv fn push_mat4(mut dst: Vec<f32>, mat: Mat4) {
+    for i in 0u64..16u64 {
+        dst.push(mat.m[i])
+    }
+}
+
+priv fn push_instance(mut fb: SceneFrameBuffers, world_mat: Mat4, params: InstanceParams) -> u32 {
+    let idx = fb.instance_count().to_u32()
+    push_mat4(mut fb.instance_mats, world_mat)
+    fb.instance_params.push(params.hit_flash)
+    fb.instance_params.push(params.emissive_intensity)
+    fb.instance_params.push(params.alpha)
+    fb.instance_params.push(params.team_tint)
+    idx
+}
+
+priv fn push_cmd(
+    mut fb: SceneFrameBuffers,
+    asset_id: u32,
+    mesh_idx: u32,
+    material_idx: u32,
+    instance_offset: u32,
+    instance_count: u32,
+    skin_offset: u32,
+    flags: u32,
+    sort_key: u32,
+) {
+    fb.draw_cmds.push(asset_id)
+    fb.draw_cmds.push(mesh_idx)
+    fb.draw_cmds.push(material_idx)
+    fb.draw_cmds.push(instance_offset)
+    fb.draw_cmds.push(instance_count)
+    fb.draw_cmds.push(skin_offset)
+    fb.draw_cmds.push(flags)
+    fb.draw_cmds.push(sort_key)
+}
+
+pub fn SceneFrameBuffers.push_rigid_asset(
+    mut fb: SceneFrameBuffers,
+    asset_id: u32,
+    asset: HsAsset,
+    entity_world: Mat4,
+    params: InstanceParams,
+) {
+    let node_worlds = compute_rigid_node_worlds(asset, 0.0f32)
+    for mi in 0u64..asset.meshes.len() {
+        let .Some(mesh) = asset.meshes.get_view(mi) else {
+            continue
+        }
+        let ni = mesh.node_idx.to_u64()
+        let full_mat = if ni < node_worlds.len() {
+            entity_world.mul(node_worlds[ni])
+        } else {
+            entity_world
+        }
+        let dflags: u32 = 0u32
+        if mesh.material_idx.to_u64() < asset.materials.len() {
+            let mf = asset.materials[mesh.material_idx.to_u64()].flags
+            if (mf & MAT_FLAG_ALPHA_BLEND) != 0u32 { dflags = dflags | DRAW_FLAG_ALPHA_BLEND }
+            if (mf & MAT_FLAG_DOUBLE_SIDED) != 0u32 { dflags = dflags | DRAW_FLAG_DOUBLE_SIDED }
+        }
+        let inst_off = push_instance(mut fb, full_mat, params)
+        push_cmd(mut fb, asset_id, mi.to_u32(), mesh.material_idx, inst_off, 1u32, 0u32, dflags, asset_id)
+    }
+}
+
+pub fn SceneFrameBuffers.push_skinned_asset(
+    mut fb: SceneFrameBuffers,
+    asset_id: u32,
+    asset: HsAsset,
+    entity_world: Mat4,
+    palette: SkinPalette,
+    params: InstanceParams,
+) {
+    let skin_offset = fb.skin_bone_count().to_u32()
+    for bone_mat in palette.matrices {
+        push_mat4(mut fb.skin_mats, bone_mat)
+    }
+    let inst_off = push_instance(mut fb, entity_world, params)
+    for mi in 0u64..asset.meshes.len() {
+        let .Some(mesh) = asset.meshes.get_view(mi) else {
+            continue
+        }
+        let dflags = DRAW_FLAG_SKINNED
+        if mesh.material_idx.to_u64() < asset.materials.len() {
+            let mf = asset.materials[mesh.material_idx.to_u64()].flags
+            if (mf & MAT_FLAG_ALPHA_BLEND) != 0u32 { dflags = dflags | DRAW_FLAG_ALPHA_BLEND }
+            if (mf & MAT_FLAG_DOUBLE_SIDED) != 0u32 { dflags = dflags | DRAW_FLAG_DOUBLE_SIDED }
+        }
+        push_cmd(mut fb, asset_id, mi.to_u32(), mesh.material_idx, inst_off, 1u32, skin_offset, dflags, asset_id)
+    }
+}
+
+pub fn SceneFrameBuffers.push_pov_minigun(
+    mut fb: SceneFrameBuffers,
+    asset_id: u32,
+    asset: HsAsset,
+    pov: PovMinigunTransform,
+) {
+    let node_worlds = compute_rigid_node_worlds(asset, pov.barrel_angle)
+    for mi in 0u64..asset.meshes.len() {
+        let .Some(mesh) = asset.meshes.get_view(mi) else {
+            continue
+        }
+        let ni = mesh.node_idx.to_u64()
+        let full_mat = if ni < node_worlds.len() {
+            pov.root_matrix.mul(node_worlds[ni])
+        } else {
+            pov.root_matrix
+        }
+        let dflags = DRAW_FLAG_VIEWMODEL
+        let emissive: f32 = 0.0f32
+        if mesh.material_idx.to_u64() < asset.materials.len() {
+            let mf = asset.materials[mesh.material_idx.to_u64()].flags
+            if (mf & MAT_FLAG_DOUBLE_SIDED) != 0u32 { dflags = dflags | DRAW_FLAG_DOUBLE_SIDED }
+            if (mf & MAT_FLAG_HEAT_TIP) != 0u32 {
+                dflags = dflags | DRAW_FLAG_HEAT_TIP
+                emissive = pov.heat_tip_emissive
+            }
+        }
+        let params = InstanceParams {
+            hit_flash: 0.0f32,
+            emissive_intensity: emissive,
+            alpha: 1.0f32,
+            team_tint: 0.0f32,
+        }
+        let inst_off = push_instance(mut fb, full_mat, params)
+        push_cmd(mut fb, asset_id, mi.to_u32(), mesh.material_idx, inst_off, 1u32, 0u32, dflags, 0xFFFF0000u32 | asset_id)
+    }
+}
+
+priv fn push_billboard_vert(mut fb: SceneFrameBuffers, p: Vec3, u: f32, v: f32, color: Vec4) {
+    fb.billboard_verts.push(p.x)
+    fb.billboard_verts.push(p.y)
+    fb.billboard_verts.push(p.z)
+    fb.billboard_verts.push(u)
+    fb.billboard_verts.push(v)
+    fb.billboard_verts.push(color.x)
+    fb.billboard_verts.push(color.y)
+    fb.billboard_verts.push(color.z)
+    fb.billboard_verts.push(color.w)
+}
+
+pub fn SceneFrameBuffers.push_quad(
+    mut fb: SceneFrameBuffers,
+    center: Vec3,
+    right: Vec3,
+    up: Vec3,
+    half_w: f32,
+    half_h: f32,
+    color: Vec4,
+) {
+    let base_v = (fb.billboard_verts.len() / BILLBOARD_VERT_STRIDE_F32).to_u32()
+    let rx = right.scale(half_w)
+    let uy = up.scale(half_h)
+    let p0 = center.sub(rx).sub(uy)
+    let p1 = center.add(rx).sub(uy)
+    let p2 = center.add(rx).add(uy)
+    let p3 = center.sub(rx).add(uy)
+    push_billboard_vert(mut fb, p0, 0.0f32, 0.0f32, color)
+    push_billboard_vert(mut fb, p1, 1.0f32, 0.0f32, color)
+    push_billboard_vert(mut fb, p2, 1.0f32, 1.0f32, color)
+    push_billboard_vert(mut fb, p3, 0.0f32, 1.0f32, color)
+    fb.billboard_indices.push(base_v)
+    fb.billboard_indices.push(base_v + 1u32)
+    fb.billboard_indices.push(base_v + 2u32)
+    fb.billboard_indices.push(base_v)
+    fb.billboard_indices.push(base_v + 2u32)
+    fb.billboard_indices.push(base_v + 3u32)
+}
+
+pub fn SceneFrameBuffers.push_camera_billboard(
+    mut fb: SceneFrameBuffers,
+    center: Vec3,
+    cam: CameraMatrices,
+    size: f32,
+    color: Vec4,
+) {
+    let right = Vec3.new(cam.view.m[0u64], cam.view.m[4u64], cam.view.m[8u64]).normalize()
+    let up = Vec3.new(cam.view.m[1u64], cam.view.m[5u64], cam.view.m[9u64]).normalize()
+    let half = size * 0.5f32
+    fb.push_quad(center, right, up, half, half, color)
+}
+
+pub fn SceneFrameBuffers.push_world_decal(
+    mut fb: SceneFrameBuffers,
+    pos: Vec3,
+    normal: Vec3,
+    diameter: f32,
+    roll_rad: f32,
+    color: Vec4,
+) {
+    let n = normal.normalize()
+    let ref_up = if abs_f32(n.y) > 0.99f32 {
+        Vec3.new(0.0f32, 0.0f32, 1.0f32)
+    } else {
+        Vec3.new(0.0f32, 1.0f32, 0.0f32)
+    }
+    let base_right = ref_up.cross(n).normalize()
+    let base_up = n.cross(base_right).normalize()
+    let c = std.f32.cos(roll_rad)
+    let s = std.f32.sin(roll_rad)
+    let right = base_right.scale(c).add(base_up.scale(s))
+    let up = base_up.scale(c).sub(base_right.scale(s))
+    let lifted = pos.add(n.scale(0.18f32))
+    let half = diameter * 0.5f32
+    fb.push_quad(lifted, right, up, half, half, color)
+}
+
+pub fn SceneFrameBuffers.push_tracer_beam(
+    mut fb: SceneFrameBuffers,
+    start: Vec3,
+    end: Vec3,
+    cam_eye: Vec3,
+    width: f32,
+    color: Vec4,
+) {
+    let dir = end.sub(start)
+    let len = dir.len()
+    if len <= 1e-4f32 {
+        return
+    }
+    let mid = start.lerp(end, 0.5f32)
+    let to_cam = cam_eye.sub(mid).normalize()
+    let axis = dir.scale(1.0f32 / len)
+    let side = axis.cross(to_cam).normalize()
+    fb.push_quad(mid, axis, side, len * 0.5f32, width * 0.5f32, color)
+}
+
+@export("hs_render_version")
+pub fn hs_render_version() -> u32 {
+    HSBN_VERSION
+}
+
+@export("hs_render_parse_hsbin_check")
+pub fn hs_render_parse_hsbin_check(bytes: [u8]) -> i32 {
+    try {
+        let asset = parse_hsbin(bytes)?
+        asset.meshes.len().to_i32()
+    } catch {
+        HsbinError.Truncated => -1i32
+        HsbinError.BadMagic => -2i32
+        HsbinError.UnsupportedVersion => -3i32
+        HsbinError.InvalidUtf8 => -4i32
+        HsbinError.InvalidCount => -5i32
+    }
+}
+
+@export("hs_render_eval_camera_vp")
+pub fn hs_render_eval_camera_vp(
+    eye_x: f32,
+    eye_y: f32,
+    eye_z: f32,
+    pitch: f32,
+    yaw: f32,
+    fov_desired: f32,
+    aspect: f32,
+    mut out_vp: [f32],
+) -> i32 {
+    if out_vp.len() < 16u64 {
+        return -1i32
+    }
+    let eye = Vec3.new(eye_x, eye_y, eye_z)
+    let cam = CameraState {
+        prev_eye: eye,
+        curr_eye: eye,
+        pitch,
+        yaw,
+        trauma: 0.0f32,
+        elapsed_sec: 0.0f32,
+        screen_shake: false,
+        fov_desired_deg: fov_desired,
+        aspect,
+        near: 1.0f32,
+        far: 4096.0f32,
+    }
+    let mats = evaluate_camera(cam, 1.0f32)
+    for i in 0u64..16u64 {
+        out_vp[i] = mats.view_proj.m[i]
+    }
+    0i32
+}

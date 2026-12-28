@@ -1,0 +1,363 @@
+namespace hs_render
+
+priv fn assert_near(a: f32, b: f32, eps: f32) {
+    assert abs_f32(a - b) <= eps
+}
+
+priv fn push_f32_le(mut out: std.bytes.Bytes, v: f32) {
+    out.push_u32_le(std.f32.to_bits(v))
+}
+
+priv fn push_i32_le(mut out: std.bytes.Bytes, v: i32) {
+    out.push_u32_le(v.to_u32())
+}
+
+priv fn push_str_pad4(mut out: std.bytes.Bytes, s: str) {
+    out.push_u32_le(s.len().to_u32())
+    out.push_str(s)
+    let rem = out.len() % 4u64
+    if rem != 0u64 {
+        for _ in 0u64..(4u64 - rem) {
+            out.push_byte(0u8)
+        }
+    }
+}
+
+priv fn write_test_node(mut out: std.bytes.Bytes, parent: i32, jidx: i32, name: str, flags: u32, py: f32) {
+    let id = Mat4.identity()
+    push_i32_le(mut out, parent)
+    push_i32_le(mut out, jidx)
+    out.push_u32_le(fnv1a_32(name))
+    out.push_u32_le(flags)
+    push_f32_le(mut out, 0.0f32)
+    push_f32_le(mut out, py)
+    push_f32_le(mut out, 0.0f32)
+    push_f32_le(mut out, 0.0f32)
+    push_f32_le(mut out, 0.0f32)
+    push_f32_le(mut out, 0.0f32)
+    push_f32_le(mut out, 1.0f32)
+    push_f32_le(mut out, 1.0f32)
+    push_f32_le(mut out, 1.0f32)
+    push_f32_le(mut out, 1.0f32)
+    for k in 0u64..16u64 {
+        push_f32_le(mut out, id.m[k])
+    }
+}
+
+priv fn write_test_clip(mut out: std.bytes.Bytes, cname: str, dur: f32, chest_rot_x: f32, pelvis_y: f32) {
+    push_str_pad4(mut out, cname)
+    push_f32_le(mut out, dur)
+    out.push_u32_le(2u32)
+
+    out.push_u32_le(3u32)
+    out.push_u32_le(0u32)
+    out.push_u32_le(2u32)
+    push_f32_le(mut out, 0.0f32)
+    push_f32_le(mut out, dur)
+    push_f32_le(mut out, 0.0f32)
+    push_f32_le(mut out, 35.0f32)
+    push_f32_le(mut out, 0.0f32)
+    push_f32_le(mut out, 0.0f32)
+    push_f32_le(mut out, pelvis_y)
+    push_f32_le(mut out, 0.0f32)
+
+    let q1 = Quat.from_axis_angle(Vec3.new(1.0f32, 0.0f32, 0.0f32), chest_rot_x)
+    out.push_u32_le(0u32)
+    out.push_u32_le(1u32)
+    out.push_u32_le(2u32)
+    push_f32_le(mut out, 0.0f32)
+    push_f32_le(mut out, dur)
+    push_f32_le(mut out, 0.0f32)
+    push_f32_le(mut out, 0.0f32)
+    push_f32_le(mut out, 0.0f32)
+    push_f32_le(mut out, 1.0f32)
+    push_f32_le(mut out, q1.x)
+    push_f32_le(mut out, q1.y)
+    push_f32_le(mut out, q1.z)
+    push_f32_le(mut out, q1.w)
+}
+
+priv fn build_synthetic_skinned_hsbin() -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(2048u64)
+
+    out.push_u32_le(HSBN_MAGIC)
+    out.push_u32_le(HSBN_VERSION)
+    out.push_u32_le(1u32)
+    out.push_u32_le(1u32)
+    out.push_u32_le(1u32)
+    out.push_u32_le(3u32)
+    out.push_u32_le(7u32)
+    out.push_u32_le(4u32)
+    out.push_u32_le(HEADER_FLAG_SKINNED | HEADER_FLAG_HAS_HEAT_TIP)
+    out.push_u32_le(0u32)
+    out.push_u32_le(0u32)
+    out.push_u32_le(0u32)
+
+    push_str_pad4(mut out, "assets/tex/heavy_0.webp")
+
+    push_f32_le(mut out, 1.0f32)
+    push_f32_le(mut out, 0.8f32)
+    push_f32_le(mut out, 0.6f32)
+    push_f32_le(mut out, 1.0f32)
+    push_f32_le(mut out, 0.1f32)
+    push_f32_le(mut out, 0.2f32)
+    push_f32_le(mut out, 0.3f32)
+    push_f32_le(mut out, 0.2f32)
+    push_f32_le(mut out, 0.7f32)
+    push_i32_le(mut out, 0i32)
+    push_i32_le(mut out, -1i32)
+    push_i32_le(mut out, -1i32)
+    out.push_u32_le(MAT_FLAG_HEAT_TIP | MAT_FLAG_DOUBLE_SIDED)
+    push_f32_le(mut out, 2.0f32)
+    push_f32_le(mut out, 2.0f32)
+    push_f32_le(mut out, 0.5f32)
+    push_f32_le(mut out, 0.25f32)
+    out.push_u32_le(0u32)
+
+    out.push_u32_le(0u32)
+    out.push_u32_le(0u32)
+    out.push_u32_le(3u32)
+    out.push_u32_le(3u32)
+    out.push_u32_le(16u32)
+    push_f32_le(mut out, -10.0f32)
+    push_f32_le(mut out, 0.0f32)
+    push_f32_le(mut out, -10.0f32)
+    push_f32_le(mut out, 10.0f32)
+    push_f32_le(mut out, 80.0f32)
+    push_f32_le(mut out, 10.0f32)
+    for vi in 0u64..3u64 {
+        push_f32_le(mut out, vi.to_f32())
+        push_f32_le(mut out, 10.0f32)
+        push_f32_le(mut out, 0.0f32)
+        push_f32_le(mut out, 0.0f32)
+        push_f32_le(mut out, 1.0f32)
+        push_f32_le(mut out, 0.0f32)
+        push_f32_le(mut out, 0.5f32)
+        push_f32_le(mut out, 0.5f32)
+        push_f32_le(mut out, 0.0f32)
+        push_f32_le(mut out, 1.0f32)
+        push_f32_le(mut out, 2.0f32)
+        push_f32_le(mut out, 0.0f32)
+        push_f32_le(mut out, 0.5f32)
+        push_f32_le(mut out, 0.3f32)
+        push_f32_le(mut out, 0.2f32)
+        push_f32_le(mut out, 0.0f32)
+    }
+    out.push_u32_le(0u32)
+    out.push_u32_le(1u32)
+    out.push_u32_le(2u32)
+
+    write_test_node(mut out, 2i32, 2i32, "chest", NODE_FLAG_UPPER_BODY, 20.0f32)
+    write_test_node(mut out, 0i32, -1i32, "weapon_R", NODE_FLAG_UPPER_BODY | NODE_FLAG_MUZZLE, 5.0f32)
+    write_test_node(mut out, 3i32, 1i32, "spine", NODE_FLAG_UPPER_BODY, 15.0f32)
+    write_test_node(mut out, -1i32, 0i32, "pelvis", NODE_FLAG_LOWER_BODY, 35.0f32)
+
+    write_test_clip(mut out, "idle", 1.0f32, 0.0f32, 35.0f32)
+    write_test_clip(mut out, "run_fwd", 0.6f32, 0.1f32, 38.0f32)
+    write_test_clip(mut out, "run_back", 0.6f32, -0.1f32, 36.0f32)
+    write_test_clip(mut out, "run_left", 0.6f32, 0.05f32, 37.0f32)
+    write_test_clip(mut out, "run_right", 0.6f32, -0.05f32, 37.0f32)
+    write_test_clip(mut out, "fire_recoil", 0.2f32, 0.45f32, 35.0f32)
+    write_test_clip(mut out, "death_front", 0.8f32, 1.2f32, 8.0f32)
+
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "source hor plus fov and camera shake math" {
+    let vfov = source_hor_plus_vfov_deg(90.0f32)
+    assert_near(vfov, 73.739795f32, 0.01f32)
+
+    let cam_full = CameraState {
+        prev_eye: Vec3.new(0.0f32, 68.0f32, 0.0f32),
+        curr_eye: Vec3.new(10.0f32, 68.0f32, 20.0f32),
+        pitch: 0.1f32,
+        yaw: -0.5f32,
+        trauma: 1.0f32,
+        elapsed_sec: 1.25f32,
+        screen_shake: true,
+        fov_desired_deg: 90.0f32,
+        aspect: 16.0f32 / 9.0f32,
+        near: 1.0f32,
+        far: 4096.0f32,
+    }
+    let m_full = evaluate_camera(cam_full, 0.5f32)
+    assert_near(m_full.eye.x, 5.0f32, 1e-4f32)
+    assert_near(m_full.eye.z, 10.0f32, 1e-4f32)
+    assert m_full.view.is_finite()
+    assert m_full.proj.is_finite()
+    assert m_full.view_proj.is_finite()
+    assert abs_f32(m_full.view.det() - 1.0f32) < 1e-3f32
+
+    let cam_half = CameraState { trauma: 0.5f32, ..cam_full }
+    let m_half = evaluate_camera(cam_half, 0.5f32)
+    assert_near(m_half.shake_pitch, m_full.shake_pitch * 0.25f32, 1e-5f32)
+    assert_near(m_half.shake_yaw, m_full.shake_yaw * 0.25f32, 1e-5f32)
+    assert_near(m_half.shake_roll, m_full.shake_roll * 0.25f32, 1e-5f32)
+
+    let cam_no_shake = CameraState { screen_shake: false, ..cam_full }
+    let m_none = evaluate_camera(cam_no_shake, 1.0f32)
+    assert_near(m_none.shake_pitch, 0.0f32, 1e-6f32)
+    assert_near(m_none.eye.x, 10.0f32, 1e-4f32)
+}
+
+test "pov minigun viewmodel transform heat tip and shell pool" {
+    let vm = PovMinigunState.new()
+    let fire_in = PovMinigunInput {
+        dt: 0.05f32,
+        phase: MinigunPhase.Firing,
+        spin_progress: 1.0f32,
+        barrel_angle: 1.57f32,
+        muzzle_flash_alpha: 0.9f32,
+        move_speed_ratio: 0.5f32,
+        is_grounded: true,
+        did_fire_volley: true,
+        viewmodel_fov_deg: 70.0f32,
+        aspect: 16.0f32 / 9.0f32,
+    }
+    let xf1 = vm.step(fire_in)
+    assert xf1.root_matrix.is_finite()
+    assert xf1.viewmodel_proj.is_finite()
+    assert xf1.heat_tip_emissive > 0.0f32
+    assert xf1.active_shells == 1u32
+    assert_near(xf1.barrel_angle, 1.57f32, 1e-5f32)
+
+    let shells = vm.shell_matrices()
+    assert shells.len() == SHELL_POOL_SIZE
+    assert shells[0u64].is_finite()
+
+    let cool_in = PovMinigunInput {
+        dt: 0.1f32,
+        phase: MinigunPhase.Idle,
+        spin_progress: 0.0f32,
+        did_fire_volley: false,
+        ..fire_in
+    }
+    let prev_heat = xf1.heat_tip_emissive
+    for _ in 0u64..10u64 {
+        let _ = vm.step(cool_in)
+    }
+    let xf_cool = vm.step(cool_in)
+    assert xf_cool.heat_tip_emissive <= prev_heat
+    assert xf_cool.active_shells == 0u32
+}
+
+test "hsbin parser round trip and error handling" {
+    let bad = Vec.filled<u8>(8u64, 0u8)
+    let trunc = try {
+        let _ = parse_hsbin(bad.view_of())?
+        false
+    } catch {
+        HsbinError.Truncated => true
+        HsbinError.BadMagic | HsbinError.UnsupportedVersion | HsbinError.InvalidUtf8 | HsbinError.InvalidCount => false
+    }
+    assert trunc
+
+    let bin = build_synthetic_skinned_hsbin()
+    let asset = parse_hsbin(bin.view_of())?
+    assert asset.meshes.len() == 1u64
+    assert asset.materials.len() == 1u64
+    assert asset.textures.len() == 1u64
+    assert asset.textures[0u64] == "assets/tex/heavy_0.webp"
+    assert asset.joint_count == 3u32
+    assert asset.nodes.len() == 4u64
+    assert asset.clips.len() == 7u64
+    assert asset.find_heat_tip_material().is_some()
+    assert asset.find_node_by_name("chest").is_some()
+    assert hs_render_parse_hsbin_check(bin.view_of()) == 1i32
+}
+
+test "skeletal evaluator blending additive recoil death and scene buffers" {
+    let bin = build_synthetic_skinned_hsbin()
+    let asset = parse_hsbin(bin.view_of())?
+
+    let eval = SkelEvaluator.new(EnemyClass.Heavy)
+    let run_in = SkelAnimInput {
+        state: AnimBaseState.Run,
+        dt: 0.05f32,
+        run_time_scale: 1.0f32,
+        fire_kick: 0.0f32,
+        aim_pitch: 0.2f32,
+        aim_yaw_delta: 0.1f32,
+        local_move_x: 0.6f32,
+        local_move_z: 0.8f32,
+        horiz_speed: 230.0f32,
+    }
+    let pal_run = eval.evaluate(asset, run_in)
+    assert pal_run.joint_count == 3u32
+    assert pal_run.matrices.len() == 3u64
+    for m in pal_run.matrices {
+        assert m.is_finite()
+        assert std.f32.is_finite(m.det())
+        assert abs_f32(m.det()) > 0.5f32
+    }
+    assert pal_run.weapon_socket_world.is_finite()
+    assert pal_run.weapon_socket_world.m[13u64] > 60.0f32
+
+    let eval_recoil = eval.clone()
+    let pal_recoil = eval_recoil.evaluate(asset, SkelAnimInput { fire_kick: 0.95f32, ..run_in })
+    assert pal_recoil.matrices[0u64].is_finite()
+    assert pal_recoil.matrices[2u64].is_finite()
+    assert abs_f32(pal_recoil.matrices[0u64].m[13u64] - pal_run.matrices[0u64].m[13u64]) < 2.0f32
+
+    eval.trigger_hit_flinch(0.5f32, -0.5f32, 0.8f32)
+    eval.trigger_landing(0.9f32)
+    let pal_flinch = eval.evaluate(asset, run_in)
+    assert pal_flinch.matrices[0u64].is_finite()
+
+    assert select_death_variant(0.0f32, -1.0f32, false) == DeathVariant.Front
+    assert select_death_variant(0.0f32, 1.0f32, false) == DeathVariant.Back
+    assert select_death_variant(-1.0f32, 0.0f32, false) == DeathVariant.Left
+    assert select_death_variant(1.0f32, 0.0f32, false) == DeathVariant.Right
+    assert select_death_variant(0.0f32, 0.0f32, true) == DeathVariant.Launch
+
+    eval.trigger_death(0.0f32, -1.0f32, false)
+    let death_in = SkelAnimInput { state: AnimBaseState.Death, dt: 0.05f32, ..run_in }
+    for _ in 0u64..20u64 {
+        let _ = eval.evaluate(asset, death_in)
+    }
+    let pal_dead = eval.evaluate(asset, death_in)
+    assert pal_dead.matrices[0u64].m[13u64] < 12.0f32
+
+    let fb = SceneFrameBuffers.new()
+    fb.push_skinned_asset(1u32, asset, Mat4.identity(), pal_run, InstanceParams.default())
+    let vm = PovMinigunState.new()
+    let pov = vm.step(PovMinigunInput {
+        dt: 0.05f32,
+        phase: MinigunPhase.Firing,
+        spin_progress: 1.0f32,
+        barrel_angle: 0.5f32,
+        muzzle_flash_alpha: 1.0f32,
+        move_speed_ratio: 0.0f32,
+        is_grounded: true,
+        did_fire_volley: true,
+        viewmodel_fov_deg: 70.0f32,
+        aspect: 16.0f32 / 9.0f32,
+    })
+    fb.push_pov_minigun(2u32, asset, pov)
+    let cam = evaluate_camera(CameraState {
+        prev_eye: Vec3.new(0.0f32, 68.0f32, 0.0f32),
+        curr_eye: Vec3.new(0.0f32, 68.0f32, 0.0f32),
+        pitch: 0.0f32,
+        yaw: 0.0f32,
+        trauma: 0.0f32,
+        elapsed_sec: 0.0f32,
+        screen_shake: false,
+        fov_desired_deg: 90.0f32,
+        aspect: 16.0f32 / 9.0f32,
+        near: 1.0f32,
+        far: 4096.0f32,
+    }, 1.0f32)
+    fb.push_camera_billboard(Vec3.new(0.0f32, 40.0f32, -100.0f32), cam, 16.0f32, Vec4 { x: 1.0f32, y: 0.8f32, z: 0.2f32, w: 1.0f32 })
+    fb.push_world_decal(Vec3.new(0.0f32, 0.42f32, -200.0f32), Vec3.new(0.0f32, 1.0f32, 0.0f32), 94.0f32, 0.28f32, Vec4 { x: 1.0f32, y: 1.0f32, z: 1.0f32, w: 0.9f32 })
+    fb.push_tracer_beam(Vec3.new(0.0f32, 60.0f32, -30.0f32), Vec3.new(0.0f32, 55.0f32, -400.0f32), cam.eye, 2.0f32, Vec4 { x: 1.0f32, y: 0.9f32, z: 0.4f32, w: 0.8f32 })
+
+    assert fb.draw_count() == 2u64
+    assert fb.instance_count() == 2u64
+    assert fb.skin_bone_count() == 3u64
+    assert fb.billboard_quad_count() == 3u64
+
+    let vp_out = Vec.filled<f32>(16u64, 0.0f32)
+    assert hs_render_version() == 1u32
+    assert hs_render_eval_camera_vp(0.0f32, 68.0f32, 0.0f32, 0.0f32, 0.0f32, 90.0f32, 16.0f32 / 9.0f32, mut vp_out.view_of_mut()) == 0i32
+    assert std.f32.is_finite(vp_out[0u64])
+}
