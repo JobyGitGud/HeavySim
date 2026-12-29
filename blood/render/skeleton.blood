@@ -32,21 +32,17 @@ pub enum DeathVariant {
 pub struct SkelAnimInput {
     pub state: AnimBaseState
     pub dt: f32
-    pub run_time_scale: f32
+    pub world_position: Vec3
+    pub ground: GroundPlane
+    pub feet_yaw: f32
+    pub vertical_speed: f32
+    pub death_progress: f32
     pub fire_kick: f32
     pub aim_pitch: f32
     pub aim_yaw_delta: f32
     pub local_move_x: f32
     pub local_move_z: f32
     pub horiz_speed: f32
-}
-
-@derive(Copy)
-pub struct ClassAimCorrection {
-    pub torso_yaw: f32
-    pub head_counter_yaw: f32
-    pub pitch_bias: f32
-    pub stride_hu: f32
 }
 
 pub struct SkinPalette {
@@ -57,15 +53,23 @@ pub struct SkinPalette {
 
 pub struct SkelEvaluator {
     pub class_id: EnemyClass
+    pub rig: Option<RigBindings>
+    pub reference: BonePose
+    pub pose: BonePose
+    pub scratch: BonePose
+    pub history: Option<MotionHistory>
+    pub gear: Vec<GearBone>
+    pub feet: Footwork
     pub loco_phase: f32
     pub idle_time: f32
     pub jump_time: f32
+    pub jumping: bool
     pub death_time: f32
     pub death_started: bool
     pub death_variant: DeathVariant
     pub recoil_time: f32
-    pub recoil_active: bool
-    pub was_recoiling: bool
+    pub recoil_strength: f32
+    pub last_kick: f32
     pub smoothed_move_x: f32
     pub smoothed_move_z: f32
     pub smoothed_move_blend: f32
@@ -74,78 +78,45 @@ pub struct SkelEvaluator {
     pub smoothed_aim_yaw: f32
     pub smoothed_strafe_bank: f32
     pub smoothed_fwd_lean: f32
-    pub flinch_pitch: f32
-    pub flinch_pitch_vel: f32
-    pub flinch_roll: f32
-    pub flinch_roll_vel: f32
-    pub flinch_yaw: f32
-    pub flinch_yaw_vel: f32
-    pub land_dip: f32
-    pub land_dip_vel: f32
+    pub flinch_pitch: Spring
+    pub flinch_roll: Spring
+    pub flinch_yaw: Spring
+    pub landing: Spring
     pub prop_spin_angle: f32
-}
-
-pub fn class_aim_correction(cls: EnemyClass) -> ClassAimCorrection {
-    match cls {
-        EnemyClass.Scout => ClassAimCorrection { torso_yaw: 0.0f32, head_counter_yaw: 0.0f32, pitch_bias: 0.0f32, stride_hu: 185.0f32 },
-        EnemyClass.Soldier => ClassAimCorrection { torso_yaw: -0.05f32, head_counter_yaw: 0.05f32, pitch_bias: -0.04f32, stride_hu: 148.0f32 },
-        EnemyClass.Pyro => ClassAimCorrection { torso_yaw: -0.94f32, head_counter_yaw: 0.91f32, pitch_bias: 0.04f32, stride_hu: 160.0f32 },
-        EnemyClass.Demoman => ClassAimCorrection { torso_yaw: -0.85f32, head_counter_yaw: 0.6f32, pitch_bias: 0.02f32, stride_hu: 156.0f32 },
-        EnemyClass.Heavy => ClassAimCorrection { torso_yaw: -0.91f32, head_counter_yaw: 0.28f32, pitch_bias: 0.15f32, stride_hu: 136.0f32 },
-        EnemyClass.Medic => ClassAimCorrection { torso_yaw: -1.0f32, head_counter_yaw: 0.96f32, pitch_bias: 0.14f32, stride_hu: 168.0f32 },
-    }
 }
 
 pub fn SkelEvaluator.new(class_id: EnemyClass) -> SkelEvaluator {
     SkelEvaluator {
         class_id,
-        loco_phase: 0.0f32,
-        idle_time: 0.0f32,
-        jump_time: 0.0f32,
-        death_time: 0.0f32,
-        death_started: false,
-        death_variant: DeathVariant.Default,
-        recoil_time: 0.0f32,
-        recoil_active: false,
-        was_recoiling: false,
-        smoothed_move_x: 0.0f32,
-        smoothed_move_z: 0.0f32,
-        smoothed_move_blend: 0.0f32,
-        smoothed_jump_blend: 0.0f32,
-        smoothed_aim_pitch: 0.0f32,
-        smoothed_aim_yaw: 0.0f32,
-        smoothed_strafe_bank: 0.0f32,
-        smoothed_fwd_lean: 0.0f32,
-        flinch_pitch: 0.0f32,
-        flinch_pitch_vel: 0.0f32,
-        flinch_roll: 0.0f32,
-        flinch_roll_vel: 0.0f32,
-        flinch_yaw: 0.0f32,
-        flinch_yaw_vel: 0.0f32,
-        land_dip: 0.0f32,
-        land_dip_vel: 0.0f32,
-        prop_spin_angle: 0.0f32,
+        rig: .None,
+        reference: BonePose.empty(), pose: BonePose.empty(), scratch: BonePose.empty(),
+        history: .None, gear: [], feet: Footwork.new(),
+        loco_phase: 0.0f32, idle_time: 0.0f32, jump_time: 0.0f32, jumping: false,
+        death_time: 0.0f32, death_started: false, death_variant: DeathVariant.Default,
+        recoil_time: 0.0f32, recoil_strength: 0.0f32, last_kick: 0.0f32,
+        smoothed_move_x: 0.0f32, smoothed_move_z: 0.0f32,
+        smoothed_move_blend: 0.0f32, smoothed_jump_blend: 0.0f32,
+        smoothed_aim_pitch: 0.0f32, smoothed_aim_yaw: 0.0f32,
+        smoothed_strafe_bank: 0.0f32, smoothed_fwd_lean: 0.0f32,
+        flinch_pitch: Spring.zero(), flinch_roll: Spring.zero(), flinch_yaw: Spring.zero(),
+        landing: Spring.zero(), prop_spin_angle: 0.0f32,
     }
 }
 
 pub fn SkelEvaluator.reset(mut s: SkelEvaluator) {
-    let cls = s.class_id
-    s = SkelEvaluator.new(cls)
+    s = SkelEvaluator.new(s.class_id)
 }
 
 pub fn SkelEvaluator.trigger_hit_flinch(mut s: SkelEvaluator, local_dir_x: f32, local_dir_z: f32, strength: f32) {
     let st = clamp_f32(strength, 0.15f32, 1.4f32)
-    s.flinch_pitch_vel = clamp_f32(s.flinch_pitch_vel - local_dir_z * 5.2f32 * st, -7.5f32, 7.5f32)
-    s.flinch_roll_vel = clamp_f32(s.flinch_roll_vel - local_dir_x * 4.4f32 * st, -6.5f32, 6.5f32)
-    s.flinch_yaw_vel = clamp_f32(s.flinch_yaw_vel + local_dir_x * 3.1f32 * st, -5.5f32, 5.5f32)
+    s.flinch_pitch.impulse(-local_dir_z * 6.8f32 * st, 9.0f32)
+    s.flinch_roll.impulse(-local_dir_x * 5.8f32 * st, 7.8f32)
+    s.flinch_yaw.impulse(local_dir_x * 4.4f32 * st, 6.0f32)
 }
 
 pub fn SkelEvaluator.trigger_landing(mut s: SkelEvaluator, impact_strength: f32) {
-    let st = clamp_f32(impact_strength, 0.2f32, 1.2f32)
-    let dip = -42.0f32 * st
-    if dip < s.land_dip_vel {
-        s.land_dip_vel = dip
-    }
+    let st = clamp_f32(impact_strength, 0.2f32, 1.35f32)
+    s.landing.speed = std.f32.min(s.landing.speed, -115.0f32 * st)
 }
 
 pub fn select_death_variant(local_hit_x: f32, local_hit_z: f32, is_launch: bool) -> DeathVariant {
@@ -173,13 +144,6 @@ priv fn death_clip_name(v: DeathVariant) -> str {
         DeathVariant.Launch => "death_launch",
         DeathVariant.Default => "death",
     }
-}
-
-priv fn step_spring(val: f32, vel: f32, stiffness: f32, damping: f32, dt: f32) -> (f32, f32) {
-    let accel = (0.0f32 - stiffness) * val - damping * vel
-    let next_vel = vel + accel * dt
-    let next_val = val + next_vel * dt
-    (next_val, next_vel)
 }
 
 priv fn find_keyframe_span(times: [f32], t: f32) -> (u64, u64, f32) {
@@ -224,113 +188,6 @@ priv fn sample_channel_quat(ch: HsChannel, t: f32) -> Quat {
     a.nlerp(b, span.2)
 }
 
-priv fn sample_clip_pose(
-    asset: HsAsset,
-    clip_idx: u64,
-    time_sec: f32,
-    mut pos: Vec<Vec3>,
-    mut rot: Vec<Quat>,
-    mut scl: Vec<Vec3>,
-) {
-    let n = asset.nodes.len()
-    for i in 0u64..n {
-        pos[i] = asset.nodes[i].rest_pos
-        rot[i] = asset.nodes[i].rest_rot
-        scl[i] = asset.nodes[i].rest_scale
-    }
-    let .Some(clip) = asset.clips.get_view(clip_idx) else {
-        return
-    }
-    for ci in 0u64..clip.channels.len() {
-        let .Some(ch) = clip.channels.get_view(ci) else {
-            continue
-        }
-        let ni = ch.node_idx.to_u64()
-        if ni >= n || ch.times.is_empty() {
-            continue
-        }
-        if ch.target_path == 0u32 {
-            pos[ni] = sample_channel_vec3(ch, time_sec)
-        } else if ch.target_path == 1u32 {
-            rot[ni] = sample_channel_quat(ch, time_sec)
-        } else if ch.target_path == 2u32 {
-            scl[ni] = sample_channel_vec3(ch, time_sec)
-        }
-    }
-}
-
-priv fn accumulate_pose(
-    weight: f32,
-    src_pos: Vec<Vec3>,
-    src_rot: Vec<Quat>,
-    src_scl: Vec<Vec3>,
-    mut acc_pos: Vec<Vec3>,
-    mut acc_rot: Vec<Quat>,
-    mut acc_scl: Vec<Vec3>,
-    mut acc_w: f32,
-) {
-    if weight <= 1e-4f32 {
-        return
-    }
-    let n = acc_pos.len()
-    if acc_w <= 1e-4f32 {
-        for i in 0u64..n {
-            acc_pos[i] = src_pos[i].scale(weight)
-            acc_rot[i] = src_rot[i]
-            acc_scl[i] = src_scl[i].scale(weight)
-        }
-        acc_w = weight
-        return
-    }
-    let blend_t = weight / (acc_w + weight)
-    for i in 0u64..n {
-        acc_pos[i] = acc_pos[i].add(src_pos[i].scale(weight))
-        acc_rot[i] = acc_rot[i].nlerp(src_rot[i], blend_t)
-        acc_scl[i] = acc_scl[i].add(src_scl[i].scale(weight))
-    }
-    acc_w = acc_w + weight
-}
-
-priv fn apply_additive_upper_recoil(
-    asset: HsAsset,
-    recoil_clip_idx: u64,
-    idle_clip_idx_opt: Option<u64>,
-    recoil_time: f32,
-    weight: f32,
-    mut pos: Vec<Vec3>,
-    mut rot: Vec<Quat>,
-) {
-    if weight <= 1e-4f32 {
-        return
-    }
-    let n = asset.nodes.len()
-    let rec_pos = Vec.filled<Vec3>(n, Vec3.zero())
-    let rec_rot = Vec.filled<Quat>(n, Quat.identity())
-    let rec_scl = Vec.filled<Vec3>(n, Vec3.one())
-    sample_clip_pose(asset, recoil_clip_idx, recoil_time, mut rec_pos, mut rec_rot, mut rec_scl)
-
-    let ref_pos = Vec.filled<Vec3>(n, Vec3.zero())
-    let ref_rot = Vec.filled<Quat>(n, Quat.identity())
-    let ref_scl = Vec.filled<Vec3>(n, Vec3.one())
-    if idle_clip_idx_opt is .Some(idle_idx) {
-        sample_clip_pose(asset, idle_idx, 0.0f32, mut ref_pos, mut ref_rot, mut ref_scl)
-    } else {
-        sample_clip_pose(asset, recoil_clip_idx, 0.0f32, mut ref_pos, mut ref_rot, mut ref_scl)
-    }
-
-    for i in 0u64..n {
-        if (asset.nodes[i].flags & NODE_FLAG_LOWER_BODY) != 0u32 {
-            continue
-        }
-        if (asset.nodes[i].flags & NODE_FLAG_UPPER_BODY) == 0u32 {
-            continue
-        }
-        let dp = rec_pos[i].sub(ref_pos[i]).scale(weight)
-        pos[i] = pos[i].add(dp)
-        rot[i] = Quat.apply_additive(rot[i], ref_rot[i], rec_rot[i], weight)
-    }
-}
-
 priv fn compose_actor_delta(pitch: f32, yaw: f32, roll: f32) -> Quat {
     let q = Quat.identity()
     if abs_f32(yaw) > 1e-5f32 {
@@ -345,324 +202,359 @@ priv fn compose_actor_delta(pitch: f32, yaw: f32, roll: f32) -> Quat {
     q.normalize()
 }
 
-pub fn compute_node_worlds(
-    nodes: [HsNode],
-    pos: [Vec3],
-    rot: [Quat],
-    scl: [Vec3],
-) -> Vec<Mat4> {
+@derive(Copy)
+pub struct NodeStep {
+    pub index: u64
+    pub parent: i32
+}
+
+pub struct NodeWorlds {
+    pub order: Vec<NodeStep>
+    pub matrices: Vec<Mat4>
+}
+
+pub fn NodeWorlds.new(nodes: [HsNode]) -> NodeWorlds {
     let n = nodes.len()
-    let locals = Vec.with_capacity<Mat4>(n)
-    for i in 0u64..n {
-        locals.push(Mat4.from_trs(pos[i], rot[i], scl[i]))
-    }
-    let worlds = Vec.filled<Mat4>(n, Mat4.identity())
-    let done = Vec.filled<bool>(n, false)
-    let remaining = n
-    let pass: u64 = 0u64
-    while remaining > 0u64 && pass <= n {
-        let progressed = false
+    let order = Vec.with_capacity<NodeStep>(n)
+    let seen = Vec.filled<bool>(n, false)
+    while order.len() < n {
+        let before = order.len()
         for i in 0u64..n {
-            if done[i] {
-                continue
-            }
+            if seen[i] { continue }
             let p = nodes[i].parent_idx
-            if p < 0i32 || p.to_u64() >= n {
-                worlds[i] = locals[i]
-                done[i] = true
-                remaining = remaining - 1u64
-                progressed = true
-            } else if done[p.to_u64()] {
-                worlds[i] = worlds[p.to_u64()].mul(locals[i])
-                done[i] = true
-                remaining = remaining - 1u64
-                progressed = true
-            }
+            let valid = p >= 0i32 && p.to_u64() < n
+            if valid && !seen[p.to_u64()] { continue }
+            order.push(NodeStep { index: i, parent: if valid { p } else { -1i32 } })
+            seen[i] = true
         }
-        if !progressed {
+        if order.len() == before {
             for i in 0u64..n {
-                if !done[i] {
-                    worlds[i] = locals[i]
-                    done[i] = true
-                }
+                if !seen[i] { order.push(NodeStep { index: i, parent: -1i32 }) }
             }
-            break
         }
-        pass = pass + 1u64
     }
-    worlds
+    NodeWorlds { order: move order, matrices: Vec.filled<Mat4>(n, Mat4.identity()) }
+}
+
+pub fn NodeWorlds.update(mut world: NodeWorlds, pos: [Vec3], rot: [Quat], scl: [Vec3]) {
+    for step in world.order {
+        let i = step.index
+        let local = Mat4.from_trs(pos[i], rot[i], scl[i])
+        world.matrices[i] = if step.parent >= 0i32 { world.matrices[step.parent.to_u64()].mul(local) } else { local }
+    }
+}
+
+pub fn compute_node_worlds(nodes: [HsNode], pos: [Vec3], rot: [Quat], scl: [Vec3]) -> Vec<Mat4> {
+    let worlds = NodeWorlds.new(nodes)
+    worlds.update(pos, rot, scl)
+    move worlds.matrices
 }
 
 pub fn compute_rigid_node_worlds(asset: HsAsset, barrel_angle: f32) -> Vec<Mat4> {
-    let n = asset.nodes.len()
-    let pos = Vec.with_capacity<Vec3>(n)
-    let rot = Vec.with_capacity<Quat>(n)
-    let scl = Vec.with_capacity<Vec3>(n)
-    let q_spin = Quat.from_axis_angle(Vec3.new(0.0f32, 0.0f32, 1.0f32), barrel_angle)
-    for i in 0u64..n {
-        pos.push(asset.nodes[i].rest_pos)
-        let r = if (asset.nodes[i].flags & NODE_FLAG_BARREL_CLUSTER) != 0u32 {
-            asset.nodes[i].rest_rot.mul(q_spin).normalize()
+    let worlds = NodeWorlds.new(asset.nodes.view_of())
+    let spin = Quat.from_axis_angle(Vec3.new(0.0f32, 0.0f32, 1.0f32), barrel_angle)
+    for step in worlds.order {
+        let node = asset.nodes[step.index]
+        let rot = if (node.flags & NODE_FLAG_BARREL_CLUSTER) != 0u32 {
+            node.rest_rot.mul(spin).normalize()
         } else {
-            asset.nodes[i].rest_rot
+            node.rest_rot
         }
-        rot.push(r)
-        scl.push(asset.nodes[i].rest_scale)
+        let local = Mat4.from_trs(node.rest_pos, rot, node.rest_scale)
+        worlds.matrices[step.index] = if step.parent >= 0i32 { worlds.matrices[step.parent.to_u64()].mul(local) } else { local }
     }
-    compute_node_worlds(asset.nodes.view_of(), pos.view_of(), rot.view_of(), scl.view_of())
+    move worlds.matrices
+}
+
+priv fn locomotion(
+    mut s: SkelEvaluator, asset: HsAsset, rig: RigBindings, input: SkelAnimInput, motion: MotionDelta, dt: f32,
+) {
+    let running = input.state == AnimBaseState.Run
+    let takeoff = input.state == AnimBaseState.JumpTuck && rig.jump.is_some()
+    let touchdown = !takeoff && s.jumping
+    let moving = (running || takeoff) && input.horiz_speed > 0.01f32
+    let start = moving && s.feet.planted[0u64].is_some() && s.smoothed_move_blend < 0.001f32
+    if takeoff && !s.jumping { s.jump_time = 0.0f32 }
+    s.jumping = takeoff
+    s.idle_time = s.idle_time + dt
+    s.jump_time = s.jump_time + dt
+    let dir_alpha = 1.0f32 - std.f32.exp(-23.0f32 * dt)
+    let x = if moving { input.local_move_x } else { 0.0f32 }
+    let z = if moving { input.local_move_z } else { 0.0f32 }
+    s.smoothed_move_x = lerp_f32(s.smoothed_move_x, x, dir_alpha)
+    s.smoothed_move_z = lerp_f32(s.smoothed_move_z, z, dir_alpha)
+    let sx = s.smoothed_move_x
+    let sz = s.smoothed_move_z
+    let mag = sqrt_f32(sx * sx + sz * sz)
+    let grade = if mag > 0.001f32 { abs_f32(input.ground.slope_x * sx + input.ground.slope_z * sz) / mag } else { 0.0f32 }
+    let reach = 1.0f32 - 0.125f32 * std.f32.min(grade, 0.52f32)
+    let target = if moving { clamp_f32(input.horiz_speed / (rig.strides[0u64] * 0.77f32), 0.0f32, reach) } else { 0.0f32 }
+    let blend = if s.history.is_none() { 1.0f32 } else { 1.0f32 - std.f32.exp(-17.0f32 * dt) }
+    s.smoothed_move_blend = lerp_f32(s.smoothed_move_blend, target, blend)
+    if !moving && s.smoothed_move_blend < 0.015f32 { s.smoothed_move_blend = 0.0f32 }
+    let jump_target = if takeoff {
+        ease(0.0f32, 0.111f32, s.jump_time) * (1.0f32 - ease(136.0f32, 286.0f32, -input.vertical_speed))
+    } else { 0.0f32 }
+    s.smoothed_jump_blend = lerp_f32(s.smoothed_jump_blend, jump_target, 1.0f32 - std.f32.exp(-22.0f32 * dt))
+    let jump = s.smoothed_jump_blend
+    let rates: [f32; 4] = [
+        std.f32.max(sz, 0.0f32) / rig.strides[0u64],
+        std.f32.max(-sz, 0.0f32) / rig.strides[1u64],
+        std.f32.max(sx, 0.0f32) / rig.strides[2u64],
+        std.f32.max(-sx, 0.0f32) / rig.strides[3u64],
+    ]
+    let sum = rates[0u64] + rates[1u64] + rates[2u64] + rates[3u64]
+    let weight = if sum > 1e-7f32 { s.smoothed_move_blend * (1.0f32 - jump) } else { 0.0f32 }
+    let travel = sqrt_f32(motion.travel.x * motion.travel.x + motion.travel.z * motion.travel.z)
+    if moving && mag > 1e-5f32 {
+        if start { s.loco_phase = if sz < 0.0f32 { 0.602f32 } else { 0.102f32 } }
+        let distance = if travel > 1e-5f32 && travel < 64.0f32 { travel } else { dt * input.horiz_speed }
+        let advance = distance * sum / (mag * std.f32.max(target, 0.08f32))
+        s.loco_phase = std.f32.rem_euclid(s.loco_phase + advance, 1.0f32)
+        if touchdown {
+            let u = std.f32.rem_euclid(s.loco_phase, 0.5f32)
+            if u > 0.245f32 { s.loco_phase = std.f32.rem_euclid(s.loco_phase - u + 0.5f32, 1.0f32) }
+        }
+    }
+    let total = std.f32.max(0.0f32, 1.0f32 - jump - weight)
+    if total > 1e-4f32 {
+        if rig.idle is .Some(ci) {
+            let dur = clip_duration(asset, ci)
+            let t = if dur > 1e-5f32 { std.f32.rem_euclid(s.idle_time, dur) } else { 0.0f32 }
+            s.pose.sample(asset, ci, t)
+        } else {
+            s.pose.rest(asset)
+        }
+    }
+    if weight > 1e-4f32 {
+        for i in 0u64..4u64 {
+            let w = rates[i] * weight / sum
+            if w <= 1e-4f32 { continue }
+            let ci = match rig.run[i] { .Some(index) => Option.Some(index), .None => rig.run[0u64] }
+            if ci is .Some(index) {
+                let time = s.loco_phase * clip_duration(asset, index)
+                if total <= 1e-4f32 {
+                    s.pose.sample(asset, index, time)
+                } else {
+                    s.scratch.sample(asset, index, time)
+                    s.pose.mix(s.scratch, w / (total + w))
+                }
+                total = total + w
+            }
+        }
+    }
+    if jump > 1e-4f32 {
+        if rig.jump is .Some(index) {
+            let dur = clip_duration(asset, index)
+            let extend = ease(104.0f32, 271.0f32, -input.vertical_speed)
+            let airborne = std.f32.min(s.jump_time, dur * 0.63f32)
+            let time = if takeoff { lerp_f32(airborne, dur * 0.97f32, extend) } else { dur }
+            if total <= 1e-4f32 {
+                s.pose.sample(asset, index, time)
+            } else {
+                s.scratch.sample(asset, index, time)
+                s.pose.mix(s.scratch, jump / (total + jump))
+            }
+            total = total + jump
+        }
+    }
+    if total <= 1e-4f32 { s.pose.rest(asset) }
+}
+
+priv fn recoil(mut s: SkelEvaluator, asset: HsAsset, rig: RigBindings, kick: f32, dt: f32) {
+    let .Some(index) = rig.recoil else { return }
+    let dur = clip_duration(asset, index)
+    let pulse = kick > 0.12f32 && kick > s.last_kick + 0.035f32
+    s.last_kick = kick
+    if pulse {
+        s.recoil_time = 0.0f32
+        s.recoil_strength = clamp_f32(0.5f32 + kick * 0.5f32, 0.0f32, 1.0f32)
+    }
+    if s.recoil_strength <= 0.0f32 { return }
+    s.recoil_time = s.recoil_time + dt
+    if s.recoil_time >= dur {
+        s.recoil_strength = 0.0f32
+        return
+    }
+    s.scratch.sample(asset, index, s.recoil_time)
+    s.pose.layer_upper(asset, s.reference, s.scratch, s.recoil_strength)
+}
+
+priv fn soft_limit(value: f32, knee: f32) -> f32 {
+    let excess = abs_f32(value) - knee
+    if excess <= 0.0f32 { return value }
+    let limited = knee + knee * excess / (knee + excess)
+    if value < 0.0f32 { -limited } else { limited }
+}
+
+priv fn shoulder_aim(mut pose: BonePose, asset: HsAsset, rig: RigBindings, chest: Quat, delta: Quat) {
+    let .Some(pair) = rig.shoulders else { return }
+    if delta.x * delta.x + delta.y * delta.y + delta.z * delta.z < 1e-9f32 { return }
+    let left = pose.actor(asset, pair.left).pos
+    let right = pose.actor(asset, pair.right).pos
+    let center = left.lerp(right, 0.5f32)
+    let up = chest.rotate_vec3(Vec3.new(0.0f32, 1.0f32, 0.0f32))
+    let nodes: [Option<u64>; 3] = [.Some(pair.left), .Some(pair.right), pair.mount]
+    for i in 0u64..3u64 {
+        let .Some(index) = nodes[i] else { continue }
+        let pivot = pose.actor(asset, index).pos.sub(center)
+        let travel = delta.rotate_vec3(pivot).sub(pivot)
+        if i < 2u64 {
+            if rig.arms[i] is .Some(chain) {
+                let shoulder = pose.actor(asset, chain.upper).pos.sub(center)
+                let rise = delta.rotate_vec3(shoulder).sub(shoulder).dot(up)
+                if rise > 0.0f32 {
+                    let limit = shoulder.len() * 0.21f32
+                    travel = travel.add(up.scale(soft_limit(rise, limit) - rise))
+                }
+            }
+        }
+        pose.offset_actor(asset, index, travel)
+        pose.rotate_actor(asset, index, delta)
+    }
+}
+
+priv fn aim(mut s: SkelEvaluator, asset: HsAsset, rig: RigBindings, input: SkelAnimInput, dt: f32) {
+    let follow = 1.0f32 - std.f32.exp(-19.0f32 * dt)
+    let min_pitch = if s.class_id == EnemyClass.Heavy { -0.35f32 } else { -0.72f32 }
+    let pitch = clamp_f32(input.aim_pitch, min_pitch, 0.81f32)
+    let yaw = clamp_f32(input.aim_yaw_delta, -1.09f32, 1.09f32)
+    s.smoothed_aim_pitch = lerp_f32(s.smoothed_aim_pitch, pitch, follow)
+    s.smoothed_aim_yaw = lerp_f32(s.smoothed_aim_yaw, yaw, follow)
+    let bank = clamp_f32(-s.smoothed_move_x * 0.084f32, -0.11f32, 0.11f32)
+    let lean = clamp_f32(s.smoothed_move_z * 0.095f32, -0.075f32, 0.14f32)
+    let lag = 1.0f32 - std.f32.exp(-12.0f32 * dt)
+    s.smoothed_strafe_bank = lerp_f32(s.smoothed_strafe_bank, bank, lag)
+    s.smoothed_fwd_lean = lerp_f32(s.smoothed_fwd_lean, lean, lag)
+    s.flinch_pitch.step(0.0f32, 16.0f32, 0.57f32, 0.3f32, dt)
+    s.flinch_roll.step(0.0f32, 15.0f32, 0.56f32, 0.25f32, dt)
+    s.flinch_yaw.step(0.0f32, 13.5f32, 0.61f32, 0.22f32, dt)
+    let p = clamp_f32(s.smoothed_aim_pitch + s.flinch_pitch.value, min_pitch, 0.81f32)
+    let y = clamp_f32(s.smoothed_aim_yaw + s.flinch_yaw.value, -1.09f32, 1.09f32)
+    let r = clamp_f32(s.smoothed_strafe_bank + s.flinch_roll.value, -0.25f32, 0.25f32)
+    let dip = s.landing.value
+    let carry = rig.shoulders.is_some()
+    let braced = carry && (s.class_id == EnemyClass.Pyro || s.class_id == EnemyClass.Demoman)
+    let brace = if braced { ease(0.0f32, 0.52f32, -p) } else { 0.0f32 }
+    let pitch_bend = if carry { soft_limit(p, 0.24f32) } else { p }
+    if braced {
+        pitch_bend = pitch_bend * (1.0f32 - 0.88f32 * brace)
+        let moving = s.smoothed_move_blend
+        let tuck = s.smoothed_jump_blend
+        let balance = if s.class_id == EnemyClass.Pyro { 0.255f32 } else { 0.17f32 }
+        pitch_bend = pitch_bend + lerp_f32(0.06f32, balance, moving) * brace
+        let lift = if s.class_id == EnemyClass.Pyro { 0.28f32 } else { 0.25f32 }
+        pitch_bend = pitch_bend + lift * tuck * (1.0f32 - brace * 0.6f32)
+    }
+    let yaw_bend = if carry { soft_limit(y, 0.375f32) } else { y }
+    let bank_bend = if carry { soft_limit(r, 0.122f32) } else { r }
+    let spine = compose_actor_delta(pitch_bend * 0.46f32 - s.smoothed_fwd_lean + dip * 0.026f32, yaw_bend * 0.45f32, bank_bend * 0.61f32)
+    let chest = compose_actor_delta(pitch_bend + dip * 0.012f32, yaw_bend, bank_bend)
+    let gaze = compose_actor_delta(p + s.flinch_pitch.value * 0.31f32, y + s.flinch_yaw.value * 0.31f32, r * 0.29f32)
+    let head = if carry {
+        let turn = gaze.mul(chest.conjugate())
+        gaze.nlerp(chest, (0.21f32 + 0.19f32 * brace) * ease(0.017f32, 0.08f32, 1.0f32 - abs_f32(turn.w)))
+    } else { gaze }
+    let targets: [Quat; 4] = [
+        spine.mul(Quat.identity().nlerp(rig.align, 0.4f32)),
+        chest.mul(rig.align),
+        chest.mul(rig.align).nlerp(head, 0.53f32),
+        head,
+    ]
+    let pivot = if rig.stand_alone.is_some() && rig.torso[1u64].is_some() {
+        s.pose.actor(asset, rig.torso[1u64] ?? 0u64)
+    } else { ActorFrame { pos: Vec3.zero(), rot: Quat.identity() } }
+    let prior = Quat.identity()
+    for i in 0u64..4u64 {
+        if rig.torso[i] is .Some(node) {
+            s.pose.rotate_actor(asset, node, targets[i].mul(prior.conjugate()))
+            prior = targets[i]
+        }
+    }
+    if rig.stand_alone is .Some(handle) {
+        if rig.torso[1u64] is .Some(ci) {
+            let old = s.pose.actor(asset, handle)
+            let target = s.pose.actor(asset, ci).compose(old.relative_to(pivot))
+            s.pose.offset_actor(asset, handle, target.pos.sub(old.pos))
+            s.pose.rotate_actor(asset, handle, target.rot.mul(old.rot.conjugate()))
+        }
+    }
+    if carry {
+        let full = compose_actor_delta(p + dip * 0.012f32, y, r)
+        shoulder_aim(mut s.pose, asset, rig, chest, full.mul(chest.conjugate()))
+    }
+    if rig.spin is .Some(index) {
+        let speed = clamp_f32(input.fire_kick, 0.0f32, 1.0f32) * 27.0f32
+        s.prop_spin_angle = std.f32.rem_euclid(s.prop_spin_angle + dt * speed, std.f32.TAU)
+        let turn = Quat.from_axis_angle(Vec3.new(0.0f32, 1.0f32, 0.0f32), s.prop_spin_angle)
+        s.pose.rot[index] = s.pose.rot[index].mul(turn).normalize()
+    }
+}
+
+priv fn death_pose(mut s: SkelEvaluator, asset: HsAsset, progress: f32, dt: f32) {
+    let prior = s.death_time
+    if !s.death_started {
+        s.death_started = true
+        s.death_time = 0.0f32
+        s.recoil_strength = 0.0f32
+    }
+    let clip = match asset.find_clip_index(death_clip_name(s.death_variant)) {
+        .Some(i) => Option.Some(i),
+        .None => asset.find_clip_index("death"),
+    }
+    let .Some(index) = clip else { return }
+    let dur = clip_duration(asset, index)
+    s.death_time = std.f32.min(dur, std.f32.max(s.death_time + dt, dur * progress * 1.13f32))
+    if prior < 0.102f32 && s.history.is_some() {
+        let blend = clamp_f32((s.death_time - prior) / (0.102f32 - prior), 0.0f32, 1.0f32)
+        s.scratch.sample(asset, index, s.death_time)
+        s.pose.mix(s.scratch, blend)
+    } else {
+        s.pose.sample(asset, index, s.death_time)
+    }
 }
 
 pub fn SkelEvaluator.evaluate(mut s: SkelEvaluator, asset: HsAsset, input: SkelAnimInput) -> SkinPalette {
-    let safe_dt = clamp_f32(input.dt, 0.0f32, 0.05f32)
+    let dt = clamp_f32(input.dt, 0.0f32, 0.1f32)
     let n = asset.nodes.len()
-    let pos = Vec.with_capacity<Vec3>(n)
-    let rot = Vec.with_capacity<Quat>(n)
-    let scl = Vec.with_capacity<Vec3>(n)
-    for i in 0u64..n {
-        pos.push(asset.nodes[i].rest_pos)
-        rot.push(asset.nodes[i].rest_rot)
-        scl.push(asset.nodes[i].rest_scale)
+    let rig = match move std.mem.take(mut s.rig) {
+        .Some(r) => move r,
+        .None => {
+            let binding = bind_rig(asset, s.class_id, mut s.reference, mut s.scratch)
+            s.gear = bind_gear(asset)
+            s.pose.rest(asset)
+            binding
+        },
     }
-
-    let idle_opt = asset.find_clip_index("idle")
-    let jump_opt = asset.find_clip_index("jump_tuck")
-    let fwd_opt = asset.find_clip_index("run_fwd")
-    let back_opt = asset.find_clip_index("run_back")
-    let left_opt = asset.find_clip_index("run_left")
-    let right_opt = asset.find_clip_index("run_right")
-    let recoil_opt = asset.find_clip_index("fire_recoil")
-
     if input.state == AnimBaseState.Death {
-        if !s.death_started {
-            s.death_started = true
-            s.death_time = 0.0f32
-            s.recoil_active = false
-        } else {
-            s.death_time = s.death_time + safe_dt
-        }
-        let d_idx_opt = match asset.find_clip_index(death_clip_name(s.death_variant)) {
-            .Some(idx) => Option.Some(idx),
-            .None => asset.find_clip_index("death"),
-        }
-        if d_idx_opt is .Some(d_idx) {
-            let dur = match asset.clips.get_view(d_idx) {
-                .Some(c) => c.duration_sec,
-                .None => 0.0f32,
-            }
-            let clamped_t = clamp_f32(s.death_time, 0.0f32, dur)
-            sample_clip_pose(asset, d_idx, clamped_t, mut pos, mut rot, mut scl)
-        }
+        death_pose(mut s, asset, input.death_progress, dt)
     } else {
-        let corr = class_aim_correction(s.class_id)
-        let move_alpha = 1.0f32 - std.f32.exp(-15.0f32 * safe_dt)
-        let jump_alpha = 1.0f32 - std.f32.exp(-16.0f32 * safe_dt)
-        let target_mx = if input.state == AnimBaseState.Run { clamp_f32(input.local_move_x, -1.25f32, 1.25f32) } else { 0.0f32 }
-        let target_mz = if input.state == AnimBaseState.Run { clamp_f32(input.local_move_z, -1.25f32, 1.25f32) } else { 0.0f32 }
-        s.smoothed_move_x = s.smoothed_move_x + (target_mx - s.smoothed_move_x) * move_alpha
-        s.smoothed_move_z = s.smoothed_move_z + (target_mz - s.smoothed_move_z) * move_alpha
-        let raw_mag = sqrt_f32(s.smoothed_move_x * s.smoothed_move_x + s.smoothed_move_z * s.smoothed_move_z)
-        let target_blend = if input.state == AnimBaseState.Run { clamp_f32(raw_mag, 0.18f32, 1.0f32) } else { 0.0f32 }
-        s.smoothed_move_blend = s.smoothed_move_blend + (target_blend - s.smoothed_move_blend) * move_alpha
-
-        let target_jump = if input.state == AnimBaseState.JumpTuck && jump_opt.is_some() { 1.0f32 } else { 0.0f32 }
-        s.smoothed_jump_blend = s.smoothed_jump_blend + (target_jump - s.smoothed_jump_blend) * jump_alpha
-        let ground_scale = 1.0f32 - s.smoothed_jump_blend
-
-        let eff_speed = if input.horiz_speed > 0.0f32 {
-            input.horiz_speed
-        } else {
-            std.f32.max(0.0f32, input.run_time_scale) * corr.stride_hu * 1.45f32
-        }
-        if s.smoothed_move_blend > 0.01f32 && ground_scale > 0.01f32 {
-            let stride_rate = clamp_f32(eff_speed / corr.stride_hu, 0.55f32, 2.4f32)
-            s.loco_phase = std.f32.rem_euclid(s.loco_phase + safe_dt * stride_rate, 1.0f32)
-        }
-        s.idle_time = s.idle_time + safe_dt
-        s.jump_time = s.jump_time + safe_dt
-
-        let w_fwd: f32 = 0.0f32
-        let w_back: f32 = 0.0f32
-        let w_left: f32 = 0.0f32
-        let w_right: f32 = 0.0f32
-        if raw_mag > 1e-4f32 && s.smoothed_move_blend > 0.001f32 {
-            let abs_max = std.f32.max(abs_f32(s.smoothed_move_x), abs_f32(s.smoothed_move_z))
-            let sx = s.smoothed_move_x / abs_max
-            let sz = s.smoothed_move_z / abs_max
-            let cf = std.f32.max(0.0f32, sz)
-            let cb = std.f32.max(0.0f32, 0.0f32 - sz)
-            let cl = std.f32.max(0.0f32, sx)
-            let cr = std.f32.max(0.0f32, 0.0f32 - sx)
-            let wsum = cf + cb + cl + cr
-            if wsum > 1e-5f32 {
-                let factor = (s.smoothed_move_blend * ground_scale) / wsum
-                w_fwd = cf * factor
-                w_back = cb * factor
-                w_left = cl * factor
-                w_right = cr * factor
-            }
-        }
-        let w_idle = std.f32.max(0.0f32, ground_scale - (w_fwd + w_back + w_left + w_right))
-
-        let tmp_pos = Vec.filled<Vec3>(n, Vec3.zero())
-        let tmp_rot = Vec.filled<Quat>(n, Quat.identity())
-        let tmp_scl = Vec.filled<Vec3>(n, Vec3.one())
-        let acc_pos = Vec.filled<Vec3>(n, Vec3.zero())
-        let acc_rot = Vec.filled<Quat>(n, Quat.identity())
-        let acc_scl = Vec.filled<Vec3>(n, Vec3.zero())
-        let acc_w: f32 = 0.0f32
-
-        if idle_opt is .Some(ci) {
-            if w_idle > 1e-4f32 {
-                let dur = match asset.clips.get_view(ci) { .Some(c) => c.duration_sec, .None => 0.0f32 }
-                let t = if dur > 1e-5f32 { std.f32.rem_euclid(s.idle_time, dur) } else { 0.0f32 }
-                sample_clip_pose(asset, ci, t, mut tmp_pos, mut tmp_rot, mut tmp_scl)
-                accumulate_pose(w_idle, tmp_pos, tmp_rot, tmp_scl, mut acc_pos, mut acc_rot, mut acc_scl, mut acc_w)
-            }
-        }
-        if fwd_opt is .Some(ci) {
-            if w_fwd > 1e-4f32 {
-                let dur = match asset.clips.get_view(ci) { .Some(c) => c.duration_sec, .None => 0.0f32 }
-                sample_clip_pose(asset, ci, s.loco_phase * dur, mut tmp_pos, mut tmp_rot, mut tmp_scl)
-                accumulate_pose(w_fwd, tmp_pos, tmp_rot, tmp_scl, mut acc_pos, mut acc_rot, mut acc_scl, mut acc_w)
-            }
-        }
-        if back_opt is .Some(ci) {
-            if w_back > 1e-4f32 {
-                let dur = match asset.clips.get_view(ci) { .Some(c) => c.duration_sec, .None => 0.0f32 }
-                sample_clip_pose(asset, ci, s.loco_phase * dur, mut tmp_pos, mut tmp_rot, mut tmp_scl)
-                accumulate_pose(w_back, tmp_pos, tmp_rot, tmp_scl, mut acc_pos, mut acc_rot, mut acc_scl, mut acc_w)
-            }
-        }
-        if left_opt is .Some(ci) {
-            if w_left > 1e-4f32 {
-                let dur = match asset.clips.get_view(ci) { .Some(c) => c.duration_sec, .None => 0.0f32 }
-                sample_clip_pose(asset, ci, s.loco_phase * dur, mut tmp_pos, mut tmp_rot, mut tmp_scl)
-                accumulate_pose(w_left, tmp_pos, tmp_rot, tmp_scl, mut acc_pos, mut acc_rot, mut acc_scl, mut acc_w)
-            }
-        }
-        if right_opt is .Some(ci) {
-            if w_right > 1e-4f32 {
-                let dur = match asset.clips.get_view(ci) { .Some(c) => c.duration_sec, .None => 0.0f32 }
-                sample_clip_pose(asset, ci, s.loco_phase * dur, mut tmp_pos, mut tmp_rot, mut tmp_scl)
-                accumulate_pose(w_right, tmp_pos, tmp_rot, tmp_scl, mut acc_pos, mut acc_rot, mut acc_scl, mut acc_w)
-            }
-        }
-        if jump_opt is .Some(ci) {
-            if s.smoothed_jump_blend > 1e-4f32 {
-                let dur = match asset.clips.get_view(ci) { .Some(c) => c.duration_sec, .None => 0.0f32 }
-                let t = if dur > 1e-5f32 { std.f32.rem_euclid(s.jump_time, dur) } else { 0.0f32 }
-                sample_clip_pose(asset, ci, t, mut tmp_pos, mut tmp_rot, mut tmp_scl)
-                accumulate_pose(s.smoothed_jump_blend, tmp_pos, tmp_rot, tmp_scl, mut acc_pos, mut acc_rot, mut acc_scl, mut acc_w)
-            }
-        }
-
-        if acc_w > 1e-4f32 {
-            let inv_w = 1.0f32 / acc_w
-            for i in 0u64..n {
-                pos[i] = acc_pos[i].scale(inv_w)
-                rot[i] = acc_rot[i].normalize()
-                scl[i] = acc_scl[i].scale(inv_w)
-            }
-        }
-
-        if input.fire_kick > 0.78f32 && !s.was_recoiling {
-            s.was_recoiling = true
-            s.recoil_active = true
-            s.recoil_time = 0.0f32
-        } else if input.fire_kick < 0.42f32 {
-            s.was_recoiling = false
-        }
-
-        if s.recoil_active {
-            if recoil_opt is .Some(r_idx) {
-                let dur = match asset.clips.get_view(r_idx) { .Some(c) => c.duration_sec, .None => 0.0f32 }
-                s.recoil_time = s.recoil_time + safe_dt
-                if s.recoil_time >= dur {
-                    s.recoil_active = false
-                } else {
-                    apply_additive_upper_recoil(asset, r_idx, idle_opt, s.recoil_time, 0.85f32, mut pos, mut rot)
-                }
-            } else {
-                s.recoil_active = false
-            }
-        }
-
-        let aim_alpha = 1.0f32 - std.f32.exp(-14.0f32 * safe_dt)
-        s.smoothed_aim_pitch = s.smoothed_aim_pitch + (clamp_f32(input.aim_pitch, -0.52f32, 0.56f32) - s.smoothed_aim_pitch) * aim_alpha
-        s.smoothed_aim_yaw = s.smoothed_aim_yaw + (clamp_f32(input.aim_yaw_delta, -0.92f32, 0.92f32) - s.smoothed_aim_yaw) * aim_alpha
-
-        let bank_alpha = 1.0f32 - std.f32.exp(-10.0f32 * safe_dt)
-        let target_bank = clamp_f32((0.0f32 - input.local_move_x) * 0.14f32, -0.14f32, 0.14f32)
-        s.smoothed_strafe_bank = s.smoothed_strafe_bank + (target_bank - s.smoothed_strafe_bank) * bank_alpha
-        let raw_mz = if input.state == AnimBaseState.Run { clamp_f32(input.local_move_z, -1.0f32, 1.0f32) } else { 0.0f32 }
-        let target_lean = if raw_mz >= 0.0f32 { raw_mz * 0.16f32 } else { raw_mz * 0.13f32 }
-        s.smoothed_fwd_lean = s.smoothed_fwd_lean + (target_lean - s.smoothed_fwd_lean) * bank_alpha
-
-        let fp = step_spring(s.flinch_pitch, s.flinch_pitch_vel, 210.0f32, 17.0f32, safe_dt)
-        s.flinch_pitch = clamp_f32(fp.0, -0.26f32, 0.26f32)
-        s.flinch_pitch_vel = fp.1
-        let fr = step_spring(s.flinch_roll, s.flinch_roll_vel, 210.0f32, 17.0f32, safe_dt)
-        s.flinch_roll = clamp_f32(fr.0, -0.22f32, 0.22f32)
-        s.flinch_roll_vel = fr.1
-        let fy = step_spring(s.flinch_yaw, s.flinch_yaw_vel, 190.0f32, 16.0f32, safe_dt)
-        s.flinch_yaw = clamp_f32(fy.0, -0.2f32, 0.2f32)
-        s.flinch_yaw_vel = fy.1
-        let ld = step_spring(s.land_dip, s.land_dip_vel, 260.0f32, 20.0f32, safe_dt)
-        s.land_dip = clamp_f32(ld.0, -4.5f32, 1.5f32)
-        s.land_dip_vel = ld.1
-
-        let torso_pitch = s.smoothed_aim_pitch + corr.pitch_bias + s.smoothed_fwd_lean + s.flinch_pitch
-        let head_pitch = s.smoothed_aim_pitch - s.smoothed_fwd_lean * 0.85f32 + s.flinch_pitch
-        let total_roll = s.smoothed_strafe_bank + s.flinch_roll
-        let dynamic_yaw = s.smoothed_aim_yaw + s.flinch_yaw
-
-        if abs_f32(s.land_dip) > 0.02f32 {
-            if asset.find_node_by_name("pelvis") is .Some(pi) {
-                pos[pi] = Vec3.new(pos[pi].x, pos[pi].y + s.land_dip, pos[pi].z)
-            }
-        }
-        if asset.find_node_by_name("spine") is .Some(si) {
-            let dq = compose_actor_delta(torso_pitch * 0.35f32, corr.torso_yaw * 0.38f32 + dynamic_yaw * 0.3f32, total_roll * 0.45f32)
-            rot[si] = dq.mul(rot[si]).normalize()
-        }
-        if asset.find_node_by_name("chest") is .Some(ci) {
-            let dq = compose_actor_delta(torso_pitch * 0.5f32, corr.torso_yaw * 0.62f32 + dynamic_yaw * 0.4f32, total_roll * 0.35f32)
-            rot[ci] = dq.mul(rot[ci]).normalize()
-        }
-        if asset.find_node_by_name("neck") is .Some(ni) {
-            let dq = compose_actor_delta(head_pitch * 0.075f32 - corr.pitch_bias * 0.42f32, corr.head_counter_yaw * 0.42f32 + dynamic_yaw * 0.15f32, (0.0f32 - s.smoothed_strafe_bank) * 0.2f32)
-            rot[ni] = dq.mul(rot[ni]).normalize()
-        }
-        if asset.find_node_by_name("head") is .Some(hi) {
-            let dq = compose_actor_delta(head_pitch * 0.075f32 - corr.pitch_bias * 0.43f32, corr.head_counter_yaw * 0.58f32 + dynamic_yaw * 0.15f32, (0.0f32 - s.smoothed_strafe_bank) * 0.3f32)
-            rot[hi] = dq.mul(rot[hi]).normalize()
-        }
-        if input.fire_kick > 0.05f32 {
-            if asset.find_node_by_name("prop.spin") is .Some(psi) {
-                s.prop_spin_angle = std.f32.rem_euclid(s.prop_spin_angle + safe_dt * 24.0f32 * clamp_f32(input.fire_kick, 0.0f32, 1.0f32), std.f32.TAU)
-                let dq = Quat.from_axis_angle(Vec3.new(0.0f32, 1.0f32, 0.0f32), s.prop_spin_angle)
-                rot[psi] = rot[psi].mul(dq).normalize()
-            }
-        }
+        let movement = motion_delta(s.history, input, dt)
+        s.death_started = false
+        s.death_time = 0.0f32
+        locomotion(mut s, asset, rig, input, movement.1, dt)
+        s.history = .Some(movement.0)
+        s.landing.step(0.0f32, 15.5f32, 0.71f32, 4.85f32, dt)
+        let dip = std.f32.min(0.0f32, s.landing.value)
+        place_feet(mut s.feet, asset, rig, mut s.pose, s.reference, movement.1, input, s.loco_phase, s.smoothed_move_blend, s.smoothed_jump_blend, dip, dt)
+        recoil(mut s, asset, rig, input.fire_kick, dt)
+        aim(mut s, asset, rig, input, dt)
+        secondary_motion(mut s.gear, mut s.pose, asset, movement.1, input, dip, dt)
+        solve_weapon_grips(asset, rig, s.reference, mut s.pose, s.class_id, s.smoothed_move_blend * (1.0f32 - s.smoothed_jump_blend))
     }
-
-    let worlds = compute_node_worlds(asset.nodes.view_of(), pos.view_of(), rot.view_of(), scl.view_of())
+    rig.worlds.update(s.pose.pos.view_of(), s.pose.rot.view_of(), s.pose.scl.view_of())
     let jc = if asset.joint_count > 64u32 { 64u32 } else { asset.joint_count }
     let palette = Vec.filled<Mat4>(jc.to_u64(), Mat4.identity())
     for i in 0u64..n {
         let j = asset.nodes[i].joint_idx
         if j >= 0i32 && j.to_u32() < jc {
-            palette[j.to_u64()] = worlds[i].mul(asset.nodes[i].inv_bind)
+            palette[j.to_u64()] = rig.worlds.matrices[i].mul(asset.nodes[i].inv_bind)
         }
     }
-    let weapon_socket_world = match asset.find_node_by_name("weapon_R") {
-        .Some(wi) => worlds[wi],
+    let weapon_socket_world = match rig.weapon {
+        .Some(wi) => rig.worlds.matrices[wi],
         .None => Mat4.identity(),
     }
-
-    SkinPalette {
-        joint_count: jc,
-        matrices: move palette,
-        weapon_socket_world,
-    }
+    s.rig = .Some(move rig)
+    SkinPalette { joint_count: jc, matrices: move palette, weapon_socket_world }
 }

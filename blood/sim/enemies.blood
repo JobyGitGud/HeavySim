@@ -247,7 +247,7 @@ pub struct EnemyRenderSlot {
     pub flinch_local_x: f64
     pub flinch_local_z: f64
     pub land_bounce: f64
-    pub walk_phase: f64
+    pub stride_seed: f64
     pub melee_swing_timer: f64
     pub muzzle_glow_alpha: f64
     pub sticky_arming: bool
@@ -269,10 +269,12 @@ pub struct EnemyEntity {
     pub prev_yaw: f64
     pub feet_yaw: f64
     pub prev_feet_yaw: f64
+    pub feet_turn_rate: f64
+    pub feet_turning: bool
     pub grounded: bool
     pub was_grounded: bool
     pub age: f64
-    pub walk_phase: f64
+    pub stride_seed: f64
     pub hit_flash_timer: f64
     pub death_timer: f64
     pub death_is_launch: bool
@@ -473,7 +475,7 @@ pub fn EnemyManager.build_render_slots(mgr: EnemyManager, alpha: f64) -> Vec<Ene
             flinch_local_x: mgr.enemies[i].flinch_local_x,
             flinch_local_z: mgr.enemies[i].flinch_local_z,
             land_bounce: mgr.enemies[i].land_bounce,
-            walk_phase: mgr.enemies[i].walk_phase,
+            stride_seed: mgr.enemies[i].stride_seed,
             melee_swing_timer: mgr.enemies[i].melee_swing_timer,
             muzzle_glow_alpha: mgr.enemies[i].muzzle_glow_alpha,
             sticky_arming: mgr.enemies[i].sticky_arming,
@@ -649,10 +651,12 @@ pub fn EnemyManager.spawn_enemy(
         prev_yaw: sp.facing_yaw,
         feet_yaw: sp.facing_yaw,
         prev_feet_yaw: sp.facing_yaw,
+        feet_turn_rate: 0.0,
+        feet_turning: false,
         grounded: true,
         was_grounded: true,
         age: 0.0,
-        walk_phase: rng.next_f64() * hs_sim.math3d.TAU,
+        stride_seed: rng.next_f64(),
         hit_flash_timer: 0.0,
         death_timer: 0.0,
         death_is_launch: false,
@@ -1852,27 +1856,47 @@ priv fn update_enemy_combat(
     }
 }
 
-priv fn update_dying_enemy(mut enemy: EnemyEntity, dt: f64) {
-    enemy.death_timer = enemy.death_timer - dt
-    if enemy.death_is_launch || enemy.pos.y > 0.5 {
-        enemy.vel.y = enemy.vel.y - hs_sim.tf2.GRAVITY * dt
+priv fn update_feet(mut enemy: EnemyEntity, speed: f64, dt: f64) {
+    let moving = hs_sim.math3d.clamp_f64((speed - 4.0) / 80.0, 0.0, 1.0)
+    let course = if speed > 4.0 { std.f64.atan2(enemy.vel.x, enemy.vel.z) } else { enemy.yaw }
+    let offset = hs_sim.math3d.angle_delta(enemy.yaw, course)
+    let bias = if enemy.grounded { 0.24 * moving * std.f64.sin(4.0 * offset) } else { 0.0 }
+    let gap = hs_sim.math3d.angle_delta(enemy.feet_yaw, enemy.yaw + bias)
+    let turn = std.f64.abs(gap)
+    if speed > 4.0 || !enemy.grounded || turn > 0.54 {
+        enemy.feet_turning = true
+    } else if turn < 0.075 {
+        enemy.feet_turning = false
     }
-    enemy.pos = enemy.pos.add_scaled(enemy.vel, dt)
-    if enemy.pos.y <= 0.0 {
-        enemy.pos.y = 0.0
-        enemy.vel.y = if enemy.death_is_launch { enemy.vel.y * -0.25 } else { 0.0 }
+    let rate = if enemy.grounded { 5.2 + 2.0 * moving } else { 4.55 }
+    let target = if enemy.feet_turning {
+        hs_sim.math3d.clamp_f64(gap * (9.0 + 4.0 * moving), -rate, rate)
+    } else {
+        0.0
+    }
+    let ease = 1.0 - std.f64.exp(-(22.0 + 10.0 * moving) * dt)
+    enemy.feet_turn_rate = enemy.feet_turn_rate + (target - enemy.feet_turn_rate) * ease
+    enemy.feet_yaw = hs_sim.math3d.wrap_yaw(enemy.feet_yaw + dt * enemy.feet_turn_rate)
+}
+
+priv fn update_dying_enemy(
+    mut enemy: EnemyEntity, dt: f64, boxes: [hs_sim.arena.BoxCollider], ramps: [hs_sim.arena.RampCollider],
+) {
+    enemy.death_timer = enemy.death_timer - dt
+    let incoming = enemy.vel
+    if move_and_collide_enemy(mut enemy, dt, boxes, ramps) {
+        if enemy.vel.x == 0.0 { enemy.vel.x = incoming.x * -0.35 }
+        if enemy.vel.z == 0.0 { enemy.vel.z = incoming.z * -0.35 }
+    }
+    if enemy.grounded {
+        let impact = hs_sim.tf2.GRAVITY * dt - incoming.y
+        if enemy.death_is_launch && impact > 80.0 {
+            enemy.vel.y = 0.25 * impact
+            enemy.grounded = false
+        }
         let drag = if enemy.death_is_launch { 0.65 } else { std.f64.exp(-8.5 * dt) }
         enemy.vel.x = enemy.vel.x * drag
         enemy.vel.z = enemy.vel.z * drag
-    }
-    let lim = hs_sim.tf2.ARENA_HALF_SIZE - 24.0
-    if enemy.pos.x < -lim || enemy.pos.x > lim {
-        enemy.pos.x = hs_sim.math3d.clamp_f64(enemy.pos.x, -lim, lim)
-        enemy.vel.x = enemy.vel.x * -0.35
-    }
-    if enemy.pos.z < -lim || enemy.pos.z > lim {
-        enemy.pos.z = hs_sim.math3d.clamp_f64(enemy.pos.z, -lim, lim)
-        enemy.vel.z = enemy.vel.z * -0.35
     }
     if enemy.hit_flash_timer > 0.0 {
         enemy.hit_flash_timer = hs_sim.math3d.max_f64(0.0, enemy.hit_flash_timer - dt)
@@ -1906,7 +1930,7 @@ pub fn EnemyManager.update(
     for i in 0..mgr.enemies.len() {
         let e = mgr.enemies[i]
         if e.state == EnemyState.Dying {
-            update_dying_enemy(mut e, clamped_dt)
+            update_dying_enemy(mut e, clamped_dt, boxes, ramps)
             if e.death_timer > 0.0 {
                 kept.push(e)
             }
@@ -2423,21 +2447,7 @@ pub fn EnemyManager.update(
         enemy.yaw = enemy.yaw + yaw_diff * (1.0 - std.f64.exp(-10.0 * clamped_dt))
 
         let h_spd = std.f64.hypot(enemy.vel.x, enemy.vel.z)
-        let yaw_gap = hs_sim.math3d.angle_delta(enemy.feet_yaw, enemy.yaw)
-        if h_spd > 20.0 || !enemy.grounded {
-            enemy.feet_yaw = enemy.feet_yaw + yaw_gap * (1.0 - std.f64.exp(-12.0 * clamped_dt))
-        } else if std.f64.abs(yaw_gap) > 0.84 {
-            enemy.feet_yaw = enemy.feet_yaw + yaw_gap * (1.0 - std.f64.exp(-8.5 * clamped_dt))
-        }
-
-        if enemy.grounded && h_spd > 18.0 {
-            let stride_rate = match enemy.class_id {
-                EnemyClassId.Scout => 0.044,
-                EnemyClassId.Heavy => 0.036,
-                _ => 0.041,
-            }
-            enemy.walk_phase = enemy.walk_phase + stride_rate * h_spd * clamped_dt
-        }
+        update_feet(mut enemy, h_spd, clamped_dt)
 
         if enemy.class_id != EnemyClassId.Medic {
             update_enemy_combat(mut enemy, clamped_dt, player_feet, player_eye, hd, boxes, ramps, mut mgr.projectiles, mut events, mut rng)

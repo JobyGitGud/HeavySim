@@ -275,7 +275,11 @@ test "skeletal evaluator blending additive recoil death and scene buffers" {
     let run_in = SkelAnimInput {
         state: AnimBaseState.Run,
         dt: 0.05f32,
-        run_time_scale: 1.0f32,
+        world_position: Vec3.zero(),
+        ground: GroundPlane.flat(),
+        feet_yaw: 0.0f32,
+        vertical_speed: 0.0f32,
+        death_progress: 0.0f32,
         fire_kick: 0.0f32,
         aim_pitch: 0.2f32,
         aim_yaw_delta: 0.1f32,

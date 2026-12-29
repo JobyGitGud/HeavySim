@@ -1,0 +1,422 @@
+namespace hs_render
+
+@derive(Copy)
+pub struct Spring {
+    pub value: f32
+    pub speed: f32
+}
+
+pub fn Spring.zero() -> Spring {
+    Spring { value: 0.0f32, speed: 0.0f32 }
+}
+
+pub fn Spring.impulse(mut s: Spring, delta: f32, maximum: f32) {
+    s.speed = clamp_f32(s.speed + delta, -maximum, maximum)
+}
+
+pub fn Spring.step(mut s: Spring, goal: f32, frequency: f32, damping: f32, limit: f32, dt: f32) {
+    let t = dt
+    while t > 0.0f32 {
+        let h = std.f32.min(t, 1.0f32 / 120.0f32)
+        let accel = frequency * ((goal - s.value) * frequency - 2.0f32 * damping * s.speed)
+        s.speed = s.speed + h * accel
+        let next_value = s.value + h * s.speed
+        s.value = clamp_f32(next_value, -limit, limit)
+        if next_value != s.value { s.speed = 0.0f32 }
+        t = t - h
+    }
+}
+
+@derive(Copy)
+pub struct GearBone {
+    pub node: u64
+    pub side: f32
+    pub frequency: f32
+    pub gain: f32
+    pub pitch: Spring
+    pub roll: Spring
+}
+
+priv fn bind_gear(asset: HsAsset) -> Vec<GearBone> {
+    let result = Vec.with_capacity<GearBone>(4u64)
+    let names: [str; 8] = ["coat_back_L", "coat_back_R", "coat_front_L", "coat_front_R", "satchel_R", "hose_belt", "bandolier_L", "apron"]
+    let side: [f32; 8] = [1.0f32, -1.0f32, 1.0f32, -1.0f32, -1.0f32, 1.0f32, 1.0f32, 0.0f32]
+    let gain: [f32; 8] = [1.0f32, 1.0f32, 0.65f32, 0.65f32, 0.53f32, 0.29f32, 0.24f32, 0.58f32]
+    for i in 0u64..8u64 {
+        if asset.find_bone(names[i]) is .Some(node) {
+            result.push(GearBone {
+                node, side: side[i], frequency: 22.0f32 - gain[i] * 9.0f32 + side[i] * 0.35f32,
+                gain: gain[i], pitch: Spring.zero(), roll: Spring.zero(),
+            })
+        }
+    }
+    result
+}
+
+@derive(Copy)
+pub struct MotionDelta {
+    pub travel: Vec3
+    pub unturn: Quat
+    pub yaw_rate: f32
+    pub acceleration: Vec3
+}
+
+@derive(Copy)
+pub struct MotionHistory {
+    pub pos: Vec3
+    pub velocity: Vec3
+    pub yaw: f32
+}
+
+priv fn motion_delta(previous: Option<MotionHistory>, input: SkelAnimInput, dt: f32) -> (MotionHistory, MotionDelta) {
+    let velocity = Vec3.new(input.local_move_x, input.vertical_speed / 330.0f32, input.local_move_z)
+    let now = MotionHistory { pos: input.world_position, velocity, yaw: input.feet_yaw }
+    let prev = previous ?? now
+    let yaw = std.f32.rem_euclid(now.yaw - prev.yaw + std.f32.PI, std.f32.TAU) - std.f32.PI
+    let up = Vec3.new(0.0f32, 1.0f32, 0.0f32)
+    let inv_dt = if dt > 1e-5f32 { 1.0f32 / dt } else { 0.0f32 }
+    let travel = Quat.from_axis_angle(up, -now.yaw).rotate_vec3(now.pos.sub(prev.pos))
+    let unturn = Quat.from_axis_angle(up, -yaw)
+    let acceleration = now.velocity.sub(unturn.rotate_vec3(prev.velocity)).scale(inv_dt)
+    (now, MotionDelta { travel, unturn, yaw_rate: clamp_f32(yaw * inv_dt, -8.0f32, 8.0f32), acceleration })
+}
+
+priv fn secondary_motion(
+    mut gear: Vec<GearBone>, mut pose: BonePose, asset: HsAsset, motion: MotionDelta,
+    input: SkelAnimInput, land: f32, dt: f32,
+) {
+    let accel = motion.acceleration
+    let rise = clamp_f32(input.vertical_speed / 360.0f32, -1.0f32, 1.0f32)
+    let trailing = 0.13f32 * input.local_move_z + 0.08f32 * rise + 0.039f32 * land
+    let sideways = -0.105f32 * input.local_move_x + 0.024f32 * motion.yaw_rate
+    for i in 0u64..gear.len() {
+        let g = gear[i]
+        let surge = trailing + g.side * 0.022f32 * motion.yaw_rate
+        let roll = sideways + g.side * (0.057f32 * rise - 0.017f32 * land)
+        let impulse = 1.66f32 * accel.z + 1.14f32 * accel.y
+        g.pitch.impulse(clamp_f32(impulse * dt, -3.0f32, 3.0f32), 4.0f32)
+        g.roll.impulse(clamp_f32(-1.5f32 * accel.x * dt, -2.8f32, 2.8f32), 4.0f32)
+        g.pitch.step(surge, g.frequency, 0.53f32, 0.31f32, dt)
+        g.roll.step(roll, g.frequency * 0.83f32, 0.57f32, 0.26f32, dt)
+        let delta = compose_actor_delta(-g.pitch.value * g.gain, -g.roll.value * g.gain * 0.34f32, g.roll.value * g.gain)
+        pose.rotate_actor(asset, g.node, delta)
+        gear[i] = g
+    }
+}
+
+pub struct Footwork {
+    pub planted: [Option<FootFrame>; 2]
+    pub carry: [Vec3; 2]
+    pub swivel: [Quat; 2]
+    pub release: [f32; 2]
+    pub stride: [Option<FootFrame>; 2]
+    pub support_drop: f32
+    pub stopping: f32
+    pub lead_foot: u64
+    pub turn_phase: f32
+    pub turn_weight: f32
+}
+
+pub fn Footwork.new() -> Footwork {
+    Footwork {
+        planted: [.None, .None], carry: [Vec3.zero(), Vec3.zero()],
+        swivel: [Quat.identity(), Quat.identity()], release: [0.0f32, 0.0f32],
+        stride: [.None, .None], support_drop: 0.0f32, stopping: 0.0f32, lead_foot: 0u64,
+        turn_phase: 0.0f32, turn_weight: 0.0f32,
+    }
+}
+
+priv fn ease(low: f32, high: f32, x: f32) -> f32 {
+    let t = clamp_f32((x - low) / (high - low), 0.0f32, 1.0f32)
+    t * t * (3.0f32 - 2.0f32 * t)
+}
+
+priv fn track_contact(
+    mut feet: Footwork, i: u64, sole: Sole, pose: BonePose, goal: ActorFrame, motion: MotionDelta,
+    active: bool, settled: bool, floor: f32, ground: GroundPlane, clearance: f32, dt: f32,
+) -> ActorFrame {
+    let planted = feet.planted[i]
+    let result = goal
+    let turn = Quat.identity()
+    let lift = 0.0f32
+    if active {
+        if planted is .Some(last) {
+            let diff = motion.unturn.mul(last.ankle.rot).mul(goal.rot.conjugate())
+            let normal = if ground.inclined() { ground.up().normalize() } else { ground.up() }
+            let axis = normal.scale(normal.dot(Vec3.new(diff.x, diff.y, diff.z)))
+            turn = Quat.new(axis.x, axis.y, axis.z, diff.w).normalize()
+        }
+    } else if feet.release[i] > 0.0f32 {
+        feet.release[i] = std.f32.max(0.0f32, feet.release[i] - dt * 6.8f32)
+        let keep = ease(0.0f32, 1.0f32, feet.release[i])
+        turn = Quat.identity().nlerp(feet.swivel[i], keep)
+        result.pos = result.pos.add(feet.carry[i].scale(keep))
+        if settled {
+            let length = feet.carry[i].len() + 4.0f32 * abs_f32(feet.swivel[i].y)
+            lift = 4.0f32 * keep * (1.0f32 - keep) * std.f32.min(2.45f32, length * 0.67f32)
+        }
+    }
+    result.rot = turn.mul(goal.rot).normalize()
+    let tip = match sole.toe { .Some(k) => result.rot.mul(pose.rot[k]), .None => result.rot }
+    let frame = FootFrame { ankle: result, toe: tip }
+    let contact_pose = planted ?? frame
+    if ground.inclined() && planted.is_some() {
+        contact_pose.ankle.rot = motion.unturn.mul(contact_pose.ankle.rot)
+        contact_pose.toe = motion.unturn.mul(contact_pose.toe)
+    }
+    let sample = contact(sole.points.view_of(), frame, contact_pose, floor, ground.up())
+    if active {
+        if planted is .Some(prev) {
+            let hit = prev.ankle.pos.add(tread_offset(prev, sample.1))
+            let anchor = motion.unturn.rotate_vec3(hit).sub(motion.travel)
+            let next = anchor.sub(tread_offset(frame, sample.1))
+            let delta = Vec3.new(next.x - goal.pos.x, 0.0f32, next.z - goal.pos.z)
+            let amount = 24.0f32 / std.f32.max(24.0f32, delta.len())
+            frame.ankle.pos = frame.ankle.pos.add(delta.scale(amount))
+        }
+        frame.ankle.pos.y = sample.0 + ground.height_at(frame.ankle.pos)
+        feet.release[i] = 1.0f32
+        feet.carry[i] = frame.ankle.pos.sub(goal.pos)
+        feet.carry[i].y = 0.0f32
+        feet.swivel[i] = turn
+        feet.planted[i] = .Some(frame)
+    } else {
+        if settled {
+            frame.ankle.pos.y = sample.0 + ground.height_at(frame.ankle.pos) + lift
+            feet.planted[i] = .Some(frame)
+        } else {
+            feet.planted[i] = .None
+            if !sole.points.is_empty() { frame.ankle.pos.y = std.f32.max(frame.ankle.pos.y, sample.0 + ground.height_at(frame.ankle.pos) + clearance) }
+        }
+    }
+    frame.ankle
+}
+
+priv fn boot_clearance(sole: Sole, boot: FootFrame, ground: GroundPlane) -> f32 {
+    let tread = contact(sole.points.view_of(), boot, boot, 0.0f32, ground.up())
+    boot.ankle.pos.y - ground.height_at(boot.ankle.pos) - tread.0
+}
+
+priv fn swing_boot(
+    asset: HsAsset, mut pose: BonePose, leg: Limb, goal: ActorFrame, sole: Sole, ground: GroundPlane,
+) -> FootFrame {
+    let toe = match sole.toe { .Some(k) => goal.rot.mul(pose.rot[k]), .None => goal.rot }
+    let boot = FootFrame { ankle: goal, toe }
+    let rest = asset.nodes[leg.end].rest_rot
+    let local = pose.rot[leg.end]
+    let bend = abs_f32(local.mul(rest.conjugate()).w)
+    if bend >= 0.866f32 || sole.points.is_empty() { return boot }
+    let clearance = boot_clearance(sole, boot, ground)
+    let relax = std.f32.min(0.2f32, 1.44f32 * (0.866f32 - bend)) * ease(0.2f32, 2.45f32, clearance)
+    if relax < 0.0001f32 { return boot }
+    let rotation = local.nlerp(rest, relax)
+    let delta = local.conjugate().mul(rotation)
+    pose.rot[leg.end] = rotation
+    boot.ankle.rot = goal.rot.mul(delta).normalize()
+    boot.toe = match sole.toe { .Some(k) => boot.ankle.rot.mul(pose.rot[k]), .None => boot.ankle.rot }
+    boot
+}
+
+priv const BRAKE_DELAY: f32 = 0.146f32
+priv const BRAKE_SWING: f32 = 0.14f32
+priv const BRAKE_TIME: f32 = BRAKE_DELAY + BRAKE_SWING
+
+priv fn carry_boot(previous: FootFrame, motion: MotionDelta) -> FootFrame {
+    let last = previous
+    last.ankle.pos = motion.unturn.rotate_vec3(last.ankle.pos).sub(motion.travel)
+    last.ankle.rot = motion.unturn.mul(last.ankle.rot).normalize()
+    last.toe = motion.unturn.mul(last.toe).normalize()
+    last
+}
+
+priv fn begin_braking(mut feet: Footwork, rig: RigBindings, motion: MotionDelta, ground: GroundPlane) {
+    let .Some(left) = feet.stride[0u64] else { return }
+    let .Some(right) = feet.stride[1u64] else { return }
+    let above_left = boot_clearance(rig.soles[0u64], carry_boot(left, motion), ground)
+    let above_right = boot_clearance(rig.soles[1u64], carry_boot(right, motion), ground)
+    feet.lead_foot = if above_left >= above_right { 0u64 } else { 1u64 }
+    feet.stopping = BRAKE_TIME
+    feet.release = [0.0f32, 0.0f32]
+    feet.planted = [.None, .None]
+}
+
+priv fn brake_step(
+    mut feet: Footwork, i: u64, mut pose: BonePose, asset: HsAsset, base: BonePose,
+    sole: Sole, leg: Limb, motion: MotionDelta, goal: ActorFrame, ground: GroundPlane,
+) -> ActorFrame {
+    let .Some(last) = feet.stride[i] else { return goal }
+    last = carry_boot(last, motion)
+    feet.stride[i] = .Some(last)
+    let elapsed = BRAKE_TIME - feet.stopping
+    let shift = elapsed - if feet.lead_foot == i { 0.0f32 } else { BRAKE_DELAY }
+    let u = ease(0.0f32, BRAKE_SWING, shift)
+    let idle = base.actor(asset, leg.end)
+    let rot = last.ankle.rot.nlerp(ground.tilt().mul(idle.rot), u)
+    let pos = last.ankle.pos.lerp(idle.pos, u)
+    let tip = rot
+    if sole.toe is .Some(k) {
+        pose.rot[k] = last.ankle.rot.conjugate().mul(last.toe).nlerp(base.rot[k], u)
+        tip = rot.mul(pose.rot[k])
+    }
+    let boot = FootFrame { ankle: ActorFrame { pos, rot }, toe: tip }
+    let level = contact(sole.points.view_of(), boot, boot, idle.pos.y, ground.up()).0 + ground.height_at(pos)
+    let arc = std.f32.min(4.25f32, last.ankle.pos.sub(idle.pos).len() * 0.34f32)
+    let settle = if i == feet.lead_foot { u } else { ease(0.0f32, 0.072f32, elapsed) }
+    pos.y = std.f32.max(level, lerp_f32(last.ankle.pos.y, level, settle)) + arc * 4.0f32 * u * (1.0f32 - u)
+    if u > 0.5f32 && pos.y - level <= 0.075f32 {
+        pos.y = level
+        boot.ankle.pos = pos
+        feet.planted[i] = .Some(boot)
+    }
+    ActorFrame { pos, rot }
+}
+
+priv fn follow_tread(asset: HsAsset, mut pose: BonePose, leg: Limb, root: Vec3, goal: ActorFrame) {
+    let ankle = pose.rot[leg.end]
+    let residual = ankle.mul(asset.nodes[leg.end].rest_rot.conjugate())
+    if abs_f32(residual.w) >= 0.93f32 { return }
+    let shin = goal.rot.mul(ankle.conjugate())
+    let axis = shin.conjugate().rotate_vec3(goal.pos.sub(root).normalize())
+    let axial = axis.dot(Vec3.new(residual.x, residual.y, residual.z))
+    let flex = ease(0.365f32, 0.58f32, abs_f32(axial))
+    if flex <= 0.0001f32 { return }
+    let v = axis.scale(axial)
+    let spin = Quat.new(v.x, v.y, v.z, residual.w).normalize()
+    let step = Quat.identity().nlerp(spin, 0.54f32 * flex)
+    pose.rotate_actor(asset, leg.upper, shin.mul(step).mul(shin.conjugate()).normalize())
+    pose.rot[leg.end] = step.conjugate().mul(ankle).normalize()
+}
+
+priv fn place_feet(
+    mut feet: Footwork, asset: HsAsset, rig: RigBindings, mut pose: BonePose, base: BonePose,
+    motion: MotionDelta, input: SkelAnimInput, phase: f32, blend: f32, jump: f32, dip: f32, dt: f32,
+) {
+    let idle = input.state == AnimBaseState.Idle
+    let run = input.state == AnimBaseState.Run
+    if !idle {
+        feet.stopping = 0.0f32
+        feet.stride = [.None, .None]
+    } else if feet.stopping <= 0.0f32 {
+        begin_braking(mut feet, rig, motion, input.ground)
+    }
+    if feet.stopping > 0.0f32 {
+        feet.stopping = std.f32.max(0.0f32, feet.stopping - dt)
+        if feet.stopping == 0.0f32 { feet.stride = [.None, .None] }
+    }
+    let turning = if idle { ease(0.14f32, 2.2f32, abs_f32(motion.yaw_rate)) } else { 0.0f32 }
+    feet.turn_weight = lerp_f32(feet.turn_weight, turning, 1.0f32 - std.f32.exp(-24.0f32 * dt))
+    if feet.stopping > 0.0f32 {
+        feet.turn_phase = if feet.lead_foot == 0u64 { 0.0f32 } else { 0.5f32 }
+    } else if feet.turn_weight > 0.01f32 {
+        let rate = 1.78f32 + 0.17f32 * abs_f32(motion.yaw_rate)
+        feet.turn_phase = std.f32.rem_euclid(feet.turn_phase + dt * rate, 1.0f32)
+    }
+    let crouch = dip - 0.86f32 * feet.turn_weight
+    let shift = Vec3.new(0.0f32, crouch, 0.0f32)
+    if rig.pelvis is .Some(pelvis) {
+        pose.offset_actor(asset, pelvis, shift)
+    }
+    let goals: [Option<ActorFrame>; 2] = [.None, .None]
+    let lower = 0.0f32
+    let ground = input.ground
+    let tilt = ground.tilt()
+    let lateral = abs_f32(input.local_move_x)
+    let ratio = lateral / std.f32.max(0.001f32, lateral + abs_f32(input.local_move_z))
+    let sagittal = if input.local_move_z >= 0.0f32 { rig.stance[0u64] } else { rig.stance[1u64] }
+    let sideways = if input.local_move_x >= 0.0f32 { rig.stance[2u64] } else { rig.stance[3u64] }
+    let motion_length = sqrt_f32(input.local_move_x * input.local_move_x + input.local_move_z * input.local_move_z)
+    let grade = (ground.slope_x * input.local_move_x + ground.slope_z * input.local_move_z) / std.f32.max(motion_length, 0.01f32)
+    let toe_off = lerp_f32(0.46f32, lerp_f32(sagittal, sideways, ratio), blend)
+    let stance_end = std.f32.max(0.145f32, toe_off - 0.16f32 * clamp_f32(grade, 0.0f32, 0.48f32))
+    let bias = 8.6f32 * ease(0.02f32, 0.25f32, abs_f32(grade)) * ease(0.0f32, 0.4f32, blend)
+    for i in 0u64..2u64 {
+        let .Some(leg) = rig.legs[i] else { continue }
+        let side = if i == 0u64 { 1.0f32 } else { -1.0f32 }
+        let u = std.f32.rem_euclid(phase + 0.5f32 * i.to_f32(), 1.0f32)
+        let cycle = side * std.f32.sin(std.f32.TAU * feet.turn_phase)
+        let swing = std.f32.max(cycle, 0.0f32) * feet.turn_weight
+        let stance = run && u < stance_end
+        let pivot = idle && feet.turn_weight > 0.04f32 && cycle <= 0.0f32
+        let settled = idle && feet.turn_weight <= 0.04f32
+        let adjust = run || jump > 0.001f32 || blend > 0.001f32
+        if !stance && !pivot && feet.stopping <= 0.0f32 && swing < 0.001f32 && abs_f32(crouch) < 0.001f32 && feet.release[i] <= 0.0f32
+            && !ground.inclined() && feet.support_drop <= 0.0f32 && (!adjust || rig.soles[i].points.is_empty()) {
+            if settled && feet.planted[i].is_none() {
+                let ankle = base.actor(asset, leg.end)
+                let toe = match rig.soles[i].toe { .Some(k) => ankle.rot.mul(base.rot[k]), .None => ankle.rot }
+                feet.planted[i] = .Some(FootFrame { ankle, toe })
+            }
+            continue
+        }
+        let rest = base.actor(asset, leg.end)
+        let goal = pose.actor(asset, leg.end)
+        goal.pos = goal.pos.sub(shift)
+        if settled && feet.stopping <= 0.0f32 {
+            goal = rest
+            if rig.soles[i].toe is .Some(tip) { pose.rot[tip] = base.rot[tip] }
+        }
+        if idle && swing > 0.001f32 {
+            let lead = clamp_f32(motion.yaw_rate * 0.061f32, -0.32f32, 0.32f32) * swing
+            let step = compose_actor_delta(-0.21f32 * swing, lead, 0.0f32)
+            goal.pos = compose_actor_delta(0.0f32, lead, 0.0f32).rotate_vec3(goal.pos)
+            goal.pos.y = goal.pos.y + 3.45f32 * swing
+            goal.rot = step.mul(goal.rot).normalize()
+        }
+        let air = std.f32.max(0.0f32, std.f32.min(u - stance_end, 1.0f32 - u))
+        let clearance = 0.055f32 + if run { 2.6f32 * blend * ease(0.0f32, 0.12f32, air) } else { 0.0f32 }
+        let floor = rest.pos.y
+        if ground.inclined() {
+            let contact_weight = if run { 1.0f32 - ease(0.0f32, 0.158f32, air) } else { 1.0f32 - swing }
+            goal.pos.x = goal.pos.x + ground.slope_x * bias
+            goal.pos.z = goal.pos.z + ground.slope_z * bias
+            goal.rot = Quat.identity().nlerp(tilt, contact_weight).mul(goal.rot)
+            goal.pos.y = goal.pos.y + ground.height_at(goal.pos) * contact_weight
+        }
+        if feet.stopping > 0.0f32 && feet.planted[i].is_some() {
+            goal = rest
+            goal.rot = tilt.mul(rest.rot)
+            if rig.soles[i].toe is .Some(k) { pose.rot[k] = base.rot[k] }
+            goal = track_contact(mut feet, i, rig.soles[i], pose, goal, motion, true, false, floor, ground, clearance, dt)
+        } else if feet.stopping > 0.0f32 {
+            goal = brake_step(mut feet, i, mut pose, asset, base, rig.soles[i], leg, motion, goal, ground)
+        } else {
+            goal = track_contact(mut feet, i, rig.soles[i], pose, goal, motion, stance || pivot, settled, floor, ground, clearance, dt)
+        }
+        goals[i] = .Some(goal)
+        if ground.inclined() || feet.stopping > 0.0f32 || pivot {
+            let hip = pose.actor(asset, leg.upper).pos
+            let knee = pose.actor(asset, leg.lower).pos
+            let reach = hip.sub(knee).len() + knee.sub(pose.actor(asset, leg.end).pos).len() - 0.04f32
+            let d = hip.sub(goal.pos)
+            let height = sqrt_f32(reach * reach - d.x * d.x - d.z * d.z)
+            lower = std.f32.max(lower, d.y - height)
+        }
+    }
+    if lower > 0.0f32 || feet.support_drop > 0.0f32 {
+        let fade = feet.support_drop * std.f32.exp(-9.2f32 * dt)
+        feet.support_drop = std.f32.max(std.f32.min(lower, 9.0f32), fade)
+        if feet.support_drop < 0.01f32 { feet.support_drop = 0.0f32 }
+        if rig.pelvis is .Some(pelvis) {
+            pose.offset_actor(asset, pelvis, Vec3.new(0.0f32, -feet.support_drop, 0.0f32))
+        }
+    }
+    for i in 0u64..2u64 {
+        let .Some(leg) = rig.legs[i] else { continue }
+        let .Some(goal) = goals[i] else { continue }
+        let side = if i == 0u64 { 1.0f32 } else { -1.0f32 }
+        let root = pose.actor(asset, leg.upper).pos
+        let knee = pose.actor(asset, leg.lower).pos
+        let axis = pose.actor(asset, leg.end).pos.sub(root).normalize()
+        let hint = knee.sub(root)
+        let pole = hint.sub(axis.scale(axis.dot(hint))).add(Vec3.new(0.32f32 * side, 0.0f32, 1.85f32))
+        pose.solve_two_bone(asset, leg, goal, pole)
+        follow_tread(asset, mut pose, leg, root, goal)
+        if run {
+            feet.stride[i] = .Some(swing_boot(asset, mut pose, leg, goal, rig.soles[i], ground))
+        }
+        if rig.knee_folds[i] is .Some(fold) {
+            let flexion = pose.rot[leg.lower].mul(asset.nodes[leg.lower].rest_rot.conjugate())
+            pose.rot[fold] = Quat.identity().nlerp(flexion, 0.5f32).mul(asset.nodes[fold].rest_rot).normalize()
+        }
+    }
+}

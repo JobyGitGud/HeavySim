@@ -1,0 +1,411 @@
+namespace hs_render
+
+pub fn HsAsset.find_bone(asset: HsAsset, name: str) -> Option<u64> {
+    if asset.find_node_by_name(name) is .Some(i) { return .Some(i) }
+    let separator = if name.ends_with("_L") || name.ends_with("_R") {
+        46u8
+    } else if name.ends_with(".L") || name.ends_with(".R") {
+        95u8
+    } else { return .None }
+    let alias = std.bytes.Bytes.with_capacity(name.len())
+    for i in 0u64..name.len() - 2u64 { alias.push_byte(name.byte(i)) }
+    alias.push_byte(separator)
+    alias.push_byte(name.byte(name.len() - 1u64))
+    try {
+        asset.find_node_by_name(alias.to_str()?)
+    } catch {
+        std.Malformed { .. } => Option.None
+    }
+}
+
+@derive(Copy)
+pub struct ActorFrame {
+    pub pos: Vec3
+    pub rot: Quat
+}
+
+pub fn ActorFrame.relative_to(f: ActorFrame, basis: ActorFrame) -> ActorFrame {
+    let inv = basis.rot.conjugate()
+    ActorFrame { pos: inv.rotate_vec3(f.pos.sub(basis.pos)), rot: inv.mul(f.rot).normalize() }
+}
+
+pub fn ActorFrame.compose(f: ActorFrame, child: ActorFrame) -> ActorFrame {
+    ActorFrame { pos: f.pos.add(f.rot.rotate_vec3(child.pos)), rot: f.rot.mul(child.rot).normalize() }
+}
+
+pub struct BonePose {
+    pub pos: Vec<Vec3>
+    pub rot: Vec<Quat>
+    pub scl: Vec<Vec3>
+}
+
+pub fn BonePose.empty() -> BonePose {
+    BonePose { pos: [], rot: [], scl: [] }
+}
+
+pub fn BonePose.rest(mut pose: BonePose, asset: HsAsset) {
+    let n = asset.nodes.len()
+    if pose.pos.len() != n {
+        pose.pos = Vec.filled<Vec3>(n, Vec3.zero())
+        pose.rot = Vec.filled<Quat>(n, Quat.identity())
+        pose.scl = Vec.filled<Vec3>(n, Vec3.one())
+    }
+    for i in 0u64..n {
+        pose.pos[i] = asset.nodes[i].rest_pos
+        pose.rot[i] = asset.nodes[i].rest_rot
+        pose.scl[i] = asset.nodes[i].rest_scale
+    }
+}
+
+pub fn BonePose.sample(mut pose: BonePose, asset: HsAsset, clip: u64, time: f32) {
+    pose.rest(asset)
+    let .Some(c) = asset.clips.get_view(clip) else { return }
+    for i in 0u64..c.channels.len() {
+        let .Some(ch) = c.channels.get_view(i) else { continue }
+        let index = ch.node_idx.to_u64()
+        if index >= pose.pos.len() || ch.times.is_empty() { continue }
+        if ch.target_path == 0u32 {
+            pose.pos[index] = sample_channel_vec3(ch, time)
+        } else if ch.target_path == 1u32 {
+            pose.rot[index] = sample_channel_quat(ch, time)
+        } else if ch.target_path == 2u32 {
+            pose.scl[index] = sample_channel_vec3(ch, time)
+        }
+    }
+}
+
+pub fn BonePose.mix(mut pose: BonePose, other: BonePose, alpha: f32) {
+    for i in 0u64..pose.pos.len() {
+        pose.pos[i] = pose.pos[i].lerp(other.pos[i], alpha)
+        pose.rot[i] = pose.rot[i].nlerp(other.rot[i], alpha)
+        pose.scl[i] = pose.scl[i].lerp(other.scl[i], alpha)
+    }
+}
+
+pub fn BonePose.layer_upper(mut pose: BonePose, asset: HsAsset, base: BonePose, shot: BonePose, alpha: f32) {
+    for i in 0u64..pose.pos.len() {
+        let flags = asset.nodes[i].flags
+        if (flags & NODE_FLAG_LOWER_BODY) != 0u32 || (flags & NODE_FLAG_UPPER_BODY) == 0u32 { continue }
+        pose.pos[i] = pose.pos[i].add(shot.pos[i].sub(base.pos[i]).scale(alpha))
+        pose.rot[i] = Quat.apply_additive(pose.rot[i], base.rot[i], shot.rot[i], alpha)
+    }
+}
+
+pub fn BonePose.actor(pose: BonePose, asset: HsAsset, index: u64) -> ActorFrame {
+    let p = pose.pos[index]
+    let q = pose.rot[index]
+    let parent = asset.nodes[index].parent_idx
+    let n = asset.nodes.len()
+    let hops = 0u64
+    while parent >= 0i32 && parent.to_u64() < n && hops < n {
+        let i = parent.to_u64()
+        let k = pose.scl[i]
+        let scaled = Vec3.new(p.x * k.x, p.y * k.y, p.z * k.z)
+        p = pose.pos[i].add(pose.rot[i].rotate_vec3(scaled))
+        q = pose.rot[i].mul(q)
+        parent = asset.nodes[i].parent_idx
+        hops = hops + 1u64
+    }
+    ActorFrame { pos: p, rot: q.normalize() }
+}
+
+pub fn BonePose.parent_rotation(pose: BonePose, asset: HsAsset, index: u64) -> Quat {
+    let parent = asset.nodes[index].parent_idx
+    let q = Quat.identity()
+    let n = asset.nodes.len()
+    let hops = 0u64
+    while parent >= 0i32 && parent.to_u64() < n && hops < n {
+        let i = parent.to_u64()
+        q = pose.rot[i].mul(q)
+        parent = asset.nodes[i].parent_idx
+        hops = hops + 1u64
+    }
+    q.normalize()
+}
+
+pub fn BonePose.rotate_actor(mut pose: BonePose, asset: HsAsset, index: u64, delta: Quat) {
+    let parent = pose.parent_rotation(asset, index)
+    let local = parent.conjugate().mul(delta).mul(parent)
+    pose.rot[index] = local.mul(pose.rot[index]).normalize()
+}
+
+pub fn BonePose.offset_actor(mut pose: BonePose, asset: HsAsset, index: u64, offset: Vec3) {
+    let local = pose.parent_rotation(asset, index).conjugate().rotate_vec3(offset)
+    pose.pos[index] = pose.pos[index].add(local)
+}
+
+priv fn unit_perpendicular(axis: Vec3, hint: Vec3) -> Vec3 {
+    let projected = hint.sub(axis.scale(hint.dot(axis)))
+    if projected.len_sq() > 1e-8f32 { return projected.normalize() }
+    let guide = if abs_f32(axis.y) < 0.9f32 {
+        Vec3.new(0.0f32, 1.0f32, 0.0f32)
+    } else {
+        Vec3.new(1.0f32, 0.0f32, 0.0f32)
+    }
+    axis.cross(guide).normalize()
+}
+
+priv fn shortest_arc(source: Vec3, target: Vec3) -> Quat {
+    let a = source.normalize()
+    let b = target.normalize()
+    let d = clamp_f32(a.dot(b), -1.0f32, 1.0f32)
+    if d < -0.999999f32 {
+        let axis = unit_perpendicular(a, Vec3.new(1.0f32, 0.0f32, 0.0f32))
+        return Quat.new(axis.x, axis.y, axis.z, 0.0f32)
+    }
+    let axis = a.cross(b)
+    Quat.new(axis.x, axis.y, axis.z, 1.0f32 + d).normalize()
+}
+
+@derive(Copy)
+pub struct Limb {
+    pub upper: u64
+    pub lower: u64
+    pub end: u64
+    pub twist: Option<u64>
+}
+
+priv fn limb(asset: HsAsset, upper: str, lower: str, end: str, twist: Option<u64>) -> Option<Limb> {
+    let .Some(a) = asset.find_bone(upper) else { return .None }
+    let .Some(b) = asset.find_bone(lower) else { return .None }
+    let .Some(c) = asset.find_bone(end) else { return .None }
+    .Some(Limb { upper: a, lower: b, end: c, twist })
+}
+
+pub fn BonePose.solve_two_bone(mut pose: BonePose, asset: HsAsset, chain: Limb, goal: ActorFrame, pole: Vec3) {
+    let start = pose.actor(asset, chain.upper).pos
+    let mid = pose.actor(asset, chain.lower).pos
+    let tip = pose.actor(asset, chain.end)
+    let first = mid.sub(start)
+    let second = tip.pos.sub(mid)
+    let a = first.len()
+    let b = second.len()
+    if a < 0.001f32 || b < 0.001f32 { return }
+    let reach = goal.pos.sub(start)
+    let distance = reach.len()
+    let direction = if distance > 1e-5f32 { reach.scale(1.0f32 / distance) } else { tip.pos.sub(start).normalize() }
+    let span = clamp_f32(distance, abs_f32(a - b) + 1e-5f32, a + b)
+    let along = (a * a - b * b + span * span) / (2.0f32 * span)
+    let height = sqrt_f32(a * a - along * along)
+    let side = unit_perpendicular(direction, pole)
+    let bend = direction.scale(along).add(side.scale(height))
+    let fore = direction.scale(span).sub(bend)
+    let upper_delta = shortest_arc(first, bend)
+    let lower_delta = shortest_arc(upper_delta.rotate_vec3(second), fore)
+    pose.rotate_actor(asset, chain.upper, upper_delta)
+    pose.rotate_actor(asset, chain.lower, lower_delta)
+    if chain.twist is .Some(twist) {
+        let residual = goal.rot.mul(lower_delta.mul(upper_delta).mul(tip.rot).conjugate())
+        let axis = fore.normalize()
+        let ax = axis.scale(axis.dot(Vec3.new(residual.x, residual.y, residual.z)))
+        let roll = Quat.new(ax.x, ax.y, ax.z, residual.w).normalize()
+        pose.rotate_actor(asset, twist, Quat.identity().nlerp(roll, 0.5f32))
+    }
+    let parent = pose.parent_rotation(asset, chain.end)
+    pose.rot[chain.end] = parent.conjugate().mul(goal.rot).normalize()
+}
+@derive(Copy)
+pub struct ShoulderRig {
+    pub left: u64
+    pub right: u64
+    pub mount: Option<u64>
+}
+
+pub struct RigBindings {
+    pub worlds: NodeWorlds
+    pub pelvis: Option<u64>
+    pub torso: [Option<u64>; 4]
+    pub legs: [Option<Limb>; 2]
+    pub knee_folds: [Option<u64>; 2]
+    pub elbow_folds: [Option<u64>; 2]
+    pub soles: [Sole; 2]
+    pub arms: [Option<Limb>; 2]
+    pub shoulders: Option<ShoulderRig>
+    pub weapon: Option<u64>
+    pub grip: Option<u64>
+    pub stand_alone: Option<u64>
+    pub rest_grips: [Option<ActorFrame>; 2]
+    pub spin: Option<u64>
+    pub align: Quat
+    pub idle: Option<u64>
+    pub run: [Option<u64>; 4]
+    pub jump: Option<u64>
+    pub recoil: Option<u64>
+    pub strides: [f32; 4]
+    pub stance: [f32; 4]
+}
+
+priv fn clip_duration(asset: HsAsset, index: u64) -> f32 {
+    match asset.clips.get_view(index) {
+        .Some(c) => c.duration_sec,
+        .None => 0.0f32,
+    }
+}
+
+priv fn descends_from(asset: HsAsset, index: u64, ancestor: u64) -> bool {
+    let parent = asset.nodes[index].parent_idx
+    for _ in 0u64..asset.nodes.len() {
+        if parent < 0i32 || parent.to_u64() >= asset.nodes.len() { return false }
+        if parent.to_u64() == ancestor { return true }
+        parent = asset.nodes[parent.to_u64()].parent_idx
+    }
+    false
+}
+
+priv fn clip_gait(
+    asset: HsAsset, mut pose: BonePose, leg: Option<Limb>, sole: Sole, clip: Option<u64>, index: u64, fallback: (f32, f32),
+) -> (f32, f32) {
+    let .Some(chain) = leg else { return fallback }
+    let .Some(ci) = clip else { return fallback }
+    let duration = clip_duration(asset, ci)
+    if duration < 0.25f32 { return fallback }
+    let frames = std.f32.round(duration * 30.0f32)
+    let steps = std.f32.ceil(frames * 0.32f32).to_u64()
+    let previous: Option<FootFrame> = .None
+    let best = 1e9f32
+    let stride = fallback.0
+    let stance = fallback.1
+    for i in 0u64..steps {
+        let u = i.to_f32() / frames
+        pose.sample(asset, ci, u * duration)
+        let ankle = pose.actor(asset, chain.end)
+        let toe = match sole.toe { .Some(j) => ankle.rot.mul(pose.rot[j]), .None => ankle.rot }
+        let frame = FootFrame { ankle, toe }
+        let tread = contact(sole.points.view_of(), frame, previous ?? frame, ankle.pos.y, GroundPlane.flat().up())
+        if ankle.pos.y - tread.0 > 0.18f32 {
+            previous = .None
+            continue
+        }
+        if !sole.points.is_empty() && u >= 0.14f32 {
+            stance = u + 0.001f32
+        }
+        if previous is .Some(last) {
+            let dq = last.ankle.rot.mul(ankle.rot.conjugate())
+            let height = last.ankle.pos.y - ankle.pos.y
+            let cost = dq.x * dq.x + dq.y * dq.y + dq.z * dq.z + height * height
+            let start = last.ankle.pos.add(tread_offset(last, tread.1))
+            let end = ankle.pos.add(tread_offset(frame, tread.1))
+            let d = start.sub(end).scale(frames)
+            let distance = match index { 0u64 => d.z, 1u64 => -d.z, 2u64 => d.x, _ => -d.x }
+            if cost < best && distance > 48.0f32 && distance < 288.0f32 {
+                stride = distance
+                best = cost
+            }
+        }
+        previous = .Some(frame)
+    }
+    (stride, stance)
+}
+
+priv fn weapon_forward(class_id: EnemyClass) -> Vec3 {
+    match class_id {
+        EnemyClass.Soldier | EnemyClass.Demoman => Vec3.new(0.0f32, -1.0f32, 0.0f32),
+        EnemyClass.Heavy => Vec3.new(0.7914f32, -0.6110f32, -0.0165f32).normalize(),
+        _ => Vec3.new(0.0f32, 1.0f32, 0.0f32),
+    }
+}
+
+priv fn shoulder_rig(asset: HsAsset, grip: Option<u64>, weapon: Option<u64>, stand_alone: Option<u64>) -> Option<ShoulderRig> {
+    if grip.is_none() { return .None }
+    let .Some(w) = weapon else { return .None }
+    let .Some(left) = asset.find_bone("clavicle_L") else { return .None }
+    let .Some(right) = asset.find_bone("clavicle_R") else { return .None }
+    let mount: Option<u64> = if descends_from(asset, w, right) || descends_from(asset, w, left) {
+        .None
+    } else { .Some(stand_alone ?? w) }
+    .Some(ShoulderRig { left, right, mount })
+}
+
+priv fn bind_rig(asset: HsAsset, class_id: EnemyClass, mut base: BonePose, mut scratch: BonePose) -> RigBindings {
+    let idle = asset.find_clip_index("idle")
+    let recoil = asset.find_clip_index("fire_recoil")
+    if idle is .Some(i) {
+        base.sample(asset, i, 0.0f32)
+    } else if recoil is .Some(i) {
+        base.sample(asset, i, 0.0f32)
+    } else {
+        base.rest(asset)
+    }
+    let arms: [Option<Limb>; 2] = [
+        limb(asset, "upper_arm_L", "forearm_L", "hand_L", asset.find_bone("forearm_twist_L")),
+        limb(asset, "upper_arm_R", "forearm_R", "hand_R", asset.find_bone("forearm_twist_R")),
+    ]
+    let legs: [Option<Limb>; 2] = [
+        limb(asset, "thigh_L", "shin_L", "foot_L", .None),
+        limb(asset, "thigh_R", "shin_R", "foot_R", .None),
+    ]
+    let torso: [Option<u64>; 4] = [asset.find_bone("spine"), asset.find_bone("chest"), asset.find_bone("neck"), asset.find_bone("head")]
+    let weapon = asset.find_bone("weapon_R")
+    let grip: Option<u64> = .None
+    let stand_alone: Option<u64> = .None
+    let rest_grips: [Option<ActorFrame>; 2] = [.None, .None]
+    let align = Quat.identity()
+    if weapon is .Some(w) {
+        let mount = base.actor(asset, w)
+        if asset.find_bone("prop.grip") is .Some(g) {
+            if descends_from(asset, g, w) {
+                grip = .Some(g)
+            } else if descends_from(asset, w, g) {
+                stand_alone = .Some(g)
+            }
+        }
+        if torso[1u64] is .Some(chest) {
+            if descends_from(asset, w, chest) {
+                stand_alone = .None
+            } else if stand_alone.is_none() {
+                stand_alone = .Some(w)
+            }
+        }
+        for side in 0u64..2u64 {
+            if arms[side] is .Some(chain) {
+                let wrist_socket = asset.nodes[w].parent_idx == chain.end.to_i32() && grip.is_none()
+                if wrist_socket || !descends_from(asset, w, chain.end) {
+                    rest_grips[side] = .Some(base.actor(asset, chain.end).relative_to(mount))
+                }
+            }
+        }
+        if grip.is_none() && arms[0u64].is_some() {
+            let facing = mount.rot.rotate_vec3(weapon_forward(class_id))
+            align = shortest_arc(facing, Vec3.new(0.0f32, 0.0f32, 1.0f32))
+        }
+    }
+    let shoulders = shoulder_rig(asset, grip, weapon, stand_alone)
+    let fwd = match asset.find_clip_index("run_fwd") {
+        .Some(i) => Option.Some(i),
+        .None => asset.find_clip_index("run"),
+    }
+    let run: [Option<u64>; 4] = [fwd, asset.find_clip_index("run_back"), asset.find_clip_index("run_left"), asset.find_clip_index("run_right")]
+    let stride_hu = class_stride_hu(class_id)
+    let strides: [f32; 4] = [stride_hu, stride_hu * 0.845f32, stride_hu * 0.76f32, stride_hu * 0.76f32]
+    let stance: [f32; 4] = [0.251f32, 0.228f32, 0.201f32, 0.201f32]
+    let soles = [
+        bind_sole(asset, legs[0u64], asset.find_bone("toe_L"), grip.is_some()),
+        bind_sole(asset, legs[1u64], asset.find_bone("toe_R"), grip.is_some()),
+    ]
+    if grip.is_some() {
+        for i in 0u64..4u64 {
+            let gait = clip_gait(asset, mut scratch, legs[0u64], soles[0u64], run[i], i, (strides[i], stance[i]))
+            strides[i] = gait.0
+            stance[i] = gait.1
+        }
+    }
+    RigBindings {
+        worlds: NodeWorlds.new(asset.nodes.view_of()),
+        pelvis: asset.find_bone("pelvis"), torso, legs, arms, shoulders, weapon, grip, stand_alone, rest_grips, align,
+        knee_folds: [asset.find_bone("shin_bend_L"), asset.find_bone("shin_bend_R")],
+        elbow_folds: [asset.find_bone("elbow_L"), asset.find_bone("elbow_R")],
+        soles: move soles, stance,
+        spin: asset.find_bone("prop.spin"), idle, run, jump: asset.find_clip_index("jump_tuck"), recoil, strides,
+    }
+}
+
+pub fn class_stride_hu(cls: EnemyClass) -> f32 {
+    match cls {
+        EnemyClass.Scout => 179.0f32,
+        EnemyClass.Soldier => 154.0f32,
+        EnemyClass.Pyro => 158.0f32,
+        EnemyClass.Demoman => 160.0f32,
+        EnemyClass.Heavy => 144.0f32,
+        EnemyClass.Medic => 168.0f32,
+    }
+}

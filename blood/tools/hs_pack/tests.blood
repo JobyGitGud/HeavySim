@@ -138,31 +138,24 @@ test "pack and validate all shipped GLB assets" {
 
             for tex in asset.textures {
                 if !tex.data.is_empty() {
-                    assert tex.data.len() >= 12u64
-                    assert tex.data[0u64] == 82u8
-                    assert tex.data[1u64] == 73u8
-                    assert tex.data[2u64] == 70u8
-                    assert tex.data[3u64] == 70u8
-                    assert tex.data[8u64] == 87u8
-                    assert tex.data[9u64] == 69u8
-                    assert tex.data[10u64] == 66u8
-                    assert tex.data[11u64] == 80u8
+                    let ext = image_extension("", tex.data.view_of())?
+                    assert tex.path.ends_with(".${ext}")
                 } else {
                     assert tex.path.ends_with(".webp")
                 }
             }
 
-            if stem == "scout"
-                || stem == "rocket_trooper"
-                || stem == "pyro"
-                || stem == "demoman"
-                || stem == "heavy"
-                || stem == "medic"
-            {
+            let character = character_class(stem)
+            if character.is_some() {
                 blu_classes_seen = blu_classes_seen + 1u64
                 assert (asset.flags & HEADER_FLAG_SKINNED) != 0u32
                 assert asset.joint_count >= 40u32 && asset.joint_count < 64u32
                 assert asset.clips.len() == 14u64
+                for material in asset.materials {
+                    if material.mr_tex >= 0i32 {
+                        assert (material.flags & MAT_FLAG_HAS_ORM_AO) != 0u32
+                    }
+                }
                 for clip in asset.clips {
                     assert std.f32.is_finite(clip.duration_sec)
                     assert clip.channels.len() > 0u64
@@ -170,6 +163,10 @@ test "pack and validate all shipped GLB assets" {
                 let has_upper = false
                 let has_lower = false
                 for nd in asset.nodes {
+                    if is_weapon_socket(nd.name) {
+                        assert (nd.flags & NODE_FLAG_UPPER_BODY) != 0u32
+                        assert (nd.flags & NODE_FLAG_LOWER_BODY) == 0u32
+                    }
                     if (nd.flags & NODE_FLAG_UPPER_BODY) != 0u32 { has_upper = true }
                     if (nd.flags & NODE_FLAG_LOWER_BODY) != 0u32 { has_lower = true }
                 }
@@ -266,6 +263,9 @@ test "pack and validate all shipped GLB assets" {
             }
 
             let bin = encode_hsbin(asset)
+            if character is .Some(cls) {
+                check_character_playback(cls, hs_render.parse_hsbin(bin.view_of())?)
+            }
             assert bin.len() >= 48u64
             assert (bin.len() % 4u64) == 0u64
             assert bin[0u64] == 72u8
@@ -420,4 +420,32 @@ test "arena WebP selection requires the complete sibling triplet" {
         tmp.close()?
         assert ok
     }
+}
+
+test "image MIME and embedded signatures agree for webp png and jpeg" {
+    let png: Vec<u8> = [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8]
+    let jpeg: Vec<u8> = [255u8, 216u8, 255u8, 225u8]
+    let webp: Vec<u8> = [82u8, 73u8, 70u8, 70u8, 12u8, 0u8, 0u8, 0u8, 87u8, 69u8, 66u8, 80u8]
+    assert image_extension("image/png", png.view_of())? == "png"
+    assert image_extension("image/jpeg", jpeg.view_of())? == "jpg"
+    assert image_extension("image/webp", webp.view_of())? == "webp"
+    assert image_extension("", jpeg.view_of())? == "jpg"
+    let mismatch = try {
+        let _ = image_extension("image/png", jpeg.view_of())?
+        false
+    } catch {
+        PackError.InvalidGlb { .. } => true
+        PackError.MeshoptFailed { .. } | PackError.UnsupportedFormat { .. } => false
+    }
+    assert mismatch
+}
+
+test "dotted and underscored limb masks keep weapon sockets in upper body" {
+    assert is_lower_body_bone("thigh.L") && is_lower_body_bone("thigh_R")
+    assert is_lower_body_bone("shin_L") && is_lower_body_bone("foot.R")
+    assert is_lower_body_bone("toe.L") && is_lower_body_bone("toe_R")
+    assert !is_lower_body_bone("upper_arm.L") && !is_lower_body_bone("forearm_R")
+    assert !is_lower_body_bone("weapon_R") && is_weapon_socket("weapon.R")
+    assert !is_lower_body_bone("prop.grip") && is_weapon_socket("prop.grip")
+    assert !is_lower_body_bone("prop.spin") && is_weapon_socket("prop.spin")
 }
