@@ -13,6 +13,7 @@ pub const INPUT_ALT_FIRE: u32 = 512u32
 
 priv const KILLFEED_LIFETIME_SEC: f64 = 5.5
 priv const MAX_KILLFEED_ITEMS: u64 = 5u64
+priv const MAX_DAMAGE_INDICATORS: u64 = 6u64
 priv const DAMAGE_INDICATOR_LIFETIME_SEC: f64 = 0.75
 priv const DPS_WINDOW_SEC: f64 = 2.5
 priv const FPS_SAMPLE_INTERVAL_SEC: f64 = 0.25
@@ -47,6 +48,7 @@ pub struct SimWorld {
     pub raw_input_active: bool
 
     pub hp: f64
+    pub step_distance: f64
     pub heal_flash: f64
     pub hitmarker_alpha: f64
     pub killmarker_alpha: f64
@@ -122,6 +124,7 @@ pub fn SimWorld.new(seed: u64) -> SimWorld {
         raw_input_active: false,
 
         hp: hs_sim.tf2.MAX_HP,
+        step_distance: 0.0,
         heal_flash: 0.0,
         hitmarker_alpha: 0.0,
         killmarker_alpha: 0.0,
@@ -170,32 +173,45 @@ priv fn push_audio(
     mut world: SimWorld,
     kind: hs_sim.hud_state.AudioEventKind,
     value: f64,
-    distance: f64,
-    class_id: hs_sim.enemies.EnemyClassId,
-    weapon_slot: hs_sim.enemies.EnemyWeaponSlot,
-    minigun_state: hs_sim.minigun.MinigunState,
-    wave: u64
+    emitter_id: u32,
+    pos: hs_sim.math3d.Vec3
 ) {
     world.audio_events.push(hs_sim.hud_state.AudioEvent {
         kind,
         value,
-        distance,
-        class_id,
-        weapon_slot,
-        minigun_state,
-        wave,
+        emitter_id,
+        pos,
+        tick: world.total_ticks,
+        listener_distance: pos.distance_to(world.physics.get_eye_position()),
+        wave: world.enemies.wave,
     })
+}
+
+priv fn player_audio(mut world: SimWorld, kind: hs_sim.hud_state.AudioEventKind, value: f64) {
+    push_audio(mut world, kind, value, 0u32, world.physics.get_eye_position())
 }
 
 pub fn start_run_with_seed(mut world: SimWorld, seed: u64) {
     world.seed = seed
-    world.rng = hs_sim.math3d.Prng.new(seed)
-    world.visual_rng = hs_sim.math3d.Prng.new(seed ^ 0x517cc1b727220a95u64)
     start_run(mut world)
 }
 
+priv fn reset_frame_clock(mut world: SimWorld) {
+    world.last_raf_ms = .None
+    world.frame_pacer.reset()
+    let eye = world.physics.get_eye_position()
+    world.curr_eye_pos = eye
+    world.prev_eye_pos = eye
+    world.sim_accumulator = 0.0
+    world.last_alpha = 1.0
+    world.did_fire_volley_this_frame = false
+}
+
 pub fn start_run(mut world: SimWorld) {
+    world.rng = hs_sim.math3d.Prng.new(world.seed)
+    world.visual_rng = hs_sim.math3d.Prng.new(world.seed ^ 0x517cc1b727220a95u64)
     world.hp = hs_sim.tf2.MAX_HP
+    world.step_distance = 0.0
     world.heal_flash = 0.0
     world.camera_trauma = 0.0
     world.hitmarker_alpha = 0.0
@@ -207,6 +223,8 @@ pub fn start_run(mut world: SimWorld) {
     world.total_damage = 0.0
     world.shots_fired = 0u64
     world.shots_hit = 0u64
+    world.next_killfeed_id = 1u32
+    world.next_damage_ind_id = 1u32
     world.killfeed.clear()
     world.damage_indicators.clear()
     world.recent_damage_samples.clear()
@@ -215,11 +233,7 @@ pub fn start_run(mut world: SimWorld) {
 
     world.arena.reset_medkits()
     world.physics.reset(world.arena.player_spawn)
-    let eye = world.physics.get_eye_position()
-    world.curr_eye_pos = eye
-    world.prev_eye_pos = eye
-    world.sim_accumulator = 0.0
-    world.last_alpha = 1.0
+    reset_frame_clock(mut world)
     world.total_ticks = 0u64
     world.yaw = hs_sim.math3d.wrap_yaw(world.arena.player_spawn.facing_yaw)
     world.pitch = 0.0
@@ -234,16 +248,7 @@ pub fn start_run(mut world: SimWorld) {
     world.run_duration_sec = 0.0
     world.last_enemy_pain_sec = -10.0
     world.mode = hs_sim.hud_state.GameModeState.Playing
-    push_audio(
-        mut world,
-        hs_sim.hud_state.AudioEventKind.WaveStart,
-        0.0,
-        0.0,
-        hs_sim.enemies.EnemyClassId.Scout,
-        hs_sim.enemies.EnemyWeaponSlot.Primary,
-        hs_sim.minigun.MinigunState.Idle,
-        1u64
-    )
+    player_audio(mut world, .WaveStart, 0.0)
 }
 
 pub fn pause_game(mut world: SimWorld) {
@@ -261,10 +266,7 @@ pub fn resume_game(mut world: SimWorld) {
         start_run(mut world)
         return
     }
-    world.sim_accumulator = 0.0
-    let eye = world.physics.get_eye_position()
-    world.curr_eye_pos = eye
-    world.prev_eye_pos = eye
+    reset_frame_clock(mut world)
     world.mode = hs_sim.hud_state.GameModeState.Playing
 }
 
@@ -309,21 +311,14 @@ priv fn add_camera_trauma(mut world: SimWorld, delta: f64) {
     world.camera_trauma = hs_sim.math3d.min_f64(1.0, world.camera_trauma + delta)
 }
 
-priv fn handle_player_damaged(mut world: SimWorld, amount: f64, source_pos: hs_sim.math3d.Vec3) {
+priv fn handle_player_damaged(mut world: SimWorld, hit: hs_sim.projectiles.PlayerDamageEvent) {
+    let amount = hit.amount
+    let source_pos = hit.source_pos
     if world.mode != hs_sim.hud_state.GameModeState.Playing || amount <= 0.0 {
         return
     }
     world.hp = hs_sim.math3d.max_f64(0.0, world.hp - amount)
-    push_audio(
-        mut world,
-        hs_sim.hud_state.AudioEventKind.PlayerHurt,
-        amount,
-        0.0,
-        hs_sim.enemies.EnemyClassId.Scout,
-        hs_sim.enemies.EnemyWeaponSlot.Primary,
-        world.minigun.state,
-        world.enemies.wave
-    )
+    player_audio(mut world, .PlayerHurt, amount)
     add_camera_trauma(mut world, hs_sim.math3d.min_f64(0.62, 0.16 + amount / 90.0))
 
     let dx = source_pos.x - world.physics.pos.x
@@ -336,17 +331,17 @@ priv fn handle_player_damaged(mut world: SimWorld, amount: f64, source_pos: hs_s
     world.next_damage_ind_id = world.next_damage_ind_id + 1u32
     world.damage_indicators.push(hs_sim.hud_state.DamageIndicator {
         id: ind_id,
+        hit,
+        tick: world.total_ticks,
+        wave: world.enemies.wave,
         angle_rad: rel_angle,
         age: 0.0,
         max_age: DAMAGE_INDICATOR_LIFETIME_SEC,
         intensity: hs_sim.math3d.min_f64(1.0, 0.45 + amount / 45.0),
     })
-    if world.damage_indicators.len() > 6u64 {
-        let trimmed = Vec.with_capacity<hs_sim.hud_state.DamageIndicator>(6u64)
-        for i in 1..world.damage_indicators.len() {
-            trimmed.push(world.damage_indicators[i])
-        }
-        world.damage_indicators = trimmed
+    if world.damage_indicators.len() > MAX_DAMAGE_INDICATORS {
+        let oldest = world.damage_indicators[0u64].id
+        world.damage_indicators.retain { ind => ind.id != oldest }
     }
 
     if world.hp <= 0.0 {
@@ -371,16 +366,7 @@ priv fn check_medkit_pickups(mut world: SimWorld) {
             world.arena.medkits[i].cooldown_remaining = hs_sim.tf2.MEDKIT_RESPAWN_SEC
             let _healed = heal_player(mut world, hs_sim.tf2.MEDKIT_HEAL, hs_sim.tf2.MAX_HP)
             world.heal_flash = 1.0
-            push_audio(
-                mut world,
-                hs_sim.hud_state.AudioEventKind.MedkitPickup,
-                hs_sim.tf2.MEDKIT_HEAL,
-                0.0,
-                hs_sim.enemies.EnemyClassId.Scout,
-                hs_sim.enemies.EnemyWeaponSlot.Primary,
-                world.minigun.state,
-                world.enemies.wave
-            )
+            player_audio(mut world, .MedkitPickup, hs_sim.tf2.MEDKIT_HEAL)
             break
         }
     }
@@ -394,6 +380,7 @@ priv fn fire_minigun_volley(mut world: SimWorld, spread_ratio: f64, ramp_progres
     let volley_total_damage: f64 = 0.0
     let volley_hit_count: u64 = 0u64
     let volley_killed_any = false
+    let impact_played = false
 
     for b in 0..hs_sim.tf2.MINIGUN_BULLETS_PER_SHOT {
         world.shots_fired = world.shots_fired + 1u64
@@ -436,16 +423,7 @@ priv fn fire_minigun_volley(mut world: SimWorld, spread_ratio: f64, ramp_progres
             let healed = heal_player(mut world, hs_sim.tf2.HEAL_ON_HIT_PER_BULLET, hs_sim.tf2.MAX_OVERHEAL_HP)
             if healed > 0.0 {
                 world.heal_flash = hs_sim.math3d.min_f64(1.0, world.heal_flash + 0.35)
-                push_audio(
-                    mut world,
-                    hs_sim.hud_state.AudioEventKind.HealTick,
-                    healed,
-                    0.0,
-                    hit.enemy_class,
-                    hs_sim.enemies.EnemyWeaponSlot.Primary,
-                    world.minigun.state,
-                    world.enemies.wave
-                )
+                player_audio(mut world, .HealTick, healed)
             }
 
             if b % 2u64 == 0u64 {
@@ -457,28 +435,10 @@ priv fn fire_minigun_volley(mut world: SimWorld, spread_ratio: f64, ramp_progres
             if !hit.killed {
                 if world.run_duration_sec - world.last_enemy_pain_sec >= ENEMY_PAIN_SOUND_MIN_GAP_SEC {
                     world.last_enemy_pain_sec = world.run_duration_sec
-                    push_audio(
-                        mut world,
-                        hs_sim.hud_state.AudioEventKind.EnemyPain,
-                        hit.damage,
-                        hit.distance,
-                        hit.enemy_class,
-                        hs_sim.enemies.EnemyWeaponSlot.Primary,
-                        world.minigun.state,
-                        world.enemies.wave
-                    )
+                    push_audio(mut world, .EnemyPain, hit.damage, hit.enemy_id, hit.enemy_head_pos)
                 }
             } else {
-                push_audio(
-                    mut world,
-                    hs_sim.hud_state.AudioEventKind.EnemyDeath,
-                    hit.damage,
-                    hit.distance,
-                    hit.enemy_class,
-                    hs_sim.enemies.EnemyWeaponSlot.Primary,
-                    world.minigun.state,
-                    world.enemies.wave
-                )
+                push_audio(mut world, .EnemyDeath, hit.damage, hit.enemy_id, hit.enemy_head_pos)
                 volley_killed_any = true
                 world.kills = world.kills + 1u64
                 world.killstreak = world.killstreak + 1u64
@@ -500,17 +460,8 @@ priv fn fire_minigun_volley(mut world: SimWorld, spread_ratio: f64, ramp_progres
                     timestamp: world.run_duration_sec,
                 })
                 if world.killfeed.len() > MAX_KILLFEED_ITEMS {
-                    let trimmed = Vec.with_capacity<hs_sim.hud_state.KillfeedEntry>(MAX_KILLFEED_ITEMS)
-                    for i in 1..world.killfeed.len() {
-                        trimmed.push(hs_sim.hud_state.KillfeedEntry {
-                            id: world.killfeed[i].id,
-                            killer: world.killfeed[i].killer.clone(),
-                            victim: world.killfeed[i].victim.clone(),
-                            weapon: world.killfeed[i].weapon.clone(),
-                            timestamp: world.killfeed[i].timestamp,
-                        })
-                    }
-                    world.killfeed = trimmed
+                    let oldest = world.killfeed[0u64].id
+                    world.killfeed.retain { entry => entry.id != oldest }
                 }
             }
         } else {
@@ -522,6 +473,10 @@ priv fn fire_minigun_volley(mut world: SimWorld, spread_ratio: f64, ramp_progres
             if world_hit is .Some(wh) {
                 if wall_dist < hs_sim.tf2.MINIGUN_MAX_RANGE {
                     world.effects.add_impact(impact_pos, false, .Some(wh.normal), mut world.visual_rng)
+                    if !impact_played {
+                        push_audio(mut world, .Impact, 0.0, world.shots_fired.to_u32(), impact_pos)
+                        impact_played = true
+                    }
                     if b % 2u64 == 0u64 {
                         world.effects.add_impact_decal(impact_pos, wh.normal, mut world.visual_rng)
                     }
@@ -532,29 +487,34 @@ priv fn fire_minigun_volley(mut world: SimWorld, spread_ratio: f64, ramp_progres
 
     if volley_hit_count > 0u64 {
         world.hitmarker_alpha = 1.0
-        push_audio(
-            mut world,
-            hs_sim.hud_state.AudioEventKind.HitSound,
-            volley_total_damage,
-            0.0,
-            hs_sim.enemies.EnemyClassId.Scout,
-            hs_sim.enemies.EnemyWeaponSlot.Primary,
-            world.minigun.state,
-            world.enemies.wave
-        )
+        player_audio(mut world, .HitSound, volley_total_damage)
     }
     if volley_killed_any {
         world.killmarker_alpha = 1.0
-        push_audio(
-            mut world,
-            hs_sim.hud_state.AudioEventKind.KillSound,
-            0.0,
-            0.0,
-            hs_sim.enemies.EnemyClassId.Scout,
-            hs_sim.enemies.EnemyWeaponSlot.Primary,
-            world.minigun.state,
-            world.enemies.wave
-        )
+        player_audio(mut world, .KillSound, 0.0)
+    }
+}
+
+priv fn emit_steps(mut world: SimWorld, dt: f64, landing: bool) {
+    let speed = world.physics.get_horizontal_speed()
+    if world.physics.is_grounded && speed > 30.0 {
+        world.step_distance = world.step_distance + speed * dt
+    }
+    if landing || world.step_distance >= 78.0 {
+        world.step_distance = 0.0
+        let gain = if landing { 1.0 } else { hs_sim.math3d.clamp_f64(speed / hs_sim.tf2.SPEED_WALK, 0.25, 0.8) }
+        push_audio(mut world, .PlayerStep, gain, 0u32, world.physics.pos)
+    }
+    for i in 0u64..world.enemies.enemies.len() {
+        let actor = world.enemies.enemies[i]
+        if !(actor.state is .Alive) || !actor.grounded { continue }
+        let stride = actor.step_distance + actor.pos.sub(actor.prev_pos).horiz_length()
+        if stride >= 86.0 {
+            world.enemies.enemies[i].step_distance = 0.0
+            push_audio(mut world, .EnemyStep, 0.78, actor.id, actor.pos)
+        } else {
+            world.enemies.enemies[i].step_distance = stride
+        }
     }
 }
 
@@ -568,6 +528,7 @@ pub fn step_tick(mut world: SimWorld, dt: f64) {
 
     world.run_duration_sec = world.run_duration_sec + dt
     world.total_ticks = world.total_ticks + 1u64
+    world.effects.advance_damage_numbers(dt)
 
     let fwd = (if (world.input_mask & INPUT_FORWARD) != 0u32 { 1.0 } else { 0.0 }) -
               (if (world.input_mask & INPUT_BACK) != 0u32 { 1.0 } else { 0.0 })
@@ -621,16 +582,7 @@ pub fn step_tick(mut world: SimWorld, dt: f64) {
         }
     )
     if world.minigun.state != prev_gun_state {
-        push_audio(
-            mut world,
-            hs_sim.hud_state.AudioEventKind.MinigunState,
-            world.minigun.spin_progress,
-            0.0,
-            hs_sim.enemies.EnemyClassId.Heavy,
-            hs_sim.enemies.EnemyWeaponSlot.Primary,
-            world.minigun.state,
-            world.enemies.wave
-        )
+        player_audio(mut world, .MinigunState(world.minigun.state), world.minigun.spin_progress)
     }
     if gun_res.did_fire {
         world.did_fire_volley_this_frame = true
@@ -642,6 +594,7 @@ pub fn step_tick(mut world: SimWorld, dt: f64) {
         }
     }
 
+    world.arena.update(dt, world.run_duration_sec)
     check_medkit_pickups(mut world)
 
     if world.hp > hs_sim.tf2.MAX_HP {
@@ -663,53 +616,14 @@ pub fn step_tick(mut world: SimWorld, dt: f64) {
         mut world.rng
     )
 
-    if enemy_events.wave_started is .Some(w) {
-        push_audio(
-            mut world,
-            hs_sim.hud_state.AudioEventKind.WaveStart,
-            0.0,
-            0.0,
-            hs_sim.enemies.EnemyClassId.Scout,
-            hs_sim.enemies.EnemyWeaponSlot.Primary,
-            world.minigun.state,
-            w
-        )
+    emit_steps(mut world, dt, move_events.landed && move_events.land_speed > 150.0)
+    if enemy_events.wave_started {
+        player_audio(mut world, .WaveStart, 0.0)
     }
-    if enemy_events.wave_cleared is .Some(w) {
-        world.run_wave_checkpoints.push(hs_sim.hud_state.WaveCheckpoint {
-            wave: w,
-            elapsed_sec: hs_sim.math3d.round_1dp(world.run_duration_sec),
-            kills: world.kills,
-            damage: hs_sim.math3d.round_f64_to_i64(world.total_damage),
-            shots_fired: world.shots_fired,
-            shots_hit: world.shots_hit,
-        })
-        let _healed = heal_player(mut world, hs_sim.tf2.MAX_HP, hs_sim.tf2.MAX_HP)
-        push_audio(
-            mut world,
-            hs_sim.hud_state.AudioEventKind.WaveClear,
-            0.0,
-            0.0,
-            hs_sim.enemies.EnemyClassId.Scout,
-            hs_sim.enemies.EnemyWeaponSlot.Primary,
-            world.minigun.state,
-            w
-        )
-    }
-
     for i in 0..enemy_events.explosions.len() {
         let ex = enemy_events.explosions[i]
         world.effects.add_explosion(ex.pos, ex.radius, mut world.visual_rng)
-        push_audio(
-            mut world,
-            hs_sim.hud_state.AudioEventKind.Explosion,
-            ex.radius,
-            ex.dist_to_player,
-            hs_sim.enemies.EnemyClassId.Soldier,
-            hs_sim.enemies.EnemyWeaponSlot.Primary,
-            world.minigun.state,
-            world.enemies.wave
-        )
+        push_audio(mut world, .Explosion, ex.radius, ex.emitter_id, ex.pos)
         if ex.dist_to_player < 620.0 {
             let proximity = 1.0 - ex.dist_to_player / 620.0
             add_camera_trauma(mut world, proximity * proximity * 0.55)
@@ -718,72 +632,53 @@ pub fn step_tick(mut world: SimWorld, dt: f64) {
 
     for i in 0..enemy_events.enemy_fires.len() {
         let ef = enemy_events.enemy_fires[i]
-        push_audio(
-            mut world,
-            hs_sim.hud_state.AudioEventKind.EnemyWeapon,
-            0.0,
-            ef.dist_to_player,
-            ef.class_id,
-            ef.slot,
-            world.minigun.state,
-            world.enemies.wave
-        )
+        push_audio(mut world, .EnemyWeapon(ef.class_id, ef.slot), 0.0, ef.emitter_id, ef.pos)
     }
 
     for i in 0..enemy_events.player_damage.len() {
-        let ev = enemy_events.player_damage[i]
-        handle_player_damaged(mut world, ev.amount, ev.source_pos)
+        handle_player_damaged(mut world, enemy_events.player_damage[i])
+    }
+    if world.mode is .Playing && world.enemies.finish_wave() {
+        world.run_wave_checkpoints.push(hs_sim.hud_state.WaveCheckpoint {
+            wave: world.enemies.wave,
+            elapsed_sec: hs_sim.math3d.round_1dp(world.run_duration_sec),
+            kills: world.kills,
+            damage: hs_sim.math3d.round_f64_to_i64(world.total_damage),
+            shots_fired: world.shots_fired,
+            shots_hit: world.shots_hit,
+        })
+        let healed = heal_player(mut world, hs_sim.tf2.MAX_HP, hs_sim.tf2.MAX_HP)
+        if healed > 0.0 { world.heal_flash = 1.0 }
+        player_audio(mut world, .WaveClear, healed)
     }
 
     world.heal_flash = hs_sim.math3d.max_f64(0.0, world.heal_flash - dt * 2.8)
     world.hitmarker_alpha = hs_sim.math3d.max_f64(0.0, world.hitmarker_alpha - dt * 5.0)
     world.killmarker_alpha = hs_sim.math3d.max_f64(0.0, world.killmarker_alpha - dt * 3.0)
 
-    if world.killfeed.len() > 0u64 {
-        let kept_kf = Vec.with_capacity<hs_sim.hud_state.KillfeedEntry>(world.killfeed.len())
-        for i in 0..world.killfeed.len() {
-            if world.run_duration_sec - world.killfeed[i].timestamp < KILLFEED_LIFETIME_SEC {
-                kept_kf.push(hs_sim.hud_state.KillfeedEntry {
-                    id: world.killfeed[i].id,
-                    killer: world.killfeed[i].killer.clone(),
-                    victim: world.killfeed[i].victim.clone(),
-                    weapon: world.killfeed[i].weapon.clone(),
-                    timestamp: world.killfeed[i].timestamp,
-                })
-            }
-        }
-        world.killfeed = kept_kf
+    let now = world.run_duration_sec
+    if !world.killfeed.is_empty() && now - world.killfeed[0u64].timestamp >= KILLFEED_LIFETIME_SEC {
+        world.killfeed.retain { entry => now - entry.timestamp < KILLFEED_LIFETIME_SEC }
     }
 
-    if world.damage_indicators.len() > 0u64 {
-        let kept_ind = Vec.with_capacity<hs_sim.hud_state.DamageIndicator>(world.damage_indicators.len())
-        for i in 0..world.damage_indicators.len() {
-            let ind = world.damage_indicators[i]
-            ind.age = ind.age + dt
-            if ind.age < ind.max_age {
-                kept_ind.push(ind)
-            }
-        }
-        world.damage_indicators = kept_ind
+    for i in 0u64..world.damage_indicators.len() {
+        world.damage_indicators[i].age = world.damage_indicators[i].age + dt
     }
+    world.damage_indicators.retain { ind => ind.age < ind.max_age }
 
-    let cutoff = world.run_duration_sec - DPS_WINDOW_SEC
-    let first_keep = 0u64
-    while first_keep < world.recent_damage_samples.len() && world.recent_damage_samples[first_keep].time < cutoff {
-        first_keep = first_keep + 1u64
-    }
-    if first_keep > 0u64 {
-        let kept_dps = Vec.with_capacity<DamageSample>(world.recent_damage_samples.len() - first_keep)
-        for i in first_keep..world.recent_damage_samples.len() {
-            kept_dps.push(world.recent_damage_samples[i])
-        }
-        world.recent_damage_samples = kept_dps
+    let cutoff = now - DPS_WINDOW_SEC
+    if !world.recent_damage_samples.is_empty() && world.recent_damage_samples[0u64].time < cutoff {
+        world.recent_damage_samples.retain { sample => sample.time >= cutoff }
     }
 
     world.curr_eye_pos = world.physics.get_eye_position()
 }
 
 pub fn step_frame(mut world: SimWorld, now_ms: f64) -> bool {
+    step_frame_with_input(mut world, now_ms) { mut _world => }
+}
+
+pub fn step_frame_with_input(mut world: SimWorld, now_ms: f64, before_tick: (mut SimWorld) -> ()) -> bool {
     if world.last_raf_ms is .Some(prev_ms) {
         let _detected = world.refresh_detector.sample(now_ms - prev_ms)
     } else {
@@ -813,14 +708,15 @@ pub fn step_frame(mut world: SimWorld, now_ms: f64) -> bool {
     }
 
     if world.mode == hs_sim.hud_state.GameModeState.Playing {
-        let max_accum = hs_sim.tf2.SIM_FIXED_DT * hs_sim.tf2.MAX_SIM_TICKS_PER_FRAME.to_f64()
-        world.sim_accumulator = hs_sim.math3d.min_f64(world.sim_accumulator + dt, max_accum)
+        let max_dt = hs_sim.tf2.SIM_FIXED_DT * hs_sim.tf2.MAX_SIM_TICKS_PER_FRAME.to_f64()
+        world.sim_accumulator = world.sim_accumulator + hs_sim.math3d.clamp_f64(raw_dt, 0.0, max_dt)
         world.did_fire_volley_this_frame = false
 
         let ticks = 0u64
-        while world.sim_accumulator >= hs_sim.tf2.SIM_FIXED_DT && ticks < hs_sim.tf2.MAX_SIM_TICKS_PER_FRAME {
+        while world.sim_accumulator + 1e-12 >= hs_sim.tf2.SIM_FIXED_DT && ticks < hs_sim.tf2.MAX_SIM_TICKS_PER_FRAME {
+            before_tick(mut world)
             step_tick(mut world, hs_sim.tf2.SIM_FIXED_DT)
-            world.sim_accumulator = world.sim_accumulator - hs_sim.tf2.SIM_FIXED_DT
+            world.sim_accumulator = hs_sim.math3d.max_f64(0.0, world.sim_accumulator - hs_sim.tf2.SIM_FIXED_DT)
             ticks = ticks + 1u64
             if world.mode != hs_sim.hud_state.GameModeState.Playing {
                 world.sim_accumulator = 0.0
@@ -834,7 +730,6 @@ pub fn step_frame(mut world: SimWorld, now_ms: f64) -> bool {
             1.0
         }
 
-        world.arena.update(dt, world.elapsed_sec)
         let speed_ratio = hs_sim.math3d.min_f64(1.0, world.physics.get_horizontal_speed() / hs_sim.tf2.SPEED_WALK)
         world.viewmodel.update(
             dt,
@@ -900,22 +795,8 @@ pub fn get_hud_state(world: SimWorld) -> hs_sim.hud_state.HudState {
         0.0
     }
 
-    let kf_copy = Vec.with_capacity<hs_sim.hud_state.KillfeedEntry>(world.killfeed.len())
-    for i in 0..world.killfeed.len() {
-        kf_copy.push(hs_sim.hud_state.KillfeedEntry {
-            id: world.killfeed[i].id,
-            killer: world.killfeed[i].killer.clone(),
-            victim: world.killfeed[i].victim.clone(),
-            weapon: world.killfeed[i].weapon.clone(),
-            timestamp: world.killfeed[i].timestamp,
-        })
-    }
-    let ind_copy = Vec.with_capacity<hs_sim.hud_state.DamageIndicator>(world.damage_indicators.len())
-    for i in 0..world.damage_indicators.len() {
-        ind_copy.push(world.damage_indicators[i])
-    }
-
     hs_sim.hud_state.HudState {
+        tick: world.total_ticks,
         mode: world.mode,
         hp: std.f64.ceil(world.hp).to_i64(),
         max_hp: hs_sim.tf2.MAX_HP.to_i64(),
@@ -948,8 +829,8 @@ pub fn get_hud_state(world: SimWorld) -> hs_sim.hud_state.HudState {
         pointer_locked: world.pointer_locked,
         hitmarker_alpha: world.hitmarker_alpha,
         killmarker_alpha: world.killmarker_alpha,
-        killfeed: kf_copy,
-        damage_indicators: ind_copy,
+        killfeed: world.killfeed.clone(),
+        damage_indicators: world.damage_indicators.clone(),
     }
 }
 

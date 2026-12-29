@@ -12,8 +12,18 @@ pub enum ProjectileKind {
     Syringe
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
+pub enum DamageCause {
+    Melee
+    Direct(ProjectileKind)
+    Splash(ProjectileKind)
+}
+
+@derive(Copy, Eq)
 pub struct PlayerDamageEvent {
+    pub attacker_id: u32
+    pub projectile_id: u32
+    pub cause: DamageCause
     pub amount: f64
     pub source_pos: hs_sim.math3d.Vec3
     pub attacker_class: u8
@@ -21,11 +31,13 @@ pub struct PlayerDamageEvent {
 
 @derive(Copy)
 pub struct ExplosionTrigger {
+    pub emitter_id: u32
     pub pos: hs_sim.math3d.Vec3
     pub radius: f64
     pub dist_to_player: f64
 }
 
+@derive(Eq)
 pub struct ProjectileSlot {
     pub id: u32
     pub kind: ProjectileKind
@@ -45,6 +57,7 @@ pub struct ProjectileSlot {
     pub arm_time: f64
     pub scale: f64
     pub opacity: f64
+    pub attacker_id: u32
     pub attacker_class: u8
     pub radius: f64
 }
@@ -94,7 +107,8 @@ pub fn ProjectileWorld.spawn(
     direct_damage: f64,
     splash_damage: f64,
     bounces_left: i32,
-    attacker_class: u8
+    attacker_class: u8,
+    attacker_id: u32
 ) {
     let max_age = match kind {
         ProjectileKind.Rocket => 3.6,
@@ -138,8 +152,20 @@ pub fn ProjectileWorld.spawn(
         scale: if kind == ProjectileKind.Flame { 0.65 } else { 1.0 },
         opacity: if kind == ProjectileKind.Flame { 0.78 } else { 1.0 },
         attacker_class,
+        attacker_id,
         radius,
     })
+}
+
+priv fn projectile_hit(p: ProjectileSlot, pos: hs_sim.math3d.Vec3, amount: f64, cause: DamageCause) -> PlayerDamageEvent {
+    PlayerDamageEvent {
+        amount,
+        source_pos: pos,
+        attacker_id: p.attacker_id,
+        attacker_class: p.attacker_class,
+        projectile_id: p.id,
+        cause,
+    }
 }
 
 priv fn detonate_projectile(
@@ -156,26 +182,19 @@ priv fn detonate_projectile(
     let dist_to_player = std.f64.sqrt(dx * dx + dy * dy + dz * dz)
 
     events.explosions.push(ExplosionTrigger {
+        emitter_id: p.id,
         pos,
         radius: p.splash_radius,
         dist_to_player,
     })
 
     if is_direct_hit {
-        events.damage_events.push(PlayerDamageEvent {
-            amount: p.direct_damage,
-            source_pos: pos,
-            attacker_class: p.attacker_class,
-        })
+        events.damage_events.push(projectile_hit(p, pos, p.direct_damage, .Direct(p.kind)))
     } else if dist_to_player < p.splash_radius && p.splash_radius > 0.0 {
         let falloff = 1.0 - dist_to_player / p.splash_radius
         let dmg = std.f64.round(p.splash_damage * (0.45 + 0.55 * falloff))
         if dmg > 0.0 {
-            events.damage_events.push(PlayerDamageEvent {
-                amount: dmg,
-                source_pos: pos,
-                attacker_class: p.attacker_class,
-            })
+            events.damage_events.push(projectile_hit(p, pos, dmg, .Splash(p.kind)))
         }
     }
 }
@@ -256,11 +275,7 @@ pub fn ProjectileWorld.update(
             if p.splash_radius > 0.0 {
                 detonate_projectile(p, hit_pos, player_feet, player_center_y, true, mut events)
             } else {
-                events.damage_events.push(PlayerDamageEvent {
-                    amount: p.direct_damage,
-                    source_pos: hit_pos,
-                    attacker_class: p.attacker_class,
-                })
+                events.damage_events.push(projectile_hit(p, hit_pos, p.direct_damage, .Direct(p.kind)))
             }
             continue
         }

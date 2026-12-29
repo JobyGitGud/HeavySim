@@ -133,7 +133,7 @@ priv fn persist_and_sync_settings(mut s: AppState, mut cmds: web.Cmds<AppMsg>) {
     } else {
         s.pending_settings_sync = true
     }
-    audio_sync_gain(s.audio, s.settings, s.mode, mut cmds)
+    audio_sync_gain(mut s.audio, s.settings, s.mode, mut cmds)
 }
 
 priv fn send_arena_port(mut s: AppState, payload: str, mut cmds: web.Cmds<AppMsg>) {
@@ -154,6 +154,7 @@ priv fn start_arena_play(mut s: AppState, is_resume: bool, mut cmds: web.Cmds<Ap
     s.arena_loading = !s.arena_ready
     enter_arena(mut s, mut cmds)
     s.notice = "Loading the arena…"
+    if !is_resume { audio_stop_all(mut s.audio, s.settings, mut cmds) }
     audio_unlock_and_preload(mut s.audio, s.settings, .Playing, mut cmds)
     let encoded = encode_settings_json(s.settings)
     if is_resume {
@@ -565,7 +566,7 @@ priv fn handle_arena_port(mut s: AppState, event: str, data: str, mut cmds: web.
         s.arena_loading = false
         s.pending_play = false
         s.mode = .Playing
-        audio_sync_gain(s.audio, s.settings, .Playing, mut cmds)
+        audio_sync_gain(mut s.audio, s.settings, .Playing, mut cmds)
         return true
     }
     if event == "paused" {

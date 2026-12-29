@@ -207,6 +207,19 @@ priv fn project_world_to_screen(vp: hs_render.Mat4, p: hs_sim.math3d.Vec3) -> Op
     .Some((sx, sy))
 }
 
+priv fn impact_name(kind: hs_sim.projectiles.ProjectileKind) -> str {
+    match kind {
+        .Rocket => "rocket",
+        .Pipe => "pipe",
+        .Sticky => "sticky",
+        .Flame => "flame",
+        .Pellet => "pellet",
+        .Bullet => "bullet",
+        .Pistol => "pistol",
+        .Syringe => "syringe",
+    }
+}
+
 pub fn encode_hud_json(
     hud: hs_sim.hud_state.HudState,
     medkits: [hs_sim.arena.MedkitSlot],
@@ -221,6 +234,7 @@ pub fn encode_hud_json(
     let w = std.json.Writer.with_capacity(1024u64)
     w.object { mut w =>
         w.field_str("mode", mode_to_str(hud.mode))
+        w.field_u64("tick", hud.tick)
         w.field_i64("hp", hud.hp)
         w.field_i64("maxHp", hud.max_hp)
         w.field_i64("overhealMax", hud.overheal_cap)
@@ -273,7 +287,20 @@ pub fn encode_hud_json(
                     0.0
                 }
                 let alpha = frac * ind.intensity
+                let cause = match ind.hit.cause {
+                    .Melee => "melee",
+                    .Direct(kind) => impact_name(kind),
+                    .Splash(kind) => impact_name(kind),
+                }
                 w.object { mut w =>
+                    w.field_u64("id", ind.id.to_u64())
+                    w.field_u64("tick", ind.tick)
+                    w.field_u64("wave", ind.wave)
+                    w.field_u64("attackerId", ind.hit.attacker_id.to_u64())
+                    w.field_u64("projectileId", ind.hit.projectile_id.to_u64())
+                    w.field_f64("amount", ind.hit.amount)
+                    w.field_str("cause", cause)
+                    w.field_bool("splash", ind.hit.cause is .Splash(_))
                     w.field_f64("angleRad", round_3dp(ind.angle_rad))
                     w.field_f64("alpha", round_3dp(alpha))
                 }
@@ -291,6 +318,9 @@ pub fn encode_hud_json(
                     w.object { mut w =>
                         w.field_f64("x", hs_sim.math3d.round_4dp(scr.0))
                         w.field_f64("y", hs_sim.math3d.round_4dp(scr.1))
+                        w.field_u64("id", dn.id.to_u64())
+                        w.field_u64("enemyId", dn.enemy_id.to_u64())
+                        w.field_f64("age", round_3dp(dn.age))
                         w.field_i64("amount", dn.amount)
                         w.field_bool("crit", dn.amount >= 50)
                         w.field_f64("alpha", round_3dp(frac))
@@ -302,7 +332,9 @@ pub fn encode_hud_json(
     w.finish()
 }
 
-priv fn enemy_weapon_audio_kind(c: hs_sim.enemies.EnemyClassId) -> str {
+priv fn enemy_weapon_audio_kind(c: hs_sim.enemies.EnemyClassId, slot: hs_sim.enemies.EnemyWeaponSlot) -> str {
+    if slot is .Melee { return "enemy_weapon_melee" }
+    if slot is .Secondary && (c is .Soldier | .Heavy | .Pyro) { return "enemy_weapon_shotgun" }
     match c {
         hs_sim.enemies.EnemyClassId.Scout => "enemy_weapon_scout",
         hs_sim.enemies.EnemyClassId.Soldier => "enemy_weapon_soldier",
@@ -330,59 +362,66 @@ priv fn distance_gain(distance: f64) -> f64 {
     hs_sim.math3d.clamp_f64(1.0 - distance / 1600.0, 0.08, 1.0)
 }
 
-pub fn encode_audio_json(
-    events: [hs_sim.hud_state.AudioEvent],
-    player_pos: hs_sim.math3d.Vec3,
-) -> str {
+pub fn encode_audio_json(events: [hs_sim.hud_state.AudioEvent]) -> str {
     let w = std.json.Writer.with_capacity(256u64)
     w.array { mut w =>
         for i in 0u64..events.len() {
             let ev = events[i]
             let kind = match ev.kind {
-                hs_sim.hud_state.AudioEventKind.HitSound => "hitsound",
-                hs_sim.hud_state.AudioEventKind.KillSound => "killsound",
-                hs_sim.hud_state.AudioEventKind.HealTick => "heal_tick",
-                hs_sim.hud_state.AudioEventKind.MedkitPickup => "medkit_pickup",
-                hs_sim.hud_state.AudioEventKind.PlayerHurt => "player_hurt",
-                hs_sim.hud_state.AudioEventKind.EnemyPain => "enemy_pain",
-                hs_sim.hud_state.AudioEventKind.EnemyDeath => "enemy_death",
-                hs_sim.hud_state.AudioEventKind.EnemyWeapon => enemy_weapon_audio_kind(ev.class_id),
-                hs_sim.hud_state.AudioEventKind.Explosion => "explosion",
-                hs_sim.hud_state.AudioEventKind.WaveStart => "wave_start",
-                hs_sim.hud_state.AudioEventKind.WaveClear => "wave_clear",
-                hs_sim.hud_state.AudioEventKind.MinigunState => minigun_state_audio_kind(ev.minigun_state),
+                .HitSound => "hitsound",
+                .KillSound => "killsound",
+                .HealTick => "heal_tick",
+                .MedkitPickup => "medkit_pickup",
+                .PlayerHurt => "player_hurt",
+                .EnemyPain => "enemy_pain",
+                .EnemyDeath => "enemy_death",
+                .EnemyWeapon(c, slot) => enemy_weapon_audio_kind(c, slot),
+                .PlayerStep => "player_step",
+                .EnemyStep => "enemy_step",
+                .Impact => "impact",
+                .Explosion => "explosion",
+                .WaveStart => "wave_start",
+                .WaveClear => "wave_clear",
+                .MinigunState(state) => minigun_state_audio_kind(state),
             }
             let pitch = match ev.kind {
-                hs_sim.hud_state.AudioEventKind.HitSound => {
+                .HitSound => {
                     hs_sim.math3d.clamp_f64(1.35 - ev.value / 80.0, 0.72, 1.45)
                 }
-                hs_sim.hud_state.AudioEventKind.KillSound => 1.0,
-                hs_sim.hud_state.AudioEventKind.PlayerHurt => {
+                .KillSound => 1.0,
+                .PlayerHurt => {
                     hs_sim.math3d.clamp_f64(1.05 - ev.value / 180.0, 0.78, 1.12)
                 }
                 _ => 1.0,
             }
+            let gain = distance_gain(ev.listener_distance)
             let volume = match ev.kind {
-                hs_sim.hud_state.AudioEventKind.HitSound => 0.85,
-                hs_sim.hud_state.AudioEventKind.KillSound => 0.95,
-                hs_sim.hud_state.AudioEventKind.HealTick => 0.45,
-                hs_sim.hud_state.AudioEventKind.MedkitPickup => 0.85,
-                hs_sim.hud_state.AudioEventKind.PlayerHurt => hs_sim.math3d.clamp_f64(0.45 + ev.value / 90.0, 0.45, 1.0),
-                hs_sim.hud_state.AudioEventKind.EnemyPain => distance_gain(ev.distance) * 0.75,
-                hs_sim.hud_state.AudioEventKind.EnemyDeath => distance_gain(ev.distance) * 0.85,
-                hs_sim.hud_state.AudioEventKind.EnemyWeapon => distance_gain(ev.distance) * 0.8,
-                hs_sim.hud_state.AudioEventKind.Explosion => distance_gain(ev.distance),
-                hs_sim.hud_state.AudioEventKind.WaveStart => 0.9,
-                hs_sim.hud_state.AudioEventKind.WaveClear => 0.9,
-                hs_sim.hud_state.AudioEventKind.MinigunState => hs_sim.math3d.clamp_f64(0.35 + ev.value * 0.65, 0.35, 1.0),
+                .HitSound => 0.85,
+                .KillSound => 0.95,
+                .HealTick => 0.45,
+                .MedkitPickup => 0.85,
+                .PlayerHurt => hs_sim.math3d.clamp_f64(0.45 + ev.value / 90.0, 0.45, 1.0),
+                .EnemyPain => gain * 0.75,
+                .EnemyDeath => gain * 0.85,
+                .EnemyWeapon(_, _) => gain * 0.8,
+                .PlayerStep => ev.value,
+                .EnemyStep => gain * ev.value,
+                .Impact => gain,
+                .Explosion => gain,
+                .WaveStart => 0.9,
+                .WaveClear => 0.9,
+                .MinigunState(_) => hs_sim.math3d.clamp_f64(0.35 + ev.value * 0.65, 0.35, 1.0),
             }
             w.object { mut w =>
                 w.field_str("kind", kind)
+                w.field_u64("emitterId", ev.emitter_id.to_u64())
+                w.field_u64("tick", ev.tick)
+                w.field_u64("wave", ev.wave)
                 w.field_f64("volume", round_3dp(volume))
                 w.field_f64("pitch", round_3dp(pitch))
-                w.field_f64("x", hs_sim.math3d.round_2dp(player_pos.x))
-                w.field_f64("y", hs_sim.math3d.round_2dp(player_pos.y))
-                w.field_f64("z", hs_sim.math3d.round_2dp(player_pos.z + ev.distance))
+                w.field_f64("x", hs_sim.math3d.round_2dp(ev.pos.x))
+                w.field_f64("y", hs_sim.math3d.round_2dp(ev.pos.y))
+                w.field_f64("z", hs_sim.math3d.round_2dp(ev.pos.z))
             }
         }
     }

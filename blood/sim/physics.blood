@@ -42,6 +42,7 @@ pub struct RevState {
     pub can_jump: bool
 }
 
+@derive(Eq)
 pub struct PlayerPhysics {
     pub pos: hs_sim.math3d.Vec3
     pub vel: hs_sim.math3d.Vec3

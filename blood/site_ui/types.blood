@@ -534,6 +534,9 @@ pub struct DamageIndicator {
 
 @derive(Copy)
 pub struct DamageNumber {
+    pub id: u32
+    pub enemy_id: u32
+    pub age: f64
     pub x: f64
     pub y: f64
     pub amount: i64
@@ -542,6 +545,7 @@ pub struct DamageNumber {
 }
 
 pub struct HudState {
+    pub tick: u64
     pub hp: i64
     pub max_hp: i64
     pub overheal_max: i64
@@ -577,6 +581,7 @@ pub struct HudState {
 
 pub fn default_hud() -> HudState {
     HudState {
+        tick: 0u64,
         hp: 300i64,
         max_hp: 300i64,
         overheal_max: 450i64,
@@ -612,6 +617,8 @@ pub fn default_hud() -> HudState {
 }
 
 pub struct ArenaAudioEvent {
+    pub emitter_id: u32
+    pub tick: u64
     pub kind: str
     pub volume: f64
     pub pitch: f64
@@ -634,8 +641,38 @@ pub fn default_audio_cam() -> AudioCam {
     AudioCam { px: 0.0, py: 0.0, pz: 0.0, rx: 1.0, ry: 0.0, rz: 0.0 }
 }
 
+@derive(Copy, Eq)
+pub enum CueGroup {
+    Pain
+    Death
+    Hurt
+    Weapon
+    Explosion
+    Marker
+    Heal
+    Wave
+}
+
 @derive(Copy)
+pub struct ActiveCue {
+    pub group: CueGroup
+    pub sample: u32
+    pub voice: u32
+    pub emitter_id: u32
+    pub tick: u64
+    pub stop_tick: u64
+    pub gain: f64
+}
+
+@derive(Copy)
+pub struct FadingGain {
+    pub until_tick: u64
+    pub gain: f64
+}
+
 pub struct AudioRuntime {
+    pub mix_tick: u64
+    pub fades: Vec<FadingGain>
     pub unlocked: bool
     pub preloaded: bool
     pub spin_active: bool
@@ -643,15 +680,20 @@ pub struct AudioRuntime {
     pub trans_active: bool
     pub spin_gain: f64
     pub fire_gain: f64
+    pub trans_gain: f64
+    pub master_gain: f64
     pub spin_vol: f64
     pub fire_vol: f64
-    pub next_voice: u32
-    pub death_toggle: u32
-    pub last_heal_sec: f64
+    pub random_state: u32
+    pub last_pain: u32
+    pub last_death: u32
+    pub active: Vec<ActiveCue>
 }
 
 pub fn default_audio_runtime() -> AudioRuntime {
     AudioRuntime {
+        mix_tick: 0u64,
+        fades: [],
         unlocked: false,
         preloaded: false,
         spin_active: false,
@@ -659,11 +701,14 @@ pub fn default_audio_runtime() -> AudioRuntime {
         trans_active: false,
         spin_gain: 0.0,
         fire_gain: 0.0,
+        trans_gain: 0.0,
+        master_gain: 0.0,
         spin_vol: 1.0,
         fire_vol: 1.0,
-        next_voice: 100u32,
-        death_toggle: 0u32,
-        last_heal_sec: -10.0,
+        random_state: 0x5b3d91e7u32,
+        last_pain: 0u32,
+        last_death: 0u32,
+        active: [],
     }
 }
 

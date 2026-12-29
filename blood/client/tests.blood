@@ -421,6 +421,7 @@ test "client cabi full lifecycle menu playing 240hz pause and gameover" {
     let basis = hs_sim.math3d.euler_yxz_basis(app.world.pitch, app.world.yaw)
     let target = app.world.curr_eye_pos.add_scaled(basis.forward, 200.0)
     app.world.effects.add_damage_number(99u32, 42.0, target, false)
+    let tick_before_text = app.world.total_ticks
     now_ms = now_ms + 16.0
     assert app.step_frame_core(now_ms) == 1u32
     let dmg_doc = std.json.Doc.parse(app.hud_json)?
@@ -434,6 +435,9 @@ test "client cabi full lifecycle menu playing 240hz pause and gameover" {
             assert dnx > 0.0 && dnx < 1.0
             assert dny > 0.0 && dny < 1.0
             assert doc_field_i64(dn0, "amount") == 42
+            assert doc_field_u64(dn0, "enemyId") == 99u64
+            assert doc_field_u64(dn0, "id") > 0u64
+            assert doc_field_f64(dn0, "age") == (app.world.total_ticks - tick_before_text).to_f64() * hs_sim.tf2.SIM_FIXED_DT
         } else {
             assert false
         }
@@ -524,4 +528,173 @@ test "impact variants batch seeded rotations at the requested normal lift" {
         assert hs_render.abs_f32(fb.instance_mats[i * 16u64 + 13u64] - 0.24f32) < 0.0001f32
         assert hs_render.abs_f32(fb.instance_mats[i * 16u64 + 9u64] - 1.0f32) < 0.0001f32
     }
+}
+
+priv fn combat_client() -> ClientApp {
+    let app = ClientApp.new(77777u32)
+    let nonce = std.bytes.of_str("combat")
+    app.start_run(77777u32, nonce.view_of())
+    assert app.step_frame_core(0.0) == 1u32
+    app
+}
+
+priv fn incoming_rocket(mut app: ClientApp, side: f64) {
+    let pos = app.world.physics.pos
+    app.world.enemies.projectiles.spawn(
+        .Rocket,
+        hs_sim.math3d.Vec3.new(pos.x + side * 30.0, pos.y + 40.0, pos.z),
+        hs_sim.math3d.Vec3.new(-side * 1100.0, 0.0, 0.0),
+        0.0, 146.0, 8.0, 8.0, 0, 1u8, 17u32
+    )
+}
+
+test "passive overheal decay produces no hostile feedback" {
+    let app = combat_client()
+    app.world.hp = 345.0
+    app.world.enemies.wave_phase = .Intermission
+    app.world.enemies.wave_intermission_sec = 5.0
+    for i in 1u64..=100u64 {
+        assert app.step_frame_core(i.to_f64() * 10.0) == 1u32
+        assert app.damage_flash == 0.0
+        assert app.world.damage_indicators.is_empty()
+        assert !app.audio_json.contains("player_hurt")
+    }
+    assert std.f64.abs(app.world.hp - 335.0) < 0.000001
+    for i in 101u64..=460u64 {
+        assert app.step_frame_core(i.to_f64() * 10.0) == 1u32
+        assert app.damage_flash == 0.0
+        assert app.world.damage_indicators.is_empty()
+        assert app.audio_json == "[]"
+    }
+    assert app.world.hp == 300.0
+}
+
+test "a medkit cannot hide a hostile hit in the same frame" {
+    let app = combat_client()
+    app.world.hp = 100.0
+    app.world.physics.pos = hs_sim.math3d.Vec3.new(620.0, 0.0, 0.0)
+    incoming_rocket(mut app, 1.0)
+    assert app.step_frame_core(5.0) == 1u32
+    assert app.world.hp == 242.0
+    assert app.world.damage_indicators.len() == 1u64
+    assert app.world.damage_indicators[0u64].angle_rad > 1.5
+    assert app.hud_json.contains("\"attackerId\":17")
+    assert app.hud_json.contains("\"projectileId\":1")
+    assert app.hud_json.contains("\"cause\":\"rocket\"")
+    assert app.hud_json.contains("\"splash\":false")
+    assert app.audio_json.contains("medkit_pickup")
+    assert app.audio_json.contains("player_hurt")
+    assert app.damage_flash > 0.0
+}
+
+test "overhealed clear banner describes preserved health" {
+    let app = combat_client()
+    app.world.hp = 345.0
+    app.world.enemies.spawn_queue.clear()
+    assert app.step_frame_core(5.0) == 1u32
+    assert app.world.hp > 344.0
+    assert app.wave_banner_title == "WAVE 1 CLEARED"
+    assert app.wave_banner_sub == "OVERHEAL PRESERVED"
+}
+
+test "audio JSON keeps opposite rocket impacts at their real positions" {
+    let app = combat_client()
+    incoming_rocket(mut app, -1.0)
+    incoming_rocket(mut app, 1.0)
+    assert app.step_frame_core(5.0) == 1u32
+    let doc = std.json.Doc.parse(app.audio_json)?
+    let events = doc.root()
+    let count = 0u64
+    for i in 0u64..events.len() {
+        let .Some(ev) = events.at(i) else { continue }
+        if doc_field_str(ev, "kind") != "explosion" { continue }
+        let expected = if count == 0u64 { -27.5 } else { 27.5 }
+        assert doc_field_f64(ev, "x") == expected
+        assert doc_field_f64(ev, "y") == 72.0
+        assert doc_field_f64(ev, "z") == 120.0
+        assert doc_field_u64(ev, "emitterId") == count + 1u64
+        assert doc_field_u64(ev, "tick") == 1u64
+        count = count + 1u64
+    }
+    assert count == 2u64
+}
+
+test "clear banner names the actual recovery and never promises health at full HP" {
+    let app = combat_client()
+    app.world.hp = 250.0
+    app.world.enemies.spawn_queue.clear()
+    incoming_rocket(mut app, 1.0)
+    assert app.step_frame_core(5.0) == 1u32
+    assert app.world.hp == 300.0
+    assert app.damage_flash > 0.0 && app.world.damage_indicators.len() == 1u64
+    assert app.wave_banner_sub == "RESTORED TO 300 HP"
+    let full = combat_client()
+    full.world.enemies.spawn_queue.clear()
+    assert full.step_frame_core(5.0) == 1u32
+    assert full.wave_banner_sub == "FULL HEALTH"
+}
+
+test "enemy weapon JSON uses the live shooter ID and projectile muzzle at launch" {
+    let app = combat_client()
+    app.world.enemies.spawn_queue.clear()
+    for i in 0u64..2u64 {
+        let x: f64 = if i == 0u64 { -155.0 } else { 155.0 }
+        let _ = app.world.enemies.spawn_enemy(.Scout,
+            hs_sim.arena.SpawnPoint { x, y: 32.0, z: 0.0, facing_yaw: 0.0 },
+            mut app.world.rng
+        )
+        app.world.enemies.enemies[i].attack_cooldown = 0.0
+    }
+    assert app.step_frame_core(5.0) == 1u32
+    let doc = std.json.Doc.parse(app.audio_json)?
+    let events = doc.root()
+    let count = 0u64
+    for i in 0u64..events.len() {
+        let .Some(ev) = events.at(i) else { continue }
+        if doc_field_str(ev, "kind") != "enemy_weapon_scout" { continue }
+        let id = doc_field_u64(ev, "emitterId")
+        assert id == app.world.enemies.enemies[count].id.to_u64()
+        assert doc_field_u64(ev, "tick") == 1u64
+        let matched = false
+        for j in 0u64..app.world.enemies.projectiles.items.len() {
+            let shot = app.world.enemies.projectiles.items[j]
+            if shot.attacker_id.to_u64() != id { continue }
+            assert doc_field_f64(ev, "x") == hs_sim.math3d.round_2dp(shot.prev_pos.x)
+            assert doc_field_f64(ev, "y") == hs_sim.math3d.round_2dp(shot.prev_pos.y)
+            assert doc_field_f64(ev, "z") == hs_sim.math3d.round_2dp(shot.prev_pos.z)
+            matched = true
+        }
+        assert matched
+        count = count + 1u64
+    }
+    assert count == 2u64
+}
+
+test "skipped frames do not slow wave banners damage cues or minigun heat" {
+    let regular = combat_client()
+    let capped = combat_client()
+    regular.world.settings.refresh_rate = .Hz(60u32)
+    capped.world.settings.refresh_rate = .Hz(60u32)
+    regular.world.frame_pacer.reset()
+    capped.world.frame_pacer.reset()
+    regular.set_input(CABI_INPUT_LMB)
+    capped.set_input(CABI_INPUT_LMB)
+    regular.damage_flash = 1.0
+    capped.damage_flash = 1.0
+    for i in 0u64..=240u64 {
+        let t = i.to_f64() * 1000.0 / 240.0
+        let rendered = capped.step_frame_core(t)
+        if i % 4u64 == 0u64 {
+            assert rendered == 1u32
+            assert regular.step_frame_core(t) == 1u32
+            assert regular.world.total_ticks == capped.world.total_ticks
+            assert regular.wave_banner_timer == capped.wave_banner_timer
+            assert regular.damage_flash == capped.damage_flash
+            assert regular.pov_vm.fire_heat == capped.pov_vm.fire_heat
+        } else {
+            assert rendered == 0u32
+        }
+    }
+    assert capped.world.total_ticks == 200u64
+    assert capped.pov_vm.fire_heat > 0.0f32
 }
