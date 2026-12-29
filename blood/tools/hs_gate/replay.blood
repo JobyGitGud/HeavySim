@@ -56,8 +56,8 @@ priv fn drift(a: hs_sim.SimWorld, b: hs_sim.SimWorld) -> str {
     for i in 0..a.audio_events.len() {
         let x = a.audio_events[i]
         let y = b.audio_events[i]
-        if x.kind != y.kind || x.value != y.value || x.distance != y.distance || x.class_id != y.class_id ||
-            x.weapon_slot != y.weapon_slot || x.minigun_state != y.minigun_state || x.wave != y.wave { return "audio" }
+        if x.kind != y.kind || x.value != y.value || x.emitter_id != y.emitter_id || x.tick != y.tick ||
+            x.pos != y.pos || x.listener_distance != y.listener_distance || x.wave != y.wave { return "audio" }
     }
     ""
 }
