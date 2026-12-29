@@ -217,6 +217,7 @@ pub struct RigBindings {
     pub torso: [Option<u64>; 4]
     pub legs: [Option<Limb>; 2]
     pub knee_folds: [Option<u64>; 2]
+    pub elbow_folds: [Option<u64>; 2]
     pub soles: [Sole; 2]
     pub arms: [Option<Limb>; 2]
     pub shoulders: Option<ShoulderRig>
@@ -392,6 +393,7 @@ priv fn bind_rig(asset: HsAsset, class_id: EnemyClass, mut base: BonePose, mut s
         worlds: NodeWorlds.new(asset.nodes.view_of()),
         pelvis: asset.find_bone("pelvis"), torso, legs, arms, shoulders, weapon, grip, stand_alone, rest_grips, align,
         knee_folds: [asset.find_bone("shin_bend_L"), asset.find_bone("shin_bend_R")],
+        elbow_folds: [asset.find_bone("elbow_L"), asset.find_bone("elbow_R")],
         soles: move soles, stance,
         spin: asset.find_bone("prop.spin"), idle, run, jump: asset.find_clip_index("jump_tuck"), recoil, strides,
     }

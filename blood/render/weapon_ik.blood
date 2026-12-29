@@ -192,5 +192,9 @@ priv fn solve_weapon_grips(asset: HsAsset, rig: RigBindings, base: BonePose, mut
             pole = unit_perpendicular(axis, pole).lerp(guide, raising)
         }
         pose.solve_two_bone(asset, chain, target, pole)
+        if rig.elbow_folds[side] is .Some(fold) {
+            let flexion = pose.rot[chain.lower].mul(asset.nodes[chain.lower].rest_rot.conjugate())
+            pose.rot[fold] = Quat.identity().nlerp(flexion, 0.5f32).mul(asset.nodes[fold].rest_rot).normalize()
+        }
     }
 }

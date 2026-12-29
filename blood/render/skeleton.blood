@@ -416,7 +416,8 @@ priv fn shoulder_aim(mut pose: BonePose, asset: HsAsset, rig: RigBindings, chest
 
 priv fn aim(mut s: SkelEvaluator, asset: HsAsset, rig: RigBindings, input: SkelAnimInput, dt: f32) {
     let follow = 1.0f32 - std.f32.exp(-19.0f32 * dt)
-    let pitch = clamp_f32(input.aim_pitch, -0.72f32, 0.81f32)
+    let min_pitch = if s.class_id == EnemyClass.Heavy { -0.35f32 } else { -0.72f32 }
+    let pitch = clamp_f32(input.aim_pitch, min_pitch, 0.81f32)
     let yaw = clamp_f32(input.aim_yaw_delta, -1.09f32, 1.09f32)
     s.smoothed_aim_pitch = lerp_f32(s.smoothed_aim_pitch, pitch, follow)
     s.smoothed_aim_yaw = lerp_f32(s.smoothed_aim_yaw, yaw, follow)
@@ -428,9 +429,9 @@ priv fn aim(mut s: SkelEvaluator, asset: HsAsset, rig: RigBindings, input: SkelA
     s.flinch_pitch.step(0.0f32, 16.0f32, 0.57f32, 0.3f32, dt)
     s.flinch_roll.step(0.0f32, 15.0f32, 0.56f32, 0.25f32, dt)
     s.flinch_yaw.step(0.0f32, 13.5f32, 0.61f32, 0.22f32, dt)
-    let p = s.smoothed_aim_pitch + s.flinch_pitch.value
-    let y = s.smoothed_aim_yaw + s.flinch_yaw.value
-    let r = s.smoothed_strafe_bank + s.flinch_roll.value
+    let p = clamp_f32(s.smoothed_aim_pitch + s.flinch_pitch.value, min_pitch, 0.81f32)
+    let y = clamp_f32(s.smoothed_aim_yaw + s.flinch_yaw.value, -1.09f32, 1.09f32)
+    let r = clamp_f32(s.smoothed_strafe_bank + s.flinch_roll.value, -0.25f32, 0.25f32)
     let dip = s.landing.value
     let carry = rig.shoulders.is_some()
     let braced = carry && (s.class_id == EnemyClass.Pyro || s.class_id == EnemyClass.Demoman)
