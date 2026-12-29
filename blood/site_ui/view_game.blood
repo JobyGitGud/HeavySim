@@ -155,18 +155,16 @@ priv fn draw_hud_gameplay(s: AppState, mut v: web.View<AppMsg>) {
         v.class(gp_cls)
 
         v.div { v =>
-            v.class("hud-flash")
-            v.style_attr("opacity:${format_fixed_2(h.damage_flash)}")
-        }
-
-        v.div { v =>
             v.class("hud-dmg-layer")
-            for i in 0u64..h.damage_numbers.len() {
-                let dn = h.damage_numbers[i]
-                let px = std.f64.round(dn.x * s.viewport_w).to_i64()
-                let py = std.f64.round(dn.y * s.viewport_h).to_i64()
+            let labels = layout_damage_numbers(h.damage_numbers.view_of(), s.viewport_w, s.viewport_h, s.settings.crosshair_size)
+            for i in 0u64..labels.len() {
+                let label = labels[i]
+                let dn = h.damage_numbers[label.source]
+                let px = label.bounds.x.to_i64()
+                let py = label.bounds.y.to_i64()
                 let op = format_fixed_2(dn.alpha)
                 v.span { v =>
+                    v.key("damage-${dn.enemy_id}-${dn.id}")
                     v.class(if dn.crit { "dmg-num is-big" } else { "dmg-num" })
                     v.style_attr("opacity:$op;transform:translate3d(${px}px,${py}px,0) translate(-50%,-50%)")
                     v.text("${dn.amount}")

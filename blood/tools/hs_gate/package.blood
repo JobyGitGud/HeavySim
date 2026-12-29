@@ -1,0 +1,12 @@
+Package {
+    name: "hs_gate"
+    entry: "hs_gate.main"
+    caps: [.Fs, .Env, .Stdio, .Clock, .Process]
+    deps: [
+        Dep { name: "game_gate", caps: [] }
+        Dep { name: "hs_sim", caps: [], allow_ffi: true }
+        Dep { name: "hs_render", caps: [], allow_ffi: true }
+        Dep { name: "hs_client", caps: [], allow_ffi: true }
+        Dep { name: "hs_pack", allow_ffi: true }
+    ]
+}

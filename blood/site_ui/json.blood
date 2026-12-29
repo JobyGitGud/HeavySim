@@ -512,6 +512,7 @@ pub fn parse_arena_hud_frame(raw: str, mut hud: HudState, cur_mode: AppMode) -> 
         _ => root,
     }
     let next_mode = parse_mode_str(j_str(h_node, "mode", ""), cur_mode)
+    hud.tick = j_u64(h_node, "tick", 0u64)
     hud.hp = j_i64(h_node, "hp", hud.hp)
     hud.max_hp = j_i64(h_node, "maxHp", hud.max_hp)
     hud.overheal_max = j_i64(h_node, "overhealMax", hud.overheal_max)
@@ -576,6 +577,9 @@ pub fn parse_arena_hud_frame(raw: str, mut hud: HudState, cur_mode: AppMode) -> 
         for i in 0u64..arr.len() {
             let .Some(dn) = arr.at(i) else { continue }
             hud.damage_numbers.push(DamageNumber {
+                id: j_u32(dn, "id", i.to_u32() + 1u32),
+                enemy_id: j_u32(dn, "enemyId", 0u32),
+                age: j_f64(dn, "age", 0.0),
                 x: j_f64(dn, "x", 0.5),
                 y: j_f64(dn, "y", 0.5),
                 amount: j_i64(dn, "amount", 0i64),
@@ -592,6 +596,8 @@ pub fn parse_arena_hud_frame(raw: str, mut hud: HudState, cur_mode: AppMode) -> 
             let kind = j_str(ev, "kind", "")
             if !kind.is_empty() {
                 events.push(ArenaAudioEvent {
+                    emitter_id: j_u32(ev, "emitterId", 0u32),
+                    tick: j_u64(ev, "tick", 0u64),
                     kind: move kind,
                     volume: j_f64(ev, "volume", 1.0),
                     pitch: j_f64(ev, "pitch", 1.0),

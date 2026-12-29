@@ -299,6 +299,7 @@ pub fn ClientApp.start_run(mut app: ClientApp, seed: u32, nonce: [u8]) {
     app.wave_banner_sub = ""
     app.wave_banner_timer = 0.0
     app.prev_cabi_input = 0u32
+    app.prev_step_ms = .None
     app.enemy_anims.clear()
     app.pov_vm = hs_render.PovMinigunState.new()
     let eff_seed: u64 = if seed == 0u32 { app.world.seed } else { seed.to_u64() }
@@ -311,6 +312,7 @@ pub fn ClientApp.pause(mut app: ClientApp) {
 }
 
 pub fn ClientApp.resume(mut app: ClientApp) {
+    app.prev_step_ms = .None
     hs_sim.resume_game(mut app.world)
 }
 
@@ -326,34 +328,37 @@ pub fn ClientApp.return_menu(mut app: ClientApp) {
 }
 
 pub fn ClientApp.step_frame_core(mut app: ClientApp, now_ms: f64) -> u32 {
-    let raw_dt_sec = match app.prev_step_ms {
-        .Some(prev) => hs_sim.math3d.clamp_f64((now_ms - prev) / 1000.0, 0.0005, 0.05),
-        .None => 1.0 / 60.0,
-    }
-    app.prev_step_ms = .Some(now_ms)
-    let prev_hp = app.world.hp
-
     let should_render = hs_sim.step_frame(mut app.world, now_ms)
     if !should_render {
         return 0u32
     }
 
-    if app.world.hp < prev_hp {
-        let dmg = prev_hp - app.world.hp
-        app.damage_flash = hs_sim.math3d.min_f64(1.0, app.damage_flash + 0.45 + dmg / 120.0)
+    let raw_dt_sec = match app.prev_step_ms {
+        .Some(prev) => hs_sim.math3d.clamp_f64((now_ms - prev) / 1000.0, 0.0005, 0.05),
+        .None => 1.0 / 60.0,
     }
+    app.prev_step_ms = .Some(now_ms)
+
     app.damage_flash = hs_sim.math3d.max_f64(0.0, app.damage_flash - raw_dt_sec * 2.6)
 
     let audio_events = hs_sim.drain_audio_events(mut app.world)
     for i in 0u64..audio_events.len() {
         let ev = audio_events[i]
-        if ev.kind == hs_sim.hud_state.AudioEventKind.WaveStart {
+        if ev.kind is .PlayerHurt {
+            app.damage_flash = hs_sim.math3d.min_f64(1.0, app.damage_flash + 0.45 + ev.value / 120.0)
+        } else if ev.kind is .WaveStart {
             app.wave_banner_title = "WAVE ${ev.wave}"
             app.wave_banner_sub = "DEFEND THE POINT • KEEP TRACKING"
             app.wave_banner_timer = 2.6
-        } else if ev.kind == hs_sim.hud_state.AudioEventKind.WaveClear {
+        } else if ev.kind is .WaveClear {
             app.wave_banner_title = "WAVE ${ev.wave} CLEARED"
-            app.wave_banner_sub = "RESTORED TO 300 HP"
+            app.wave_banner_sub = if ev.value > 0.0 {
+                "RESTORED TO ${std.f64.ceil(app.world.hp).to_i64()} HP"
+            } else if app.world.hp > hs_sim.tf2.MAX_HP {
+                "OVERHEAL PRESERVED"
+            } else {
+                "FULL HEALTH"
+            }
             app.wave_banner_timer = 2.6
         }
     }
@@ -419,7 +424,7 @@ pub fn ClientApp.step_frame_core(mut app: ClientApp, now_ms: f64) -> u32 {
         },
     )
 
-    app.audio_json = encode_audio_json(audio_events.view_of(), app.world.physics.pos)
+    app.audio_json = encode_audio_json(audio_events.view_of())
 
     if app.world.mode == hs_sim.hud_state.GameModeState.GameOver && app.world.has_started_run && !app.run_submit_emitted {
         app.run_submit_emitted = true

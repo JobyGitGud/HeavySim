@@ -118,3 +118,36 @@ priv fn contact(points: [Tread], boot: FootFrame, previous: FootFrame, fallback:
     let scale = 1.0f32 / std.f32.max(count, 1.0f32)
     (-low, Tread { ankle: sum.ankle.scale(scale), tip: sum.tip.scale(scale) })
 }
+
+@derive(Copy)
+pub struct Footprint {
+    pub center: Vec3
+    pub right: Vec3
+    pub forward: Vec3
+    pub clearance: f32
+}
+
+priv fn footprint(asset: HsAsset, pose: BonePose, leg: Option<Limb>, sole: Sole, ground: GroundPlane) -> Option<Footprint> {
+    let .Some(chain) = leg else { return .None }
+    let .Some(toe) = sole.toe else { return .None }
+    if sole.points.is_empty() { return .None }
+    let ankle = pose.actor(asset, chain.end)
+    let frame = FootFrame { ankle, toe: ankle.rot.mul(pose.rot[toe]) }
+    let up = ground.up()
+    let support = contact(sole.points.view_of(), frame, frame, ankle.pos.y, up)
+    let clearance = (up.dot(ankle.pos) - support.0) / up.len()
+    let center = ankle.pos.add(tread_offset(frame, support.1))
+    center.y = ground.height_at(center)
+    let normal = up.normalize()
+    let forward = unit_perpendicular(normal, ankle.rot.rotate_vec3(pose.pos[toe]))
+    let right = forward.cross(normal)
+    .Some(Footprint { center, right, forward, clearance })
+}
+
+priv fn footprints(asset: HsAsset, pose: BonePose, rig: RigBindings, input: SkelAnimInput) -> [Option<Footprint>; 2] {
+    if input.state == AnimBaseState.JumpTuck || input.state == AnimBaseState.Death { return [.None, .None] }
+    [
+        footprint(asset, pose, rig.legs[0], rig.soles[0], input.ground),
+        footprint(asset, pose, rig.legs[1], rig.soles[1], input.ground),
+    ]
+}

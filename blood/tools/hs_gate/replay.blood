@@ -1,0 +1,152 @@
+namespace hs_gate
+
+@derive(std.Json)
+priv struct Playback {
+    fps: u64
+    frames: u64
+    checked_ticks: u64
+    ticks: u64
+    hitch_ms: u64
+    hitch_ticks: u64
+    x_mm: i64
+    jump_mm: i64
+    shots: u64
+    events: u64
+    healing_ticks: u64
+    rng: str
+}
+
+priv fn tape() -> game_gate.Replay {
+    game_gate.Replay {
+        hz: 120, seed: SEED, enabled: true, frame_drift_mm: 0, min_hits: 10, min_travel_mm: 6000,
+        inputs: [
+            game_gate.Input { ticks: 60, axis: 1, fire: false },
+            game_gate.Input { ticks: 60, axis: 1, fire: true },
+            game_gate.Input { ticks: 120, axis: -1, fire: true },
+        ],
+    }
+}
+
+priv fn drift(a: hs_sim.SimWorld, b: hs_sim.SimWorld) -> str {
+    if a.total_ticks != b.total_ticks { return "clock" }
+    if a.rng.state != b.rng.state { return "rng" }
+    if a.physics.pos != b.physics.pos || a.physics.vel != b.physics.vel ||
+        a.physics.is_grounded != b.physics.is_grounded || a.hp != b.hp { return "player" }
+    if a.shots_fired != b.shots_fired || a.shots_hit != b.shots_hit || a.minigun.state != b.minigun.state ||
+        a.minigun.spin_progress != b.minigun.spin_progress || a.minigun.barrel_angle != b.minigun.barrel_angle ||
+        a.score != b.score || a.kills != b.kills || a.total_damage != b.total_damage { return "combat" }
+    if a.enemies.wave != b.enemies.wave || a.enemies.enemies.len() != b.enemies.enemies.len() { return "wave" }
+    for i in 0..a.enemies.enemies.len() {
+        let x = a.enemies.enemies[i]
+        let y = b.enemies.enemies[i]
+        if x.grounded != y.grounded || x.active_slot != y.active_slot || x.primary_clip != y.primary_clip ||
+            x.weapon_kick != y.weapon_kick || x.reload_timer != y.reload_timer { return "loadout" }
+        if x.heal_target_id != y.heal_target_id || x.being_healed != y.being_healed || x.heal_beam_active != y.heal_beam_active ||
+            x.heal_beam_start != y.heal_beam_start || x.heal_beam_end != y.heal_beam_end { return "healer" }
+        if x.id != y.id || x.class_id != y.class_id || x.hp != y.hp || x.state != y.state ||
+            x.pos != y.pos || x.vel != y.vel || x.yaw != y.yaw || x.feet_yaw != y.feet_yaw { return "enemy" }
+    }
+    if a.enemies.projectiles.items.len() != b.enemies.projectiles.items.len() { return "projectiles" }
+    for i in 0..a.enemies.projectiles.items.len() {
+        let x = a.enemies.projectiles.items[i]
+        let y = b.enemies.projectiles.items[i]
+        if x.id != y.id || x.kind != y.kind || x.pos != y.pos || x.vel != y.vel { return "projectile" }
+    }
+    if a.audio_events.len() != b.audio_events.len() { return "audio_count" }
+    for i in 0..a.audio_events.len() {
+        let x = a.audio_events[i]
+        let y = b.audio_events[i]
+        if x.kind != y.kind || x.value != y.value || x.emitter_id != y.emitter_id || x.tick != y.tick ||
+            x.pos != y.pos || x.listener_distance != y.listener_distance || x.wave != y.wave { return "audio" }
+    }
+    ""
+}
+
+priv const TICK_HZ: u64 = 200
+
+priv fn spawn_squad(mut world: hs_sim.SimWorld) {
+    world.enemies.spawn_queue.clear()
+    let x = [-235.0f64, -145.0, 200.0, -90.0, 85.0, 130.0]
+    let z = [-250.0f64, -330.0, -290.0, -230.0, -265.0, -330.0]
+    for i in 0..CLASSES.len() {
+        let spawn = hs_sim.arena.SpawnPoint { x: x[i], y: 0.0, z: z[i], facing_yaw: 0.0 }
+        let _ = world.enemies.spawn_enemy(CLASSES[i], spawn, mut world.rng)
+        if CLASSES[i] == hs_sim.enemies.EnemyClassId.Heavy { world.enemies.enemies[i].hp -= 40.0 }
+    }
+}
+
+priv fn compare_ticks(
+    mut ingress: hs_sim.SimWorld, mut reference: hs_sim.SimWorld, target: u64,
+    client: hs_sim.SimWorld, fps: u64, held: u32,
+) -> u64 fails { GateError } {
+    if client.total_ticks != target {
+        fail GateError.Rejected { code: "TICKS", detail: "fps=$fps expected=$target actual=${client.total_ticks}" }
+    }
+    let healing = 0u64
+    for i in reference.total_ticks..target {
+        let expected = if i == TICK_HZ / 2 { held | hs_sim.INPUT_JUMP_PRESSED } else { held }
+        if ingress.input_mask != expected {
+            fail GateError.Rejected { code: "INPUT", detail: "fps=$fps tick=$i expected=$expected actual=${ingress.input_mask}" }
+        }
+        hs_sim.set_input_mask(mut reference, expected)
+        hs_sim.step_tick(mut reference, hs_sim.tf2.SIM_FIXED_DT)
+        hs_sim.step_tick(mut ingress, hs_sim.tf2.SIM_FIXED_DT)
+        let diff = drift(ingress, reference)
+        if diff != "" { fail GateError.Rejected { code: "DRIFT", detail: "fps=$fps tick=${i + 1} mask=$expected $diff" } }
+        for enemy in reference.enemies.enemies {
+            if enemy.heal_beam_active { healing += 1; break }
+        }
+    }
+    let field = drift(client, reference)
+    if field != "" { fail GateError.Rejected { code: "DRIFT", detail: "fps=$fps tick=$target mask=$held $field" } }
+    healing
+}
+
+priv fn replay(r: game_gate.Replay, fps: u64) -> Playback fails { GateError } {
+    let app = hs_client.ClientApp.new(r.seed.to_u32())
+    app.start_run(r.seed.to_u32(), [])
+    spawn_squad(mut app.world)
+    let reference = app.world.clone()
+    let ingress = app.world.clone()
+    let _ = hs_sim.step_frame(mut app.world, 0.0)
+    let frame = 0u64
+    let healing = 0u64
+    let peak = app.world.physics.pos.y
+    let start_y = peak
+    for i in 0..r.inputs.len() {
+        let input = r.inputs[i]
+        let keys = if input.axis > 0 { hs_client.CABI_INPUT_D } else if input.axis < 0 { hs_client.CABI_INPUT_A } else { 0u32 }
+        let held = if input.axis > 0 { hs_sim.INPUT_RIGHT } else if input.axis < 0 { hs_sim.INPUT_LEFT } else { 0u32 }
+        if input.fire {
+            keys |= hs_client.CABI_INPUT_LMB
+            held |= hs_sim.INPUT_FIRE
+        }
+        if i == 1 {
+            keys |= hs_client.CABI_INPUT_JUMP
+            held |= hs_sim.INPUT_JUMP_HELD
+        }
+        for _ in 0..input.ticks * fps / r.hz {
+            frame += 1
+            app.set_input(keys)
+            hs_sim.set_input_mask(mut ingress, app.world.input_mask)
+            let _ = hs_sim.step_frame(mut app.world, frame.to_f64() * 1000.0 / fps.to_f64())
+            let target = frame * TICK_HZ / fps
+            healing += compare_ticks(mut ingress, mut reference, target, app.world, fps, held)?
+            peak = std.f64.max(peak, app.world.physics.pos.y)
+        }
+    }
+    let ticks = app.world.total_ticks
+    app.set_input(hs_client.CABI_INPUT_A | hs_client.CABI_INPUT_D)
+    hs_sim.set_input_mask(mut ingress, app.world.input_mask)
+    let _ = hs_sim.step_frame(mut app.world, frame.to_f64() * 1000.0 / fps.to_f64() + 200.0)
+    healing += compare_ticks(mut ingress, mut reference, ticks + 10, app.world, fps, hs_sim.INPUT_LEFT | hs_sim.INPUT_RIGHT)?
+    let world = app.world
+    if world.shots_fired == 0 || peak <= start_y || world.physics.pos.x == 0.0 || healing == 0 {
+        fail GateError.Rejected { code: "OUTCOME", detail: "fps=$fps shots=${world.shots_fired} peak=$peak heal=$healing" }
+    }
+    Playback {
+        fps, frames: frame, checked_ticks: reference.total_ticks, ticks, hitch_ms: 200,
+        hitch_ticks: world.total_ticks - ticks, x_mm: mm(world.physics.pos.x), jump_mm: mm(peak - start_y),
+        shots: world.shots_fired, healing_ticks: healing, events: world.audio_events.len(), rng: "${world.rng.state}",
+    }
+}

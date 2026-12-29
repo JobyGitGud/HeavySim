@@ -10,6 +10,8 @@ Workspace {
         "site_wasm",
         "site_gen",
         "tools/hs_pack",
+        "game_gate",
+        "tools/hs_gate",
         "tools/hs_build",
     ]
 }

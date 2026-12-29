@@ -1,0 +1,115 @@
+namespace hs_gate
+
+priv fn camera(eye: hs_render.Vec3, focus: hs_render.Vec3) -> hs_render.CameraState {
+    let d = focus.sub(eye)
+    hs_render.CameraState {
+        prev_eye: eye, curr_eye: eye,
+        yaw: std.f32.atan2(-d.x, -d.z), pitch: std.f32.atan2(d.y, std.f32.hypot(d.x, d.z)),
+        trauma: 0.0f32, elapsed_sec: 0.0f32, screen_shake: false,
+        fov_desired_deg: hs_sim.tf2.DEFAULT_FOV_DESIRED.to_f32(), aspect: 1920.0f32 / 1080.0f32,
+        near: NEAR_HU, far: 5500.0f32,
+    }
+}
+
+priv fn projected(view: hs_render.Mat4, view_proj: hs_render.Mat4, p: hs_render.Vec3) -> bool {
+    let local = view.transform_point(p)
+    let clip = view_proj.transform_point(p)
+    let depth = -local.z
+    depth > 0.0f32 && std.f32.abs(clip.x) <= depth && std.f32.abs(clip.y) <= depth && std.f32.abs(clip.z) <= depth
+}
+
+priv fn in_frame(view: hs_render.CameraMatrices, p: hs_render.Vec3) -> bool {
+    projected(view.view, view.view_proj, p)
+}
+
+priv fn visible(arena: hs_sim.arena.ArenaData, state: hs_render.CameraState, focus: hs_render.Vec3) -> bool {
+    let view = hs_render.evaluate_camera(state, 1.0f32)
+    in_frame(view, focus) && line_of_sight(arena, view.eye, focus)
+}
+
+priv fn line_of_sight(arena: hs_sim.arena.ArenaData, eye: hs_render.Vec3, focus: hs_render.Vec3) -> bool {
+    let origin = hs_sim.math3d.Vec3.new(eye.x.to_f64(), eye.y.to_f64(), eye.z.to_f64())
+    let target = hs_sim.math3d.Vec3.new(focus.x.to_f64(), focus.y.to_f64(), focus.z.to_f64())
+    let ray = target.sub(origin)
+    hs_sim.arena.raycast_world(origin, ray.normalize(), ray.length(), arena.boxes.view_of(), arena.ramps.view_of(), true).is_none()
+}
+
+priv fn shot(
+    arena: hs_sim.arena.ArenaData, asset: hs_render.HsAsset, actor: hs_render.HsAsset,
+    slot: str, eye: hs_render.Vec3, deck: f32,
+) -> game_gate.Camera fails { GateError } {
+    let origin = hs_render.Vec3.new(0.0f32, arena.player_spawn.y.to_f32(), 0.0f32)
+    let target = origin.add(hs_render.Vec3.new(0.0f32, hs_sim.enemies.enemy_spec(.Heavy).height.to_f32() * 0.5f32, 0.0f32))
+    let state = camera(eye, target)
+    let initial = hs_render.evaluate_camera(state, 1.0f32)
+    let depth = 0.0f32
+    for mesh in asset.meshes {
+        for i in 0..mesh.vertex_count {
+            let p = point(mesh, i)
+            if in_frame(initial, p) { depth = std.f32.max(depth, -initial.view.transform_point(p).z) }
+        }
+    }
+    state.far = depth * 1.10f32
+    if !visible(arena, state, target) { fail GateError.Rejected { code: "SUBJECT_HIDDEN", detail: slot.clone() } }
+    let view = hs_render.evaluate_camera(state, 1.0f32)
+    let low = 1.0f32
+    let high = -1.0f32
+    for mesh in actor.meshes {
+        for i in 0..mesh.vertex_count {
+            let p = point(mesh, i).add(origin)
+            let local = view.view.transform_point(p)
+            if !in_frame(view, p) { fail GateError.Rejected { code: "CROPPED", detail: slot.clone() } }
+            let y = local.y * view.proj.m[5] / -local.z
+            low = std.f32.min(low, y)
+            high = std.f32.max(high, y)
+        }
+    }
+    let degrees = 180.0f32 / std.f32.PI
+    game_gate.Camera {
+        slot: slot.clone(), x_mm: mm(eye.x.to_f64()), z_mm: mm(eye.z.to_f64()), height_mm: mm((eye.y - deck).to_f64()),
+        yaw_deg: std.f32.round(state.yaw * degrees).to_i64(), pitch_deg: std.f32.round(state.pitch * degrees).to_i64(),
+        vfov_deg: std.f32.round(view.vfov_deg).to_i64(), near_mm: mm(state.near.to_f64()),
+        far_mm: mm(state.far.to_f64()), depth_mm: mm(depth.to_f64()), fill_permille: std.f32.round((high - low) * 500.0f32).to_i64(),
+    }
+}
+
+priv fn world_contract(arena: hs_sim.arena.ArenaData, asset: hs_render.HsAsset, actor: hs_render.HsAsset) -> game_gate.World fails { GateError } {
+    let deck = arena.player_spawn.y.to_f32()
+    let height = hs_sim.tf2.PLAYER_EYE_STAND.to_f32()
+    let cameras: Vec<game_gate.Camera> = []
+    cameras.push(shot(arena, asset, actor, "approach", hs_render.Vec3.new(0.0f32, deck + height, arena.player_spawn.z.to_f32()), deck)?)
+    cameras.push(shot(arena, asset, actor, "closest_interaction", hs_render.Vec3.new(-64.0f32, deck + height, 72.0f32), deck)?)
+    cameras.push(shot(arena, asset, actor, "aftermath", hs_render.Vec3.new(0.0f32, 112.0f32 + height, -575.0f32), 112.0f32)?)
+    cameras.push(shot(arena, asset, actor, "underside_backface", hs_render.Vec3.new(0.0f32, 20.0f32, -335.0f32), deck)?)
+    cameras.push(shot(arena, asset, actor, "overview", hs_render.Vec3.new(340.0f32, 350.0f32, 440.0f32), 0.0f32)?)
+    game_gate.World {
+        scene: "Saltworks", hero_mm: 1800, radius_mm: mm(hs_sim.tf2.PLAYER_HALF_WIDTH),
+        axes: "RH_Y_UP", units_per_m: 1, lux_per_unit: 1, fill_min: 35, fill_max: 820,
+        openings: openings(arena, asset)?, cameras: move cameras,
+    }
+}
+
+priv fn check_player_camera(displaced: bool) fails { GateError } {
+    let app = hs_client.ClientApp.new(SEED.to_u32())
+    app.start_run(SEED.to_u32(), [])
+    app.set_viewport(1920, 1080)
+    let spawn = app.world.arena.player_spawn
+    spawn.z = 0.0
+    let _ = app.world.enemies.spawn_enemy(.Heavy, spawn, mut app.world.rng)
+    if displaced {
+        app.world.prev_eye_pos.x += 500.0
+        app.world.curr_eye_pos.x += 500.0
+    }
+    let rendered = app.step_frame_core(0.0)
+    if rendered == 0 || app.camera_f32.len() != hs_client.CAMERA_BUFFER_FLOATS {
+        fail GateError.Rejected { code: "CAMERA", detail: "missing player view" }
+    }
+    let data = app.camera_f32.view_of()
+    let subject = app.world.enemies.enemies[0]
+    let target = hs_client.sim_vec3_to_render(subject.pos)
+    target.y += (subject.spec.height * 0.5).to_f32()
+    let eye = xyz(data, 64)
+    if !projected(matrix(data, 0), matrix(data, 2), target) || !line_of_sight(app.world.arena, eye, target) {
+        fail GateError.Rejected { code: "SUBJECT_HIDDEN", detail: "Heavy eye_x=${eye.x}" }
+    }
+}

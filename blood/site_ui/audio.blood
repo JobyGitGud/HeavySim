@@ -12,20 +12,52 @@ pub const SFX_EXPLOSION: u32 = 9u32
 pub const SFX_HITSOUND: u32 = 10u32
 pub const SFX_KILLSOUND: u32 = 11u32
 pub const SFX_MEDKIT: u32 = 12u32
-pub const SFX_VOICE_PAIN_1: u32 = 13u32
-pub const SFX_VOICE_PAIN_2: u32 = 14u32
-pub const SFX_VOICE_DEATH_1: u32 = 15u32
-pub const SFX_VOICE_DEATH_2: u32 = 16u32
+priv const SFX_PAIN: u32 = 13u32
+priv const SFX_DEATH: u32 = 15u32
+priv const VARIANTS: u32 = 2u32
 
 pub const VOICE_MINIGUN_SPIN: u32 = 1u32
 pub const VOICE_MINIGUN_FIRE: u32 = 2u32
 pub const VOICE_MINIGUN_TRANS: u32 = 3u32
+priv const FIRST_SHOT_VOICE: u32 = 16u32
+priv const MAX_ACTIVE_CUES: u64 = 12u64
+priv const MASTER_PEAK: f64 = 0.78
+priv const STEREO_PEAK: f64 = 1.415
+priv const MAX_FADE_TICKS: u64 = 8u64
 
-priv fn effective_master_gain(s: Settings, mode: AppMode) -> f32 {
-    if !s.audio_enabled || !(mode is .Playing) {
-        return 0.0f32
+priv fn hold_fade(mut rt: AudioRuntime, gain: f64) {
+    if gain <= 0.0 { return }
+    let until_tick = rt.mix_tick + MAX_FADE_TICKS
+    let count = rt.fades.len()
+    if count > 0u64 && rt.fades[count - 1u64].until_tick == until_tick {
+        rt.fades[count - 1u64].gain = rt.fades[count - 1u64].gain + gain
+    } else {
+        rt.fades.push(FadingGain { until_tick, gain })
     }
-    (clamp_f64(s.master_volume, 0.0, 1.0) * 0.78).to_f32()
+}
+
+priv fn peak_budget(rt: AudioRuntime) -> f64 {
+    let sum = rt.spin_gain + rt.fire_gain + rt.trans_gain
+    for i in 0u64..rt.fades.len() { sum = sum + rt.fades[i].gain }
+    for i in 0u64..rt.active.len() {
+        sum = sum + rt.active[i].gain * STEREO_PEAK
+    }
+    sum
+}
+
+priv fn effective_master_gain(rt: AudioRuntime, s: Settings, mode: AppMode) -> f64 {
+    if !s.audio_enabled || !(mode is .Playing) { return 0.0 }
+    let target = clamp_f64(s.master_volume, 0.0, 1.0) * MASTER_PEAK
+    let budget = peak_budget(rt)
+    if target * budget > MASTER_PEAK { MASTER_PEAK / budget } else { target }
+}
+
+priv fn sync_master(mut rt: AudioRuntime, s: Settings, mode: AppMode, mut buf: web.AudioBuf) {
+    let gain = effective_master_gain(rt, s, mode)
+    if rt.master_gain != gain {
+        rt.master_gain = gain
+        buf.set_master_gain(gain.to_f32())
+    }
 }
 
 pub fn build_unlock_preload_buf(mut rt: AudioRuntime, s: Settings, mode: AppMode) -> web.AudioBuf {
@@ -33,7 +65,8 @@ pub fn build_unlock_preload_buf(mut rt: AudioRuntime, s: Settings, mode: AppMode
     buf.unlock()
     rt.unlocked = true
     buf.set_muted(!s.audio_enabled)
-    buf.set_master_gain(effective_master_gain(s, mode))
+    rt.master_gain = effective_master_gain(rt, s, mode)
+    buf.set_master_gain(rt.master_gain.to_f32())
     if !rt.preloaded {
         rt.preloaded = true
         buf.load_url(SFX_MINIGUN_SPINUP, "/audio/minigun_spinup.mp3")
@@ -48,10 +81,11 @@ pub fn build_unlock_preload_buf(mut rt: AudioRuntime, s: Settings, mode: AppMode
         buf.load_url(SFX_HITSOUND, "/audio/hitsound.mp3")
         buf.load_url(SFX_KILLSOUND, "/audio/killsound.mp3")
         buf.load_url(SFX_MEDKIT, "/audio/medkit.mp3")
-        buf.load_url(SFX_VOICE_PAIN_1, "/audio/voice_pain_1.mp3")
-        buf.load_url(SFX_VOICE_PAIN_2, "/audio/voice_pain_2.mp3")
-        buf.load_url(SFX_VOICE_DEATH_1, "/audio/voice_death_1.mp3")
-        buf.load_url(SFX_VOICE_DEATH_2, "/audio/voice_death_2.mp3")
+        for i in 0u32..VARIANTS {
+            let n = i + 1u32
+            buf.load_url(SFX_PAIN + i, "/audio/voice_pain_${n}.mp3")
+            buf.load_url(SFX_DEATH + i, "/audio/voice_death_${n}.mp3")
+        }
     }
     buf
 }
@@ -63,33 +97,40 @@ pub fn audio_unlock_and_preload(mut rt: AudioRuntime, s: Settings, mode: AppMode
     }
 }
 
-pub fn audio_sync_gain(rt: AudioRuntime, s: Settings, mode: AppMode, mut cmds: web.Cmds<AppMsg>) {
+priv fn stop_voices(mut rt: AudioRuntime, mut buf: web.AudioBuf) {
+    if rt.spin_active { buf.stop(VOICE_MINIGUN_SPIN, 0.0f32) }
+    if rt.fire_active { buf.stop(VOICE_MINIGUN_FIRE, 0.0f32) }
+    if rt.trans_active { buf.stop(VOICE_MINIGUN_TRANS, 0.0f32) }
+    for i in 0u64..rt.active.len() {
+        buf.stop(rt.active[i].voice, 0.0f32)
+    }
+    let unlocked = rt.unlocked
+    let preloaded = rt.preloaded
+    let random_state = rt.random_state
+    rt = default_audio_runtime()
+    rt.unlocked = unlocked
+    rt.preloaded = preloaded
+    rt.random_state = random_state
+    buf.set_master_gain(0.0f32)
+}
+
+pub fn audio_sync_gain(mut rt: AudioRuntime, s: Settings, mode: AppMode, mut cmds: web.Cmds<AppMsg>) {
     if !rt.unlocked { return }
     let buf = web.AudioBuf.new()
     buf.set_muted(!s.audio_enabled)
-    buf.set_master_gain(effective_master_gain(s, mode))
+    if !s.audio_enabled {
+        stop_voices(mut rt, mut buf)
+    } else {
+        sync_master(mut rt, s, mode, mut buf)
+    }
     cmds.audio_owned(buf.to_vec())
 }
 
 pub fn audio_stop_all(mut rt: AudioRuntime, s: Settings, mut cmds: web.Cmds<AppMsg>) {
     if !rt.unlocked { return }
     let buf = web.AudioBuf.new()
-    if rt.spin_active {
-        buf.stop(VOICE_MINIGUN_SPIN, 0.04f32)
-        rt.spin_active = false
-        rt.spin_gain = 0.0
-    }
-    if rt.fire_active {
-        buf.stop(VOICE_MINIGUN_FIRE, 0.04f32)
-        rt.fire_active = false
-        rt.fire_gain = 0.0
-    }
-    if rt.trans_active {
-        buf.stop(VOICE_MINIGUN_TRANS, 0.04f32)
-        rt.trans_active = false
-    }
+    stop_voices(mut rt, mut buf)
     buf.set_muted(!s.audio_enabled)
-    buf.set_master_gain(0.0f32)
     cmds.audio_owned(buf.to_vec())
 }
 
@@ -105,28 +146,189 @@ priv fn compute_stereo_pan(ev: ArenaAudioEvent, cam: AudioCam) -> f32 {
     clamp_f64(dot, -0.9, 0.9).to_f32()
 }
 
-priv fn cue_sample_id(kind: str, death_toggle: u32) -> u32 {
-    if kind == "hitsound" || kind == "wave_start" { SFX_HITSOUND }
-    else if kind == "killsound" || kind == "wave_clear" { SFX_KILLSOUND }
-    else if kind == "medkit_pickup" || kind == "heal_tick" { SFX_MEDKIT }
-    else if kind == "player_hurt" { SFX_VOICE_PAIN_1 }
-    else if kind == "enemy_pain" { SFX_VOICE_PAIN_2 }
-    else if kind == "enemy_death" {
-        if (death_toggle & 1u32) == 0u32 { SFX_VOICE_DEATH_1 } else { SFX_VOICE_DEATH_2 }
-    }
-    else if kind == "enemy_weapon_scout" || kind == "enemy_weapon_medic" { SFX_SHOTGUN_FIRE }
-    else if kind == "enemy_weapon_soldier" { SFX_ROCKET_FIRE }
-    else if kind == "enemy_weapon_pyro" { SFX_FLAME_BURST }
-    else if kind == "enemy_weapon_demoman" { SFX_GRENADE_FIRE }
-    else if kind == "enemy_weapon_heavy" { SFX_MINIGUN_FIRE }
-    else if kind == "explosion" { SFX_EXPLOSION }
-    else { 0u32 }
+@derive(Copy)
+priv struct Cue {
+    group: CueGroup
+    sample: u32
+    cap: u64
+    ticks: u64
+    gain: f64
 }
 
-priv fn alloc_voice(mut rt: AudioRuntime) -> u32 {
-    let v = rt.next_voice
-    rt.next_voice = if v >= 255u32 { 100u32 } else { v + 1u32 }
-    v
+priv fn cue(group: CueGroup, sample: u32, cap: u64, ticks: u64, gain: f64) -> Option<Cue> {
+    .Some(Cue { group, sample, cap, ticks, gain })
+}
+
+priv fn cue_for(kind: str, s: Settings, firing: bool) -> Option<Cue> {
+    let duck: f64 = if firing { 0.62 } else { 1.0 }
+    if kind == "wave_start" { return cue(.Wave, SFX_HITSOUND, 1u64, 290u64, 0.31) }
+    if kind == "wave_clear" { return cue(.Wave, SFX_KILLSOUND, 1u64, 330u64, 0.34) }
+    if kind == "hitsound" || kind == "killsound" {
+        if !s.hitsound_enabled { return .None }
+        let sample = if kind == "hitsound" { SFX_HITSOUND } else { SFX_KILLSOUND }
+        return cue(.Marker, sample, 2u64, 64u64, s.hitsound_volume * 0.38)
+    }
+    if kind == "medkit_pickup" { return cue(.Heal, SFX_MEDKIT, 1u64, 90u64, 0.24) }
+    if kind == "heal_tick" { return cue(.Heal, SFX_MEDKIT, 1u64, 50u64, 0.06) }
+    if kind == "player_hurt" { return cue(.Hurt, SFX_PAIN, 1u64, 84u64, 0.24) }
+    if kind == "enemy_pain" { return cue(.Pain, SFX_PAIN, 1u64, 84u64, 0.14 * duck) }
+    if kind == "enemy_death" {
+        if !s.death_sound_enabled { return .None }
+        return cue(.Death, SFX_DEATH, 2u64, 180u64, s.death_sound_volume * 0.46 * duck)
+    }
+    if kind == "explosion" { return cue(.Explosion, SFX_EXPLOSION, 2u64, 135u64, 0.30) }
+    let weapon = if kind == "enemy_weapon_scout" || kind == "enemy_weapon_medic" || kind == "enemy_weapon_shotgun" { SFX_SHOTGUN_FIRE }
+        else if kind == "enemy_weapon_soldier" { SFX_ROCKET_FIRE }
+        else if kind == "enemy_weapon_pyro" { SFX_FLAME_BURST }
+        else if kind == "enemy_weapon_demoman" { SFX_GRENADE_FIRE }
+        else if kind == "enemy_weapon_heavy" { SFX_MINIGUN_FIRE }
+        else { return .None }
+    cue(.Weapon, weapon, 4u64, 64u64, 0.22 * duck)
+}
+
+priv fn next_variant(mut rt: AudioRuntime, base: u32, previous: u32, ev: ArenaAudioEvent) -> u32 {
+    let seed = rt.random_state ^ ev.emitter_id ^ ev.tick.to_u32()
+    rt.random_state = seed.wrapping_mul(1664525u32).wrapping_add(1013904223u32)
+    let count = if previous == 0u32 { VARIANTS } else { VARIANTS - 1u32 }
+    let pick = base + (rt.random_state >> 8u32) % count
+    if previous != 0u32 && pick >= previous { pick + 1u32 } else { pick }
+}
+
+priv fn select_sample(mut rt: AudioRuntime, choice: Cue, ev: ArenaAudioEvent) -> u32 {
+    match choice.group {
+        .Pain | .Hurt => {
+            rt.last_pain = next_variant(mut rt, SFX_PAIN, rt.last_pain, ev)
+            rt.last_pain
+        }
+        .Death => {
+            rt.last_death = next_variant(mut rt, SFX_DEATH, rt.last_death, ev)
+            rt.last_death
+        }
+        _ => choice.sample,
+    }
+}
+
+priv fn fade_cue(mut rt: AudioRuntime, i: u64, mut buf: web.AudioBuf) -> Option<u32> {
+    let active = rt.active.swap_remove(i) ?? return .None
+    hold_fade(mut rt, active.gain * STEREO_PEAK)
+    buf.stop(active.voice, 0.012f32)
+    .Some(active.voice)
+}
+
+priv fn retire_cues(mut rt: AudioRuntime, tick: u64, s: Settings, mut buf: web.AudioBuf) {
+    let i = rt.active.len()
+    while i > 0u64 {
+        i = i - 1u64
+        let active = rt.active[i]
+        let disabled = (active.group is .Death && !s.death_sound_enabled) ||
+                       (active.group is .Marker && !s.hitsound_enabled)
+        if disabled || tick >= active.stop_tick || tick < active.tick {
+            let _ = fade_cue(mut rt, i, mut buf)
+        }
+    }
+}
+
+priv fn release_quiet_effect(mut rt: AudioRuntime, mut buf: web.AudioBuf) -> Option<u32> {
+    let quietest = rt.active.len()
+    for i in 0u64..rt.active.len() {
+        if !(rt.active[i].group is .Weapon) { continue }
+        if quietest == rt.active.len() || rt.active[i].gain < rt.active[quietest].gain {
+            quietest = i
+        }
+    }
+    if quietest == rt.active.len() { return .None }
+    fade_cue(mut rt, quietest, mut buf)
+}
+
+priv fn reserve_voice(mut rt: AudioRuntime, choice: Cue, ev: ArenaAudioEvent, mut buf: web.AudioBuf) -> Option<u32> {
+    let busy = 0u32
+    let count = 0u64
+    let i = rt.active.len()
+    while i > 0u64 {
+        i = i - 1u64
+        let active = rt.active[i]
+        let same = active.emitter_id == ev.emitter_id
+        let exclusive = choice.group is .Wave || ev.kind == "medkit_pickup"
+        if exclusive && active.sample == choice.sample && active.tick == ev.tick {
+            if choice.group is .Wave {
+                rt.active[i].group = .Wave
+                rt.active[i].stop_tick = ev.tick + choice.ticks
+            }
+            return .None
+        }
+        let refresh_marker = choice.group is .Marker && active.sample == choice.sample && active.tick < ev.tick
+        let replace = active.group == choice.group && (exclusive || refresh_marker)
+        if replace {
+            let _ = fade_cue(mut rt, i, mut buf)
+            continue
+        }
+        busy = busy | (1u32 << (active.voice - FIRST_SHOT_VOICE))
+        if active.group != choice.group { continue }
+        count = count + 1u64
+        if same && (!(choice.group is .Marker) || active.tick == ev.tick && active.sample == choice.sample) {
+            return .None
+        }
+    }
+    if count >= choice.cap { return .None }
+    if rt.active.len() >= MAX_ACTIVE_CUES {
+        if choice.group is .Hurt | .Heal | .Wave | .Marker | .Explosion {
+            return release_quiet_effect(mut rt, mut buf)
+        }
+        return .None
+    }
+    let slot = 0u32
+    while (busy & (1u32 << slot)) != 0u32 { slot = slot + 1u32 }
+    .Some(FIRST_SHOT_VOICE + slot)
+}
+
+priv fn play_cue(mut rt: AudioRuntime, s: Settings, hud: HudState, ev: ArenaAudioEvent, cam: AudioCam, mut buf: web.AudioBuf) {
+    if ev.kind == "enemy_death" {
+        for i in 0u64..rt.active.len() {
+            let active = rt.active[i]
+            if active.group is .Pain && active.emitter_id == ev.emitter_id && active.tick <= ev.tick {
+                let _ = fade_cue(mut rt, i, mut buf)
+                break
+            }
+        }
+    }
+    let .Some(choice) = cue_for(ev.kind, s, hud.is_firing) else { return }
+    if hud.tick - ev.tick >= choice.ticks { return }
+    let gain = clamp_f64(ev.volume, 0.0, 1.0) * choice.gain
+    if gain <= 0.001 { return }
+    let .Some(voice) = reserve_voice(mut rt, choice, ev, mut buf) else { return }
+    let sample = select_sample(mut rt, choice, ev)
+    let pan = compute_stereo_pan(ev, cam)
+    let voice_rate: f64 = if choice.group is .Pain | .Hurt | .Death {
+        0.95 + ((rt.random_state >> 16u32) % 101u32).to_f64() * 0.001
+    } else { 1.0 }
+    let rate = clamp_f64(ev.pitch * voice_rate, 0.72, 1.45)
+    buf.play(sample, voice, gain.to_f32(), rate.to_f32(), pan, false, 0.0f32)
+    rt.active.push(ActiveCue {
+        group: choice.group, sample, voice, emitter_id: ev.emitter_id, tick: ev.tick,
+        stop_tick: ev.tick + choice.ticks, gain,
+    })
+}
+
+priv fn sync_loop(mut buf: web.AudioBuf, sample: u32, voice: u32, target: f64, current: f64, rate: f64, update_rate: bool) -> f64 {
+    if target <= 0.001 {
+        if current > 0.0 { buf.stop(voice, 0.035f32) }
+        return 0.0
+    }
+    if current <= 0.0 {
+        buf.play(sample, voice, target.to_f32(), rate.to_f32(), 0.0f32, true, 0.0f32)
+    } else {
+        if target != current { buf.set_voice_gain(voice, target.to_f32(), 0.035f32) }
+        if update_rate { buf.set_voice_rate(voice, rate.to_f32(), 0.03f32) }
+    }
+    target
+}
+
+priv fn stop_transition(mut rt: AudioRuntime, mut buf: web.AudioBuf) {
+    if !rt.trans_active { return }
+    hold_fade(mut rt, rt.trans_gain)
+    buf.stop(VOICE_MINIGUN_TRANS, 0.025f32)
+    rt.trans_active = false
+    rt.trans_gain = 0.0
 }
 
 pub fn build_frame_audio_buf(
@@ -137,121 +339,62 @@ pub fn build_frame_audio_buf(
     cam: AudioCam,
 ) -> web.AudioBuf {
     let buf = web.AudioBuf.new()
-    if !rt.unlocked || !s.audio_enabled { return buf }
+    if !rt.unlocked { return buf }
+    if !s.audio_enabled {
+        if rt.spin_active || rt.fire_active || rt.trans_active || !rt.active.is_empty() {
+            stop_voices(mut rt, mut buf)
+        }
+        return buf
+    }
 
-    let gun = clamp_f64(s.minigun_volume, 0.0, 1.0) * 0.45
+    if hud.tick < rt.mix_tick { stop_voices(mut rt, mut buf) }
+    rt.mix_tick = hud.tick
+    rt.fades.retain { fade => fade.until_tick > hud.tick }
+    retire_cues(mut rt, hud.tick, s, mut buf)
+    let gun = clamp_f64(s.minigun_volume, 0.0, 1.0) * 0.8
     let spin_rate = 1.0
     let has_spin_ev = false
     let fire_rate = 1.0
     let has_fire_ev = false
-
     for i in 0u64..events.len() {
         let ev = events[i]
-        let kind = ev.kind
-        let level = clamp_f64(ev.volume, 0.0, 2.0)
-        let rate = if ev.pitch > 0.05 && std.f64.is_finite(ev.pitch) { ev.pitch } else { 1.0 }
-
-        if kind == "minigun_spin" {
+        if ev.tick > hud.tick { continue }
+        if !ev.kind.starts_with("minigun_") {
+            play_cue(mut rt, s, hud, ev, cam, mut buf)
+            continue
+        }
+        let level = clamp_f64(ev.volume, 0.0, 1.0)
+        let rate = clamp_f64(ev.pitch, 0.72, 1.45)
+        if ev.kind == "minigun_spin" {
             has_spin_ev = true
             rt.spin_vol = level
             spin_rate = rate
-            continue
-        }
-        if kind == "minigun_fire" {
+        } else if ev.kind == "minigun_fire" {
             has_fire_ev = true
             rt.fire_vol = level
             fire_rate = rate
-            continue
-        }
-        if kind == "minigun_idle" || kind == "minigun_spinup" || kind == "minigun_spindown" {
-            if rt.trans_active {
-                buf.stop(VOICE_MINIGUN_TRANS, 0.03f32)
-                rt.trans_active = false
+        } else {
+            stop_transition(mut rt, mut buf)
+            if (ev.kind == "minigun_spinup" || ev.kind == "minigun_spindown") && gun > 0.001 {
+                let sample = if ev.kind == "minigun_spinup" { SFX_MINIGUN_SPINUP } else { SFX_MINIGUN_SPINDOWN }
+                rt.trans_gain = gun * (0.38 + level * 0.24)
+                buf.play(sample, VOICE_MINIGUN_TRANS, rt.trans_gain.to_f32(), rate.to_f32(), 0.0f32, false, 0.0f32)
+                rt.trans_active = true
             }
-            if kind != "minigun_idle" {
-                let sample = if kind == "minigun_spinup" { SFX_MINIGUN_SPINUP } else { SFX_MINIGUN_SPINDOWN }
-                let g = (level * gun * 0.5).to_f32()
-                if g > 0.001f32 {
-                    buf.play(sample, VOICE_MINIGUN_TRANS, g, rate.to_f32(), 0.0f32, false, 0.0f32)
-                    rt.trans_active = true
-                }
-            }
-            continue
-        }
-        if kind == "heal_tick" {
-            if hud.elapsed_sec - rt.last_heal_sec < 0.25 { continue }
-            rt.last_heal_sec = hud.elapsed_sec
-            level = level * 0.12
-        }
-        let sample = cue_sample_id(kind, rt.death_toggle)
-        if kind == "enemy_death" {
-            rt.death_toggle = rt.death_toggle + 1u32
-        }
-        if sample == 0u32 { continue }
-        if kind.starts_with("enemy_weapon_") {
-            level = level * 0.42
-        }
-        if kind == "hitsound" || kind == "killsound" {
-            level = if s.hitsound_enabled { level * s.hitsound_volume * 0.58 } else { 0.0 }
-        }
-        if kind == "enemy_death" {
-            level = if s.death_sound_enabled { level * s.death_sound_volume } else { 0.0 }
-        }
-        if level > 0.001 {
-            let vid = alloc_voice(mut rt)
-            let pan = compute_stereo_pan(ev, cam)
-            buf.play(sample, vid, level.to_f32(), rate.to_f32(), pan, false, 0.0f32)
         }
     }
 
-    let motor: f64 = if hud.is_firing { 0.21 } else if hud.is_spun_up { 0.5 } else { 0.0 }
-    if rt.trans_active && motor > 0.0 {
-        buf.stop(VOICE_MINIGUN_TRANS, 0.03f32)
-        rt.trans_active = false
-    }
-
-    let target_spin = gun * motor * rt.spin_vol
-    if target_spin <= 0.001 {
-        if rt.spin_active {
-            buf.stop(VOICE_MINIGUN_SPIN, 0.04f32)
-            rt.spin_active = false
-            rt.spin_gain = 0.0
-        }
-    } else if !rt.spin_active {
-        buf.play(SFX_MINIGUN_SPIN, VOICE_MINIGUN_SPIN, target_spin.to_f32(), spin_rate.to_f32(), 0.0f32, true, 0.0f32)
-        rt.spin_active = true
-        rt.spin_gain = target_spin
-    } else {
-        if std.f64.abs(target_spin - rt.spin_gain) > 0.005 {
-            buf.set_voice_gain(VOICE_MINIGUN_SPIN, target_spin.to_f32(), 0.04f32)
-            rt.spin_gain = target_spin
-        }
-        if has_spin_ev {
-            buf.set_voice_rate(VOICE_MINIGUN_SPIN, spin_rate.to_f32(), 0.03f32)
-        }
-    }
-
-    let target_fire = if hud.is_firing { gun * 0.55 * rt.fire_vol } else { 0.0 }
-    if target_fire <= 0.001 {
-        if rt.fire_active {
-            buf.stop(VOICE_MINIGUN_FIRE, 0.04f32)
-            rt.fire_active = false
-            rt.fire_gain = 0.0
-        }
-    } else if !rt.fire_active {
-        buf.play(SFX_MINIGUN_FIRE, VOICE_MINIGUN_FIRE, target_fire.to_f32(), fire_rate.to_f32(), 0.0f32, true, 0.0f32)
-        rt.fire_active = true
-        rt.fire_gain = target_fire
-    } else {
-        if std.f64.abs(target_fire - rt.fire_gain) > 0.005 {
-            buf.set_voice_gain(VOICE_MINIGUN_FIRE, target_fire.to_f32(), 0.04f32)
-            rt.fire_gain = target_fire
-        }
-        if has_fire_ev {
-            buf.set_voice_rate(VOICE_MINIGUN_FIRE, fire_rate.to_f32(), 0.03f32)
-        }
-    }
-
+    let motor: f64 = if hud.is_firing { 0.18 } else if hud.is_spun_up { 0.52 } else { 0.0 }
+    if motor > 0.0 || gun <= 0.001 { stop_transition(mut rt, mut buf) }
+    let spin = gun * motor * rt.spin_vol
+    let fire = if hud.is_firing { gun * 0.82 * rt.fire_vol } else { 0.0 }
+    hold_fade(mut rt, rt.spin_gain - spin)
+    hold_fade(mut rt, rt.fire_gain - fire)
+    rt.spin_gain = sync_loop(mut buf, SFX_MINIGUN_SPIN, VOICE_MINIGUN_SPIN, spin, rt.spin_gain, spin_rate, has_spin_ev)
+    rt.fire_gain = sync_loop(mut buf, SFX_MINIGUN_FIRE, VOICE_MINIGUN_FIRE, fire, rt.fire_gain, fire_rate, has_fire_ev)
+    rt.spin_active = rt.spin_gain > 0.0
+    rt.fire_active = rt.fire_gain > 0.0
+    sync_master(mut rt, s, .Playing, mut buf)
     buf
 }
 

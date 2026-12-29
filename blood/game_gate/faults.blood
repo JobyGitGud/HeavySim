@@ -1,0 +1,25 @@
+namespace game_gate
+
+pub fn self_test(w: World, r: Replay) -> Report {
+    let world = contract(w)
+    if world.code != "OK" { return report("BASELINE", world.code) }
+    let play = parity(r)
+    if play.code != "OK" { return report("BASELINE", play.code) }
+    let disabled = r.clone()
+    disabled.enabled = false
+    let missing = w.clone()
+    missing.openings[0].collider = false
+    let buried = w.clone()
+    buried.openings[0].top_mm = w.openings[0].deck_mm + 300
+    let drifting = r.clone()
+    drifting.frame_drift_mm = 1
+    let a = parity(disabled)
+    let b = contract(missing)
+    let c = contract(buried)
+    let d = parity(drifting)
+    let seen = "input=${a.code} floor=${b.code} layer=${c.code} drift=${d.code}"
+    if a.code != "NO_INPUT" || b.code != "COLLIDER" || c.code != "BURIED" || d.code != "DRIFT" {
+        return report("FAULT_MISSED", seen)
+    }
+    report("OK", seen)
+}

@@ -146,16 +146,17 @@ test "audio BWAU encoder emits unlock, preload URLs, loops, and spatial one-shot
     hud.is_spun_up = true
     hud.is_firing = true
     hud.elapsed_sec = 5.0
+    hud.tick = 1000u64
     let evs: Vec<ArenaAudioEvent> = [
-        ArenaAudioEvent { kind: "hitsound", volume: 0.85, pitch: 1.1, x: 0.0, y: 0.0, z: 0.0 },
-        ArenaAudioEvent { kind: "enemy_death", volume: 0.8, pitch: 1.0, x: 100.0, y: 0.0, z: 0.0 },
-        ArenaAudioEvent { kind: "minigun_fire", volume: 1.0, pitch: 1.0, x: 0.0, y: 0.0, z: 0.0 },
+        ArenaAudioEvent { emitter_id: 0u32, tick: 1000u64, kind: "hitsound", volume: 0.85, pitch: 1.1, x: 0.0, y: 0.0, z: 0.0 },
+        ArenaAudioEvent { emitter_id: 17u32, tick: 1000u64, kind: "enemy_death", volume: 0.8, pitch: 1.0, x: 100.0, y: 0.0, z: 0.0 },
+        ArenaAudioEvent { emitter_id: 0u32, tick: 1000u64, kind: "minigun_fire", volume: 1.0, pitch: 1.0, x: 0.0, y: 0.0, z: 0.0 },
     ]
     let frame_buf = build_frame_audio_buf(mut rt, s, hud, evs.view_of(), default_audio_cam())
     assert !frame_buf.is_empty()
     assert rt.spin_active
     assert rt.fire_active
-    assert rt.death_toggle == 1u32
+    assert rt.last_death >= SFX_DEATH && rt.last_death < SFX_DEATH + VARIANTS
     let bytes = frame_buf.to_vec()
     assert bytes[0u64] == 0x42u8
     assert bytes[3u64] == 0x55u8
@@ -191,4 +192,469 @@ test "arena port events drive HUD updates and gameover SHA-256 submission" {
         }
     }
     assert saw_submit
+}
+
+test "low health retains the arc without a red perimeter" {
+    let s = init_state("")
+    s.mode = .Playing
+    s.hud.hp = 50i64
+    s.hud.damage_flash = 1.0
+    s.hud.damage_indicators.push(DamageIndicator { angle_rad: 1.57, alpha: 1.0 })
+    let v = web.View.new<AppMsg>()
+    draw(s, mut v)
+    let html = v.render_html(.Static)
+    assert html.contains("hud-bottom-left is-low")
+    assert html.contains("hud-dmg-arc")
+    assert !html.contains("hud-flash")
+}
+
+test "crowded damage labels leave the crosshair unobstructed" {
+    let s = init_state("")
+    s.mode = .Playing
+    s.viewport_w = 1920.0
+    s.viewport_h = 1080.0
+    let payload = "{\"damageNumbers\":[{\"id\":1,\"enemyId\":3,\"x\":0.5,\"y\":0.5,\"amount\":141,\"crit\":true,\"alpha\":1},{\"id\":2,\"enemyId\":4,\"x\":0.5,\"y\":0.5,\"amount\":50,\"crit\":true,\"alpha\":1}]}"
+    assert parse_arena_hud_frame(payload, mut s.hud, .Playing) is .Some(_)
+    let v = web.View.new<AppMsg>()
+    draw(s, mut v)
+    let html = v.render_html(.Static)
+    assert html.contains(">141</span>")
+    assert html.contains(">50</span>")
+    assert !html.contains("translate3d(960px,540px,0)")
+}
+
+priv fn damage_label(id: u32, enemy_id: u32, amount: i64, age: f64, x: f64, y: f64) -> DamageNumber {
+    DamageNumber { id, enemy_id, amount, age, x, y, crit: amount >= 50i64, alpha: 1.0 - age }
+}
+
+priv fn assert_label_clearance(labels: [DamageLabel], width: f64, height: f64) {
+    for i in 0u64..labels.len() {
+        let a = labels[i].bounds
+        assert a.x - a.half_w >= 0.0 && a.x + a.half_w <= width
+        assert a.y - a.half_h >= 0.0 && a.y + a.half_h <= height
+        assert std.f64.abs(a.x - 0.5 * width) >= a.half_w + 48.0 ||
+               std.f64.abs(a.y - 0.5 * height) >= a.half_h + 48.0
+        for j in 0u64..i {
+            let b = labels[j].bounds
+            assert std.f64.abs(a.x - b.x) >= a.half_w + b.half_w ||
+                   std.f64.abs(a.y - b.y) >= a.half_h + b.half_h
+        }
+    }
+}
+
+test "labels keep target identity when reordered and separate 141 from 50" {
+    let hud = default_hud()
+    let payload = "{\"damageNumbers\":[{\"id\":7,\"enemyId\":9,\"age\":0.2,\"x\":0.508,\"y\":0.468,\"amount\":141,\"crit\":true,\"alpha\":0.79},{\"id\":8,\"enemyId\":10,\"age\":0.02,\"x\":0.51,\"y\":0.468,\"amount\":50,\"crit\":true,\"alpha\":0.98}]}"
+    assert parse_arena_hud_frame(payload, mut hud, .Playing) is .Some(_)
+    let first = hud.damage_numbers[0u64]
+    let second = hud.damage_numbers[1u64]
+    assert first.enemy_id == 9u32 && first.id == 7u32 && first.age == 0.2
+    let ordered = layout_damage_numbers(hud.damage_numbers.view_of(), 1920.0, 1080.0, 2.0)
+    let reverse = [second, first]
+    let swapped = layout_damage_numbers(reverse, 1920.0, 1080.0, 2.0)
+    assert ordered.len() == 2u64 && swapped.len() == 2u64
+    assert_label_clearance(ordered.view_of(), 1920.0, 1080.0)
+    for i in 0u64..ordered.len() {
+        assert ordered[i].bounds == swapped[i].bounds
+        assert hud.damage_numbers[ordered[i].source].id == reverse[swapped[i].source].id
+    }
+}
+
+test "dense unbatched hits stay bounded on desktop and at phone edges" {
+    let cluster = Vec.new<DamageNumber>()
+    for i in 0u32..40u32 {
+        cluster.push(damage_label(i + 1u32, i % 3u32 + 1u32, 12i64, i.to_f64() * 0.02, 0.5, 0.5))
+    }
+    let labels = layout_damage_numbers(cluster.view_of(), 1280.0, 720.0, 2.0)
+    assert labels.len() == cluster.len()
+    assert_label_clearance(labels.view_of(), 1280.0, 720.0)
+    let edges = [
+        damage_label(1u32, 1u32, 141i64, 0.0, -0.1, 0.0),
+        damage_label(2u32, 1u32, 50i64, 0.1, 0.0, -0.05),
+        damage_label(3u32, 3u32, 1234i64, 0.2, 1.0, 1.0),
+        damage_label(4u32, 4u32, 77i64, 0.3, 1.1, 1.1),
+        damage_label(5u32, 5u32, 11i64, 0.4, 0.5, 0.5),
+        damage_label(6u32, 6u32, 222i64, 0.5, 0.5, 0.5),
+    ]
+    let phone = layout_damage_numbers(edges, 320.0, 568.0, 2.0)
+    assert phone.len() == edges.len()
+    assert_label_clearance(phone.view_of(), 320.0, 568.0)
+}
+
+test "aging moves a label up and transparent events do not reserve space" {
+    let fresh = [damage_label(1u32, 1u32, 87i64, 0.0, 0.2, 0.3)]
+    let aged = [
+        damage_label(1u32, 1u32, 87i64, 0.5, 0.2, 0.3),
+        damage_label(2u32, 1u32, 87i64, 1.0, 0.2, 0.3),
+    ]
+    let start = layout_damage_numbers(fresh, 960.0, 540.0, 1.0)
+    let end = layout_damage_numbers(aged, 960.0, 540.0, 1.0)
+    assert start.len() == 1u64 && end.len() == 1u64
+    assert end[0u64].bounds.y < start[0u64].bounds.y
+}
+
+test "duplicate vocal events from one emitter are capped at one voice" {
+    let rt = default_audio_runtime()
+    let s = default_settings()
+    s.master_volume = 0.07
+    s.minigun_volume = 0.35
+    s.death_sound_volume = 0.06
+    let _ = build_unlock_preload_buf(mut rt, s, .Playing)
+    let hud = default_hud()
+    let payload = "{\"elapsedSec\":1,\"tick\":200,\"audio\":[{\"kind\":\"enemy_death\",\"emitterId\":41,\"tick\":200,\"x\":100},{\"kind\":\"enemy_death\",\"emitterId\":41,\"tick\":200,\"x\":100},{\"kind\":\"enemy_death\",\"emitterId\":41,\"tick\":200,\"x\":100}]}"
+    let .Some(frame) = parse_arena_hud_frame(payload, mut hud, .Playing) else { assert false; return }
+    let buf = build_frame_audio_buf(mut rt, s, hud, frame.audio_events.view_of(), frame.cam)
+    assert buf.count == 1u32
+}
+
+test "restarting directly stops every active minigun phase" {
+    let s = init_state("")
+    s.audio.unlocked = true
+    s.audio.preloaded = true
+    s.audio.spin_active = true
+    s.audio.fire_active = true
+    s.audio.trans_active = true
+    let cmds = web.Cmds.new<AppMsg>()
+    start_arena_play(mut s, false, mut cmds)
+    assert !s.audio.spin_active && !s.audio.fire_active && !s.audio.trans_active
+    assert s.audio.unlocked && s.audio.preloaded
+}
+
+test "muting during fire releases loops" {
+    let rt = default_audio_runtime()
+    let s = default_settings()
+    let _ = build_unlock_preload_buf(mut rt, s, .Playing)
+    let hud = default_hud()
+    hud.is_spun_up = true
+    hud.is_firing = true
+    let events = Vec.new<ArenaAudioEvent>()
+    let _ = build_frame_audio_buf(mut rt, s, hud, events.view_of(), default_audio_cam())
+    assert rt.fire_active && rt.spin_active
+    s.audio_enabled = false
+    let muted = build_frame_audio_buf(mut rt, s, hud, events.view_of(), default_audio_cam())
+    assert !rt.fire_active && !rt.spin_active
+    assert !muted.is_empty()
+}
+
+priv fn arena_cue(kind: str, emitter_id: u32, tick: u64) -> ArenaAudioEvent {
+    ArenaAudioEvent { kind: kind.clone(), emitter_id, tick, volume: 1.0, pitch: 1.0, x: 0.0, y: 0.0, z: 0.0 }
+}
+
+priv fn recorded_mix() -> Settings {
+    let s = default_settings()
+    s.master_volume = 0.07
+    s.minigun_volume = 0.35
+    s.hitsound_enabled = false
+    s.death_sound_enabled = true
+    s.death_sound_volume = 0.06
+    s
+}
+
+priv fn route_opposite_emitters(yaw: f64) -> (f32, f32) {
+    let hud = default_hud()
+    let payload = "{\"hud\":{\"tick\":411,\"elapsedSec\":2.055},\"audio\":[{\"kind\":\"enemy_weapon_soldier\",\"emitterId\":23,\"tick\":410,\"x\":-70,\"y\":140,\"z\":330},{\"kind\":\"explosion\",\"emitterId\":81,\"tick\":411,\"x\":170,\"y\":140,\"z\":330}],\"cam\":[50,100,240,1,0,0]}"
+    let .Some(frame) = parse_arena_hud_frame(payload, mut hud, .Playing) else {
+        assert false
+        return (0.0f32, 0.0f32)
+    }
+    assert hud.tick == 411u64
+    let events = frame.audio_events
+    assert events[0u64].emitter_id == 23u32 && events[0u64].tick == 410u64
+    assert events[1u64].emitter_id == 81u32 && events[1u64].tick == 411u64
+    assert events[1u64].x == 170.0 && events[1u64].y == 140.0 && events[1u64].z == 330.0
+    let cam = frame.cam
+    cam.rx = std.f64.cos(yaw)
+    cam.rz = -std.f64.sin(yaw)
+    let rt = default_audio_runtime()
+    let s = recorded_mix()
+    let _ = build_unlock_preload_buf(mut rt, s, .Playing)
+    let buf = build_frame_audio_buf(mut rt, s, hud, events.view_of(), cam)
+    let bytes = buf.to_vec()
+    assert rt.active.len() == 2u64 && buf.count == 2u32
+    assert bytes.len() == 56u64
+    assert bytes[16u64] == web.AUD_OP_PLAY && bytes[36u64] == web.AUD_OP_PLAY
+    assert bytes[31u64] == 0u8 && bytes[51u64] == 0u8
+    let left = std.f32.from_bits(std.bytes.load_u32_le(bytes.view_of(), 27u64))
+    let right = std.f32.from_bits(std.bytes.load_u32_le(bytes.view_of(), 47u64))
+    (left, right)
+}
+
+test "opposite equal-range emitters reverse in the BWAU mix at 180 degrees and return at 360" {
+    let facing = route_opposite_emitters(0.0)
+    let reversed = route_opposite_emitters(std.f64.PI)
+    let returned = route_opposite_emitters(2.0 * std.f64.PI)
+    assert facing.0 < -0.77f32 && facing.1 > 0.77f32
+    assert facing.0 == -facing.1
+    assert reversed.0 == facing.1 && reversed.1 == facing.0
+    assert returned.0 == facing.0 && returned.1 == facing.1
+    let side = route_opposite_emitters(std.f64.PI * 0.5)
+    assert side.0 < -0.57f32 && side.1 < -0.57f32
+}
+
+test "despawn leaves only bounded one-shot tails and cannot replay stale events" {
+    let rt = default_audio_runtime()
+    let s = recorded_mix()
+    let _ = build_unlock_preload_buf(mut rt, s, .Playing)
+    let hud = default_hud()
+    hud.tick = 119u64
+    let cam = default_audio_cam()
+    let events = [
+        arena_cue("enemy_pain", 17u32, hud.tick),
+        arena_cue("enemy_weapon_heavy", 17u32, hud.tick),
+        arena_cue("enemy_death", 17u32, hud.tick),
+        arena_cue("explosion", 37u32, hud.tick),
+    ]
+    let _ = build_frame_audio_buf(mut rt, s, hud, events, cam)
+    assert rt.active.len() == 3u64
+    for i in 0u64..rt.active.len() {
+        assert !(rt.active[i].group is .Pain)
+        assert rt.active[i].stop_tick - rt.active[i].tick <= 180u64
+    }
+    let empty = Vec.new<ArenaAudioEvent>()
+    hud.tick = 119u64 + 64u64
+    let early = build_frame_audio_buf(mut rt, s, hud, empty.view_of(), cam)
+    assert early.to_vec()[16u64] == web.AUD_OP_STOP
+    assert rt.active.len() == 2u64
+    hud.tick = 119u64 + 180u64
+    let late = build_frame_audio_buf(mut rt, s, hud, empty.view_of(), cam)
+    assert late.count == 2u32
+    assert rt.active.is_empty() && !rt.fire_active && !rt.spin_active
+    assert build_frame_audio_buf(mut rt, s, hud, events, cam).is_empty()
+    assert rt.active.is_empty()
+}
+
+test "voice families avoid consecutive samples without touching the gameplay RNG" {
+    let rt = default_audio_runtime()
+    let s = recorded_mix()
+    let _ = build_unlock_preload_buf(mut rt, s, .Playing)
+    let hud = default_hud()
+    let families = ["enemy_pain", "enemy_death"]
+    let bases = [SFX_PAIN, SFX_DEATH]
+    for k in 0u64..families.len() {
+        let seen = 0u32
+        let last = 0u32
+        for i in 0u32..32u32 {
+            hud.tick = hud.tick + 201u64
+            let events = [arena_cue(families[k], i + 1u32, hud.tick)]
+            let _ = build_frame_audio_buf(mut rt, s, hud, events, default_audio_cam())
+            assert rt.active.len() == 1u64
+            let sample = rt.active[0u64].sample
+            assert sample != last
+            assert sample >= bases[k] && sample < bases[k] + VARIANTS
+            seen = seen | (1u32 << (sample - bases[k]))
+            last = sample
+        }
+        assert seen == (1u32 << VARIANTS) - 1u32
+    }
+}
+
+test "recorded mix prioritizes firing and respects hit death and master controls" {
+    let rt = default_audio_runtime()
+    let s = recorded_mix()
+    let _ = build_unlock_preload_buf(mut rt, s, .Playing)
+    let hud = default_hud()
+    hud.tick = 777u64
+    hud.is_firing = true
+    hud.is_spun_up = true
+    let events = Vec.new<ArenaAudioEvent>()
+    events.push(arena_cue("minigun_fire", 0u32, hud.tick))
+    events.push(arena_cue("hitsound", 0u32, hud.tick))
+    events.push(arena_cue("killsound", 0u32, hud.tick))
+    for i in 1u32..=16u32 {
+        events.push(arena_cue("enemy_death", i, hud.tick))
+        events.push(arena_cue("enemy_weapon_heavy", i, hud.tick))
+        events.push(arena_cue("explosion", i, hud.tick))
+    }
+    let _ = build_frame_audio_buf(mut rt, s, hud, events.view_of(), default_audio_cam())
+    assert rt.fire_active && rt.spin_active
+    assert std.f64.abs(rt.master_gain - 0.07 * 0.78) < 1e-6
+    assert std.f64.abs(rt.fire_gain - 0.35 * 0.8 * 0.82) < 1e-6
+    let deaths = 0u32
+    let vocals = 0.0
+    for i in 0u64..rt.active.len() {
+        let v = rt.active[i]
+        if v.group is .Death {
+            deaths = deaths + 1u32
+            vocals = vocals + v.gain
+        }
+        assert !(v.group is .Marker)
+        for j in 0u64..i { assert v.voice != rt.active[j].voice }
+    }
+    assert deaths == 2u32 && rt.active.len() == 8u64
+    assert vocals > 0.0 && vocals < rt.fire_gain * 0.2
+    assert peak_budget(rt) * rt.master_gain < 0.2
+    s.death_sound_enabled = false
+    s.minigun_volume = 0.0
+    let _ = build_frame_audio_buf(mut rt, s, hud, events.view_of(), default_audio_cam())
+    assert !rt.spin_active && !rt.fire_active
+    for i in 0u64..rt.active.len() {
+        assert !(rt.active[i].group is .Death)
+    }
+    s.master_volume = 0.0
+    let _ = build_frame_audio_buf(mut rt, s, hud, events.view_of(), default_audio_cam())
+    assert rt.master_gain == 0.0
+}
+
+test "master limiter bounds a saturated mix and recovers after expiration" {
+    let rt = default_audio_runtime()
+    let s = default_settings()
+    s.master_volume = 1.0
+    s.death_sound_volume = 1.0
+    s.minigun_volume = 1.0
+    let _ = build_unlock_preload_buf(mut rt, s, .Playing)
+    let hud = default_hud()
+    hud.tick = 55u64
+    hud.is_firing = true
+    let events = Vec.new<ArenaAudioEvent>()
+    let groups = ["player_hurt", "enemy_death", "explosion", "enemy_weapon_heavy", "wave_clear", "hitsound", "medkit_pickup"]
+    for k in 0u64..groups.len() {
+        for i in 1u32..=4u32 {
+            events.push(arena_cue(groups[k], i, hud.tick))
+        }
+    }
+    let loud = build_frame_audio_buf(mut rt, s, hud, events.view_of(), default_audio_cam())
+    assert !loud.is_empty()
+    assert rt.active.len() <= MAX_ACTIVE_CUES
+    assert peak_budget(rt) > 2.0
+    assert rt.master_gain < MASTER_PEAK
+    assert peak_budget(rt) * rt.master_gain <= MASTER_PEAK + 1e-6
+    let empty = Vec.new<ArenaAudioEvent>()
+    hud.tick = 63u64
+    let _ = build_frame_audio_buf(mut rt, s, hud, empty.view_of(), default_audio_cam())
+    assert rt.fades.is_empty()
+    let limited = rt.master_gain
+    assert limited < MASTER_PEAK
+    hud.tick = 500u64
+    hud.is_firing = false
+    let _ = build_frame_audio_buf(mut rt, s, hud, empty.view_of(), default_audio_cam())
+    assert rt.active.is_empty()
+    assert rt.master_gain <= limited + 1e-6
+    hud.tick = 502u64
+    let _ = build_frame_audio_buf(mut rt, s, hud, empty.view_of(), default_audio_cam())
+    assert rt.master_gain <= limited + 1e-6
+    hud.tick = 508u64
+    let _ = build_frame_audio_buf(mut rt, s, hud, empty.view_of(), default_audio_cam())
+    assert rt.master_gain == MASTER_PEAK
+}
+
+test "every confirmed volley can sound and a full mix still admits critical cues" {
+    let rt = default_audio_runtime()
+    let s = default_settings()
+    s.hitsound_enabled = true
+    s.death_sound_enabled = true
+    let _ = build_unlock_preload_buf(mut rt, s, .Playing)
+    let hud = default_hud()
+    let cam = default_audio_cam()
+    for volley in 1u64..=12u64 {
+        hud.tick = volley * 20u64
+        let hit = [arena_cue("hitsound", 0u32, hud.tick)]
+        let buf = build_frame_audio_buf(mut rt, s, hud, hit, cam)
+        assert !buf.is_empty()
+        assert build_frame_audio_buf(mut rt, s, hud, hit, cam).is_empty()
+        assert rt.active.len() <= 2u64
+    }
+    hud.tick = 500u64
+    let all = Vec.new<ArenaAudioEvent>()
+    let groups = ["enemy_weapon_scout", "enemy_pain", "enemy_death", "explosion"]
+    for k in 0u64..groups.len() {
+        for i in 1u32..=4u32 {
+            all.push(arena_cue(groups[k], 10u32 * k.to_u32() + i, hud.tick))
+        }
+    }
+    for kind in ["hitsound", "killsound", "medkit_pickup", "player_hurt", "wave_clear"] {
+        all.push(arena_cue(kind, 0u32, hud.tick))
+    }
+    let _ = build_frame_audio_buf(mut rt, s, hud, all.view_of(), cam)
+    let feedback = 0u32
+    assert rt.active.len() <= MAX_ACTIVE_CUES
+    for i in 0u64..rt.active.len() {
+        let active = rt.active[i]
+        if active.group is .Hurt { feedback = feedback | 1u32 }
+        if active.group is .Heal { feedback = feedback | 2u32 }
+        if active.group is .Wave { feedback = feedback | 4u32 }
+        if active.group is .Marker { feedback = feedback | 8u32 }
+        for j in 0u64..i { assert active.voice != rt.active[j].voice }
+    }
+    assert feedback == 15u32
+}
+
+test "voice delivery varies at playback while preserving the attack pitch" {
+    let hud = default_hud()
+    let rt = default_audio_runtime()
+    let s = recorded_mix()
+    let _ = build_unlock_preload_buf(mut rt, s, .Playing)
+    let low = 1.0f32
+    let high = 1.0f32
+    for i in 1u64..=16u64 {
+        hud.tick = i * 200u64
+        let death = [arena_cue("enemy_death", 20u32, hud.tick)]
+        let ops = build_frame_audio_buf(mut rt, s, hud, death, default_audio_cam()).to_vec()
+        let at = ops.len() - 20u64
+        assert ops[at] == web.AUD_OP_PLAY
+        let rate = std.f32.from_bits(std.bytes.load_u32_le(ops.view_of(), at + 7u64))
+        assert rate >= 0.94f32 && rate <= 1.06f32
+        if rate < low { low = rate }
+        if rate > high { high = rate }
+    }
+    assert low < 0.98f32 && high > 1.02f32
+    hud.tick = hud.tick + 200u64
+    let attack = [arena_cue("enemy_weapon_soldier", 20u32, hud.tick)]
+    let ops = build_frame_audio_buf(mut rt, s, hud, attack, default_audio_cam()).to_vec()
+    assert std.f32.from_bits(std.bytes.load_u32_le(ops.view_of(), ops.len() - 13u64)) == 1.0f32
+}
+
+test "a silent death retires the same actor's pain before revisiting an empty doorway" {
+    let rt = default_audio_runtime()
+    let s = recorded_mix()
+    s.death_sound_enabled = false
+    let _ = build_unlock_preload_buf(mut rt, s, .Playing)
+    let hud = default_hud()
+    let cam = default_audio_cam()
+    hud.tick = 200u64
+    let pain = [arena_cue("enemy_pain", 31u32, hud.tick)]
+    let _ = build_frame_audio_buf(mut rt, s, hud, pain, cam)
+    assert rt.active.len() == 1u64
+    hud.tick = 201u64
+    let death = [arena_cue("enemy_death", 31u32, hud.tick)]
+    let sound = build_frame_audio_buf(mut rt, s, hud, death, cam)
+    assert rt.active.is_empty()
+    assert sound.count == 1u32 && sound.to_vec()[16u64] == web.AUD_OP_STOP
+    let empty = Vec.new<ArenaAudioEvent>()
+    for i in 0u64..=18u64 {
+        hud.tick = hud.tick + 10u64
+        let yaw = i.to_f64() * std.f64.PI / 9.0
+        cam.rx = std.f64.cos(yaw)
+        cam.rz = -std.f64.sin(yaw)
+        cam.px = 650.0 * std.f64.sin(yaw)
+        cam.pz = 280.0 * std.f64.cos(yaw)
+        assert build_frame_audio_buf(mut rt, s, hud, empty.view_of(), cam).is_empty()
+        assert rt.active.is_empty() && rt.fades.is_empty()
+    }
+}
+
+test "damage labels measure the initial viewport before the first resize" {
+    let s = init_state("")
+    let cmds = web.Cmds.new<AppMsg>()
+    on_init(mut s, mut cmds)
+    let frame_id = 0u32
+    for i in 0u64..cmds.host.len() {
+        if cmds.host[i].kind == web.CMD_RAF {
+            assert frame_id == 0u32
+            frame_id = cmds.host[i].req_id
+        }
+    }
+    assert frame_id > 0u32
+    cmds.clear()
+    let _ = on_notify(mut s, web.HOST_RAF.to_u32(), frame_id, "50,0,2,1920,1080,0", mut cmds)
+    assert s.viewport_w == 1920.0 && s.viewport_h == 1080.0
+    assert cmds.host.is_empty()
+    s.mode = .Playing
+    let payload = "{\"damageNumbers\":[{\"id\":1,\"enemyId\":3,\"x\":0.25,\"y\":0.25,\"amount\":141,\"crit\":true,\"alpha\":1}]}"
+    assert parse_arena_hud_frame(payload, mut s.hud, .Playing) is .Some(_)
+    let v = web.View.new<AppMsg>()
+    draw(s, mut v)
+    assert v.render_html(.Static).contains("translate3d(480px,270px,0)")
+    let _ = on_notify(mut s, web.HOST_WINDOW_RESIZE.to_u32(), 0u32, "1280,800,1", mut cmds)
+    let _ = on_notify(mut s, web.HOST_RAF.to_u32(), frame_id, "75,0,2,1920,1080,0", mut cmds)
+    assert s.viewport_w == 1280.0 && s.viewport_h == 800.0
 }

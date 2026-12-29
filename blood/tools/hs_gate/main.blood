@@ -1,0 +1,103 @@
+namespace hs_gate
+
+priv enum GateError {
+    Rejected { code: str, detail: str }
+}
+
+priv fn require_ok(report: game_gate.Report) fails { GateError } {
+    if report.code != "OK" {
+        fail GateError.Rejected { code: report.code.clone(), detail: report.detail.clone() }
+    }
+}
+
+priv const SEED: u64 = 77777
+priv const NEAR_HU: f32 = 8.0f32
+
+priv fn mm(hu: f64) -> i64 {
+    hs_sim.math3d.round_f64_to_i64(hu * 1000.0 / hs_sim.tf2.HU_PER_METER)
+}
+
+@derive(std.Json)
+priv struct Proof {
+    code: str
+    slots: u64
+    load_us: u64
+    player_height_mm: i64
+    rakes: u64
+    ramp_samples: u64
+    contract: game_gate.Report
+    world: game_gate.World
+    seed: u64
+    sim_hz: u64
+    parity: game_gate.Report
+    playback: Vec<Playback>
+    self_test: game_gate.Report
+    contacts: Vec<Window>
+    contact_parity: ContactParity
+    performance: Vec<Timing>
+    wetline: Wetline
+}
+
+priv fn audit(dir: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } fails { GateError, std.sys.IoError, std.json.Bad } {
+    let start = std.sys.Clock.now()
+    let app = load_pack(dir)?
+    let load_us = (std.sys.Clock.now() - start + 999) / 1000
+    let arena = hs_sim.arena.build_saltworks_arena()
+    let .Some(scene) = app.assets[hs_client.SLOT_ARENA_STATIC.to_u64()] else { fail GateError.Rejected { code: "SLOT", detail: "arena" } }
+    let .Some(heavy) = app.assets[hs_client.SLOT_HEAVY.to_u64()] else { fail GateError.Rejected { code: "SLOT", detail: "heavy" } }
+    let world = world_contract(arena, scene, heavy)?
+    let contract = game_gate.contract(world)
+    require_ok(contract)?
+    let inputs = tape()
+    let parity = game_gate.parity(inputs)
+    require_ok(parity)?
+    let self_test = game_gate.self_test(world, inputs)
+    require_ok(self_test)?
+    let playback: Vec<Playback> = []
+    for fps in [30u64, 60, 120] { playback.push(replay(inputs, fps)?) }
+    let contacts = landings(arena, app.assets.view_of())?
+    let contact_parity = compare_landings(contacts.view_of())?
+    std.json.encode(Proof {
+        code: "OK", slots: app.loaded_asset_count.to_u64(), load_us, player_height_mm: mm(hs_sim.tf2.PLAYER_STAND_HEIGHT),
+        rakes: check_roof(scene)?, ramp_samples: check_ramps(arena, scene)?,
+        contract: move contract, world: move world, seed: inputs.seed, sim_hz: TICK_HZ,
+        contacts: move contacts, contact_parity,
+        performance: performance(mut app)?,
+        parity: move parity, playback: move playback, self_test: move self_test, wetline: self_test_faults()?,
+    })
+}
+
+priv fn exit_message(code: u8, text: str) -> u8 needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out("$text\n")?
+        code
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("OUTPUT $kind")
+            2u8
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } {
+    let args = std.os.args()
+    let command = if args.is_empty() { "check" } else { args[0].clone() }
+    let arg = if args.len() >= 2 { args[1].clone() } else { "../dist/assets" }
+    try {
+        if args.len() <= 2 && command == "check" {
+            return exit_message(0, audit(arg)?)
+        }
+        if args.len() == 1 && command == "self-test-faults" {
+            return exit_message(0, std.json.encode(self_test_faults()?))
+        }
+        if args.len() == 2 && command == "probe" &&
+            (arg == "clean" || arg == "disabled-input" || arg == "displaced-camera" || arg == "blocked-route") {
+            return exit_message(0, std.json.encode(probe(arg)?))
+        }
+        exit_message(2, std.json.encode(game_gate.report("USAGE", "hs_gate check [dist/assets] | self-test-faults | probe clean|disabled-input|displaced-camera|blocked-route")))
+    } catch {
+        GateError.Rejected { code, detail } => exit_message(1, std.json.encode(game_gate.report(code, detail)))
+        std.sys.IoError { path, kind } => exit_message(2, std.json.encode(game_gate.report("IO", "$path $kind")))
+        std.json.Bad { at, .. } => exit_message(2, std.json.encode(game_gate.report("JSON", "invalid record at byte $at")))
+    }
+}

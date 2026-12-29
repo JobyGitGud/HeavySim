@@ -90,7 +90,7 @@ pub enum WavePhase {
     Intermission
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct EnemyClassSpec {
     pub id: EnemyClassId
     pub max_hp: f64
@@ -212,7 +212,8 @@ pub struct WaveInfo {
 pub struct EnemyFireEvent {
     pub class_id: EnemyClassId
     pub slot: EnemyWeaponSlot
-    pub dist_to_player: f64
+    pub emitter_id: u32
+    pub pos: hs_sim.math3d.Vec3
 }
 
 @derive(Copy)
@@ -255,6 +256,7 @@ pub struct EnemyRenderSlot {
     pub sticky_scale: f64
 }
 
+@derive(Eq)
 pub struct EnemyEntity {
     pub id: u32
     pub class_id: EnemyClassId
@@ -272,6 +274,7 @@ pub struct EnemyEntity {
     pub feet_turn_rate: f64
     pub feet_turning: bool
     pub grounded: bool
+    pub step_distance: f64
     pub was_grounded: bool
     pub age: f64
     pub stride_seed: f64
@@ -338,8 +341,7 @@ pub struct EnemyUpdateEvents {
     pub player_damage: Vec<hs_sim.projectiles.PlayerDamageEvent>
     pub explosions: Vec<hs_sim.projectiles.ExplosionTrigger>
     pub enemy_fires: Vec<EnemyFireEvent>
-    pub wave_started: Option<u64>
-    pub wave_cleared: Option<u64>
+    pub wave_started: bool
 }
 
 pub fn EnemyUpdateEvents.new() -> EnemyUpdateEvents {
@@ -347,9 +349,17 @@ pub fn EnemyUpdateEvents.new() -> EnemyUpdateEvents {
         player_damage: Vec.new<hs_sim.projectiles.PlayerDamageEvent>(),
         explosions: Vec.new<hs_sim.projectiles.ExplosionTrigger>(),
         enemy_fires: Vec.new<EnemyFireEvent>(),
-        wave_started: .None,
-        wave_cleared: .None,
+        wave_started: false,
     }
+}
+
+priv fn EnemyUpdateEvents.record_shot(mut events: EnemyUpdateEvents, enemy: EnemyEntity, pos: hs_sim.math3d.Vec3) {
+    events.enemy_fires.push(EnemyFireEvent {
+        emitter_id: enemy.id,
+        class_id: enemy.class_id,
+        slot: enemy.active_slot,
+        pos,
+    })
 }
 
 pub struct EnemyManager {
@@ -362,7 +372,6 @@ pub struct EnemyManager {
     pub spawn_queue: Vec<EnemyClassId>
     pub max_concurrent: u64
     pub spawn_timer: f64
-    pub wave_start_pending: bool
 }
 
 pub fn EnemyManager.new(mut rng: hs_sim.math3d.Prng) -> EnemyManager {
@@ -376,7 +385,6 @@ pub fn EnemyManager.new(mut rng: hs_sim.math3d.Prng) -> EnemyManager {
         spawn_queue: Vec.with_capacity<EnemyClassId>(32u64),
         max_concurrent: 3u64,
         spawn_timer: 0.45,
-        wave_start_pending: true,
     }
     prepare_wave(mut mgr, 1u64, mut rng)
     mgr
@@ -389,7 +397,6 @@ pub fn EnemyManager.reset(mut mgr: EnemyManager, mut rng: hs_sim.math3d.Prng) {
     mgr.wave = 1u64
     mgr.wave_phase = WavePhase.Active
     mgr.wave_intermission_sec = 0.0
-    mgr.wave_start_pending = true
     prepare_wave(mut mgr, 1u64, mut rng)
 }
 
@@ -654,6 +661,7 @@ pub fn EnemyManager.spawn_enemy(
         feet_turn_rate: 0.0,
         feet_turning: false,
         grounded: true,
+        step_distance: 0.0,
         was_grounded: true,
         age: 0.0,
         stride_seed: rng.next_f64(),
@@ -794,7 +802,7 @@ priv fn update_wave_director(
         mgr.wave_intermission_sec = mgr.wave_intermission_sec - dt
         if mgr.wave_intermission_sec <= 0.0 {
             prepare_wave(mut mgr, mgr.wave + 1u64, mut rng)
-            events.wave_started = .Some(mgr.wave)
+            events.wave_started = true
         }
         return
     }
@@ -815,12 +823,16 @@ priv fn update_wave_director(
             }
         }
     }
+}
 
-    if mgr.spawn_queue.len() == 0u64 && alive == 0u64 {
-        events.wave_cleared = .Some(mgr.wave)
-        mgr.wave_phase = WavePhase.Intermission
-        mgr.wave_intermission_sec = WAVE_INTERMISSION_SEC
+pub fn EnemyManager.finish_wave(mut mgr: EnemyManager) -> bool {
+    if mgr.wave_phase != WavePhase.Active || !mgr.spawn_queue.is_empty() || mgr.get_active_count() != 0u64 {
+        return false
     }
+    mgr.projectiles.items.clear()
+    mgr.wave_phase = WavePhase.Intermission
+    mgr.wave_intermission_sec = WAVE_INTERMISSION_SEC
+    true
 }
 
 priv fn is_horizontal_hull_blocked(
@@ -1352,7 +1364,6 @@ priv fn move_and_collide_enemy(
 priv fn try_rare_melee_attack(
     mut enemy: EnemyEntity,
     horiz_dist: f64,
-    player_eye: hs_sim.math3d.Vec3,
     mut events: EnemyUpdateEvents,
     mut rng: hs_sim.math3d.Prng
 ) -> bool {
@@ -1368,15 +1379,14 @@ priv fn try_rare_melee_attack(
     enemy.melee_cooldown = 6.5 + rng.next_f64() * 4.5
     enemy.attack_cooldown = 0.72
     let dmg = if enemy.class_id == EnemyClassId.Scout { 35.0 } else { 65.0 }
-    events.enemy_fires.push(EnemyFireEvent {
-        class_id: enemy.class_id,
-        slot: EnemyWeaponSlot.Melee,
-        dist_to_player: enemy.pos.distance_to(player_eye),
-    })
+    events.record_shot(enemy, enemy.pos)
     events.player_damage.push(hs_sim.projectiles.PlayerDamageEvent {
         amount: dmg,
         source_pos: enemy.pos,
         attacker_class: enemy.class_id.code(),
+        attacker_id: enemy.id,
+        projectile_id: 0u32,
+        cause: .Melee,
     })
     true
 }
@@ -1386,7 +1396,6 @@ priv fn fire_stock_shotgun(
     muzzle_pos: hs_sim.math3d.Vec3,
     target_pos: hs_sim.math3d.Vec3,
     horiz_dist: f64,
-    player_eye: hs_sim.math3d.Vec3,
     mut projectiles: hs_sim.projectiles.ProjectileWorld,
     mut events: EnemyUpdateEvents,
     mut rng: hs_sim.math3d.Prng
@@ -1410,14 +1419,11 @@ priv fn fire_stock_shotgun(
             base_dmg,
             0.0,
             0,
-            enemy.class_id.code()
+            enemy.class_id.code(),
+            enemy.id
         )
     }
-    events.enemy_fires.push(EnemyFireEvent {
-        class_id: enemy.class_id,
-        slot: EnemyWeaponSlot.Secondary,
-        dist_to_player: muzzle_pos.distance_to(player_eye),
-    })
+    events.record_shot(enemy, muzzle_pos)
 }
 
 priv fn update_heavy_combat(
@@ -1426,14 +1432,13 @@ priv fn update_heavy_combat(
     muzzle_pos: hs_sim.math3d.Vec3,
     target_pos: hs_sim.math3d.Vec3,
     horiz_dist: f64,
-    player_eye: hs_sim.math3d.Vec3,
     boxes: [hs_sim.arena.BoxCollider],
     ramps: [hs_sim.arena.RampCollider],
     mut projectiles: hs_sim.projectiles.ProjectileWorld,
     mut events: EnemyUpdateEvents,
     mut rng: hs_sim.math3d.Prng
 ) {
-    if enemy.heavy_phase == HeavyPhase.Idle && try_rare_melee_attack(mut enemy, horiz_dist, player_eye, mut events, mut rng) {
+    if enemy.heavy_phase == HeavyPhase.Idle && try_rare_melee_attack(mut enemy, horiz_dist, mut events, mut rng) {
         enemy.muzzle_glow_alpha = 0.0
         return
     }
@@ -1482,13 +1487,10 @@ priv fn update_heavy_combat(
                     dmg,
                     0.0,
                     0,
-                    enemy.class_id.code()
+                    enemy.class_id.code(),
+                    enemy.id
                 )
-                events.enemy_fires.push(EnemyFireEvent {
-                    class_id: enemy.class_id,
-                    slot: EnemyWeaponSlot.Primary,
-                    dist_to_player: muzzle_pos.distance_to(player_eye),
-                })
+                events.record_shot(enemy, muzzle_pos)
             } else {
                 enemy.heavy_phase_timer = hs_sim.math3d.min_f64(enemy.heavy_phase_timer, 0.35)
             }
@@ -1509,7 +1511,6 @@ priv fn update_enemy_combat(
     mut enemy: EnemyEntity,
     dt: f64,
     player_feet: hs_sim.math3d.Vec3,
-    player_eye: hs_sim.math3d.Vec3,
     horiz_dist: f64,
     boxes: [hs_sim.arena.BoxCollider],
     ramps: [hs_sim.arena.RampCollider],
@@ -1529,7 +1530,7 @@ priv fn update_enemy_combat(
     }
 
     if enemy.class_id == EnemyClassId.Heavy {
-        update_heavy_combat(mut enemy, dt, muzzle_pos, target_pos, horiz_dist, player_eye, boxes, ramps, mut projectiles, mut events, mut rng)
+        update_heavy_combat(mut enemy, dt, muzzle_pos, target_pos, horiz_dist, boxes, ramps, mut projectiles, mut events, mut rng)
         return
     }
 
@@ -1564,13 +1565,10 @@ priv fn update_enemy_combat(
                 44.0,
                 38.0,
                 0,
-                enemy.class_id.code()
+                enemy.class_id.code(),
+                enemy.id
             )
-            events.enemy_fires.push(EnemyFireEvent {
-                class_id: enemy.class_id,
-                slot: EnemyWeaponSlot.Primary,
-                dist_to_player: muzzle_pos.distance_to(player_eye),
-            })
+            events.record_shot(enemy, muzzle_pos)
             enemy.bomb_shot_cooldown = ROCKET_BOMB_INTERVAL_SEC
             enemy.attack_cooldown = SOLDIER_ROCKET_INTERVAL_SEC
             if enemy.primary_clip <= 0 { enemy.reload_timer = 2.6 }
@@ -1604,13 +1602,10 @@ priv fn update_enemy_combat(
                 40.0,
                 34.0,
                 1,
-                enemy.class_id.code()
+                enemy.class_id.code(),
+                enemy.id
             )
-            events.enemy_fires.push(EnemyFireEvent {
-                class_id: enemy.class_id,
-                slot: EnemyWeaponSlot.Primary,
-                dist_to_player: muzzle_pos.distance_to(player_eye),
-            })
+            events.record_shot(enemy, muzzle_pos)
             enemy.bomb_shot_cooldown = 0.7
             enemy.attack_cooldown = 0.9
             if enemy.primary_clip <= 0 { enemy.reload_timer = 2.4 }
@@ -1621,7 +1616,7 @@ priv fn update_enemy_combat(
     enemy.attack_cooldown = enemy.attack_cooldown - dt
     if enemy.attack_cooldown > 0.0 { return }
 
-    if try_rare_melee_attack(mut enemy, horiz_dist, player_eye, mut events, mut rng) {
+    if try_rare_melee_attack(mut enemy, horiz_dist, mut events, mut rng) {
         return
     }
 
@@ -1655,13 +1650,10 @@ priv fn update_enemy_combat(
                 pistol_dmg,
                 0.0,
                 0,
-                enemy.class_id.code()
+                enemy.class_id.code(),
+                enemy.id
             )
-            events.enemy_fires.push(EnemyFireEvent {
-                class_id: enemy.class_id,
-                slot: EnemyWeaponSlot.Secondary,
-                dist_to_player: muzzle_pos.distance_to(player_eye),
-            })
+            events.record_shot(enemy, muzzle_pos)
             enemy.attack_cooldown = 0.24 + rng.next_f64() * 0.08
             if enemy.reload_timer <= 0.0 && enemy.primary_clip <= 0 { enemy.reload_timer = 1.8 }
         } else {
@@ -1685,14 +1677,11 @@ priv fn update_enemy_combat(
                     base_dmg,
                     0.0,
                     0,
-                    enemy.class_id.code()
+                    enemy.class_id.code(),
+                    enemy.id
                 )
             }
-            events.enemy_fires.push(EnemyFireEvent {
-                class_id: enemy.class_id,
-                slot: EnemyWeaponSlot.Primary,
-                dist_to_player: muzzle_pos.distance_to(player_eye),
-            })
+            events.record_shot(enemy, muzzle_pos)
             enemy.attack_cooldown = 0.92 + rng.next_f64() * 0.3
             if enemy.primary_clip <= 0 { enemy.reload_timer = 2.0 }
         }
@@ -1703,7 +1692,7 @@ priv fn update_enemy_combat(
                 enemy.attack_cooldown = 0.25
                 return
             }
-            fire_stock_shotgun(mut enemy, muzzle_pos, target_pos, horiz_dist, player_eye, mut projectiles, mut events, mut rng)
+            fire_stock_shotgun(mut enemy, muzzle_pos, target_pos, horiz_dist, mut projectiles, mut events, mut rng)
             enemy.attack_cooldown = 0.82 + rng.next_f64() * 0.22
             if enemy.reload_timer <= 0.0 && enemy.primary_clip <= 0 { enemy.reload_timer = 2.4 }
         } else {
@@ -1730,13 +1719,10 @@ priv fn update_enemy_combat(
                 40.0,
                 36.0,
                 0,
-                enemy.class_id.code()
+                enemy.class_id.code(),
+                enemy.id
             )
-            events.enemy_fires.push(EnemyFireEvent {
-                class_id: enemy.class_id,
-                slot: EnemyWeaponSlot.Primary,
-                dist_to_player: muzzle_pos.distance_to(player_eye),
-            })
+            events.record_shot(enemy, muzzle_pos)
             enemy.attack_cooldown = 1.55 + rng.next_f64() * 0.4
             if enemy.primary_clip <= 0 { enemy.reload_timer = 2.6 }
         }
@@ -1758,16 +1744,13 @@ priv fn update_enemy_combat(
                 7.0,
                 0.0,
                 0,
-                enemy.class_id.code()
+                enemy.class_id.code(),
+                enemy.id
             )
-            events.enemy_fires.push(EnemyFireEvent {
-                class_id: enemy.class_id,
-                slot: EnemyWeaponSlot.Primary,
-                dist_to_player: muzzle_pos.distance_to(player_eye),
-            })
+            events.record_shot(enemy, muzzle_pos)
             enemy.attack_cooldown = 0.22
         } else if horiz_dist <= 880.0 {
-            fire_stock_shotgun(mut enemy, muzzle_pos, target_pos, horiz_dist, player_eye, mut projectiles, mut events, mut rng)
+            fire_stock_shotgun(mut enemy, muzzle_pos, target_pos, horiz_dist, mut projectiles, mut events, mut rng)
             enemy.attack_cooldown = 0.88 + rng.next_f64() * 0.25
         } else {
             enemy.attack_cooldown = 0.3
@@ -1806,13 +1789,10 @@ priv fn update_enemy_combat(
                 36.0,
                 36.0,
                 0,
-                enemy.class_id.code()
+                enemy.class_id.code(),
+                enemy.id
             )
-            events.enemy_fires.push(EnemyFireEvent {
-                class_id: enemy.class_id,
-                slot: EnemyWeaponSlot.Secondary,
-                dist_to_player: muzzle_pos.distance_to(player_eye),
-            })
+            events.record_shot(enemy, muzzle_pos)
             enemy.attack_cooldown = 1.2 + rng.next_f64() * 0.35
             if enemy.reload_timer <= 0.0 && enemy.primary_clip <= 0 { enemy.reload_timer = 2.4 }
         } else {
@@ -1843,13 +1823,10 @@ priv fn update_enemy_combat(
                 38.0,
                 34.0,
                 1,
-                enemy.class_id.code()
+                enemy.class_id.code(),
+                enemy.id
             )
-            events.enemy_fires.push(EnemyFireEvent {
-                class_id: enemy.class_id,
-                slot: EnemyWeaponSlot.Primary,
-                dist_to_player: muzzle_pos.distance_to(player_eye),
-            })
+            events.record_shot(enemy, muzzle_pos)
             enemy.attack_cooldown = 1.45 + rng.next_f64() * 0.45
             if enemy.primary_clip <= 0 { enemy.reload_timer = 2.4 }
         }
@@ -1918,11 +1895,6 @@ pub fn EnemyManager.update(
 ) -> EnemyUpdateEvents {
     let clamped_dt = hs_sim.math3d.min_f64(dt, 0.05)
     let events = EnemyUpdateEvents.new()
-
-    if mgr.wave_start_pending {
-        mgr.wave_start_pending = false
-        events.wave_started = .Some(mgr.wave)
-    }
 
     update_wave_director(mut mgr, clamped_dt, player_feet, spawn_points, mut events, mut rng)
 
@@ -2305,8 +2277,8 @@ pub fn EnemyManager.update(
                 enemy.attack_cooldown = SOLDIER_ROCKET_INTERVAL_SEC
                 enemy.jump_cooldown = 5.2 + rng.next_f64() * 3.2
                 let d_player = blast_pos.distance_to(player_eye)
-                events.explosions.push(hs_sim.projectiles.ExplosionTrigger { pos: blast_pos, radius: 121.0, dist_to_player: d_player })
-                events.enemy_fires.push(EnemyFireEvent { class_id: EnemyClassId.Soldier, slot: EnemyWeaponSlot.Primary, dist_to_player: d_player })
+                events.explosions.push(hs_sim.projectiles.ExplosionTrigger { emitter_id: enemy.id, pos: blast_pos, radius: 121.0, dist_to_player: d_player })
+                events.record_shot(enemy, blast_pos)
             }
         } else if enemy.class_id == EnemyClassId.Demoman {
             enemy.jump_cooldown = enemy.jump_cooldown - clamped_dt
@@ -2349,6 +2321,7 @@ pub fn EnemyManager.update(
                     enemy.attack_cooldown = 0.42
                     enemy.jump_cooldown = 6.4 + rng.next_f64() * 3.4
                     events.explosions.push(hs_sim.projectiles.ExplosionTrigger {
+                        emitter_id: enemy.id,
                         pos: blast_pos,
                         radius: 146.0,
                         dist_to_player: blast_pos.distance_to(player_eye),
@@ -2366,11 +2339,7 @@ pub fn EnemyManager.update(
                 enemy.sticky_jump_timer = STICKY_JUMP_ARM_SEC
                 enemy.sticky_scale = 1.0
                 enemy.attack_cooldown = STICKY_JUMP_ARM_SEC + 0.25
-                events.enemy_fires.push(EnemyFireEvent {
-                    class_id: EnemyClassId.Demoman,
-                    slot: EnemyWeaponSlot.Secondary,
-                    dist_to_player: enemy.pos.distance_to(player_eye),
-                })
+                events.record_shot(enemy, enemy.pos)
             }
         }
 
@@ -2450,7 +2419,7 @@ pub fn EnemyManager.update(
         update_feet(mut enemy, h_spd, clamped_dt)
 
         if enemy.class_id != EnemyClassId.Medic {
-            update_enemy_combat(mut enemy, clamped_dt, player_feet, player_eye, hd, boxes, ramps, mut mgr.projectiles, mut events, mut rng)
+            update_enemy_combat(mut enemy, clamped_dt, player_feet, hd, boxes, ramps, mut mgr.projectiles, mut events, mut rng)
         }
         mgr.enemies[i] = enemy
     }
@@ -2472,7 +2441,7 @@ pub fn EnemyManager.update(
             z: player_feet.z,
         }
 
-        if try_rare_melee_attack(mut enemy, hd, player_eye, mut events, mut rng) {
+        if try_rare_melee_attack(mut enemy, hd, mut events, mut rng) {
             enemy.heal_beam_active = false
             enemy.muzzle_glow_alpha = 0.0
             mgr.enemies[i] = enemy
@@ -2543,13 +2512,10 @@ pub fn EnemyManager.update(
                         9.0,
                         0.0,
                         0,
-                        enemy.class_id.code()
+                        enemy.class_id.code(),
+                        enemy.id
                     )
-                    events.enemy_fires.push(EnemyFireEvent {
-                        class_id: EnemyClassId.Medic,
-                        slot: EnemyWeaponSlot.Primary,
-                        dist_to_player: muzzle_pos.distance_to(player_eye),
-                    })
+                    events.record_shot(enemy, muzzle_pos)
                     enemy.attack_cooldown = 0.18
                 } else {
                     enemy.attack_cooldown = 0.25

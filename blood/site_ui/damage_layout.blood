@@ -1,0 +1,87 @@
+namespace hs_site_ui
+
+@derive(Copy, Eq)
+priv struct LabelBounds {
+    x: f64
+    y: f64
+    half_w: f64
+    half_h: f64
+}
+
+@derive(Copy)
+priv struct DamageLabel {
+    source: u64
+    bounds: LabelBounds
+}
+
+priv fn overlaps(a: LabelBounds, b: LabelBounds) -> bool {
+    std.f64.abs(a.x - b.x) < a.half_w + b.half_w &&
+    std.f64.abs(a.y - b.y) < a.half_h + b.half_h
+}
+
+priv fn free_label_space(candidate: LabelBounds, reticle: LabelBounds, placed: [DamageLabel]) -> bool {
+    if overlaps(candidate, reticle) { return false }
+    for i in 0u64..placed.len() {
+        if overlaps(candidate, placed[i].bounds) { return false }
+    }
+    true
+}
+
+priv fn nearest_label_bounds(
+    dn: DamageNumber, width: f64, height: f64, reticle: LabelBounds, placed: [DamageLabel]
+) -> Option<LabelBounds> {
+    let digits = "${dn.amount}".len().to_f64()
+    let half_w = std.f64.ceil(digits * (if dn.crit { 12.5 } else { 10.0 })) + 6.0
+    let half_h: f64 = if dn.crit { 23.0 } else { 19.0 }
+    let left = half_w + 4.0
+    let top = half_h + 4.0
+    if 2.0 * left > width || 2.0 * top > height { return .None }
+    let x = std.f64.round(clamp_f64(dn.x * width, left, width - left))
+    let lift = clamp_f64(dn.age, 0.0, 1.0) * 14.0
+    let y = std.f64.round(clamp_f64(dn.y * height - lift, top, height - top))
+    let side: f64 = if dn.enemy_id % 2u32 == 0u32 { 1.0 } else { -1.0 }
+    let rows = (height / (half_h * 2.0)).to_u64() + 1u64
+    let cols = (width / (half_w * 2.0)).to_u64() + 1u64
+    for ring in 0u64..=rows + cols {
+        for col in 0u64..=ring {
+            let row = ring - col
+            if row > rows || col > cols { continue }
+            let dx = side * col.to_f64() * half_w * 2.0
+            let dy = row.to_f64() * half_h * 2.0
+            for dir in 0u64..4u64 {
+                if (col == 0u64 && dir >= 2u64) || (row == 0u64 && dir % 2u64 == 1u64) { continue }
+                let cx = clamp_f64(x + (if dir < 2u64 { dx } else { -dx }), left, width - left)
+                let cy = clamp_f64(y + (if dir % 2u64 == 0u64 { -dy } else { dy }), top, height - top)
+                let bounds = LabelBounds { x: cx, y: cy, half_w, half_h }
+                if free_label_space(bounds, reticle, placed) { return .Some(bounds) }
+            }
+        }
+    }
+    .None
+}
+
+priv fn layout_damage_numbers(numbers: [DamageNumber], width: f64, height: f64, crosshair_size: f64) -> Vec<DamageLabel> {
+    let placed = Vec.with_capacity<DamageLabel>(numbers.len())
+    if numbers.is_empty() { return placed }
+    let radius = clamp_f64(24.0 * crosshair_size, 28.0, 48.0) + 5.0
+    let reticle = LabelBounds { x: width * 0.5, y: height * 0.5, half_w: radius, half_h: radius }
+    let ordered = Vec.with_capacity<u64>(numbers.len())
+    for i in 0u64..numbers.len() {
+        let dn = numbers[i]
+        if dn.alpha <= 0.0 { continue }
+        let j = ordered.len()
+        ordered.push(i)
+        while j > 0u64 && numbers[ordered[j - 1u64]].id > dn.id {
+            ordered[j] = ordered[j - 1u64]
+            j = j - 1u64
+        }
+        ordered[j] = i
+    }
+    for i in 0u64..ordered.len() {
+        let source = ordered[i]
+        if nearest_label_bounds(numbers[source], width, height, reticle, placed.view_of()) is .Some(bounds) {
+            placed.push(DamageLabel { source, bounds })
+        }
+    }
+    placed
+}
