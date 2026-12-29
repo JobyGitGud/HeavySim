@@ -68,7 +68,7 @@ pub struct MinigunUpdateResult {
     pub volley_1: MinigunVolley
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct MinigunController {
     pub state: MinigunState
     pub spin_progress: f64

@@ -353,8 +353,11 @@ pub struct KillfeedEntry {
     pub timestamp: f64
 }
 
-@derive(Copy)
+@derive(Eq)
 pub struct DamageIndicator {
+    pub tick: u64
+    pub wave: u64
+    pub hit: hs_sim.projectiles.PlayerDamageEvent
     pub id: u32
     pub angle_rad: f64
     pub age: f64
@@ -362,7 +365,7 @@ pub struct DamageIndicator {
     pub intensity: f64
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct WaveCheckpoint {
     pub wave: u64
     pub elapsed_sec: f64
@@ -381,25 +384,29 @@ pub enum AudioEventKind {
     PlayerHurt
     EnemyPain
     EnemyDeath
-    EnemyWeapon
+    EnemyWeapon(hs_sim.enemies.EnemyClassId, hs_sim.enemies.EnemyWeaponSlot)
+    PlayerStep
+    EnemyStep
+    Impact
     Explosion
     WaveStart
     WaveClear
-    MinigunState
+    MinigunState(hs_sim.minigun.MinigunState)
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct AudioEvent {
     pub kind: AudioEventKind
     pub value: f64
-    pub distance: f64
-    pub class_id: hs_sim.enemies.EnemyClassId
-    pub weapon_slot: hs_sim.enemies.EnemyWeaponSlot
-    pub minigun_state: hs_sim.minigun.MinigunState
+    pub emitter_id: u32
+    pub tick: u64
+    pub pos: hs_sim.math3d.Vec3
+    pub listener_distance: f64
     pub wave: u64
 }
 
 pub struct HudState {
+    pub tick: u64
     pub mode: GameModeState
     pub hp: i64
     pub max_hp: i64

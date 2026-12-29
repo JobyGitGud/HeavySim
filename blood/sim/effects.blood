@@ -119,7 +119,7 @@ pub fn DecalSlot.inactive() -> DecalSlot {
     }
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct DamageNumberSlot {
     pub id: u32
     pub enemy_id: u32
@@ -178,6 +178,7 @@ pub fn CombatEffects.reset(mut fx: CombatEffects) {
     fx.decal_cursor = 0u64
     fx.decal_toggle = 0u64
     fx.explosion_cursor = 0u64
+    fx.next_damage_id = 1u32
     fx.damage_numbers.clear()
 }
 
@@ -418,11 +419,7 @@ pub fn CombatEffects.add_damage_number(
     }
 
     if fx.damage_numbers.len() >= MAX_DAMAGE_NUMBERS {
-        let trimmed = Vec.with_capacity<DamageNumberSlot>(MAX_DAMAGE_NUMBERS)
-        for j in 1..fx.damage_numbers.len() {
-            trimmed.push(fx.damage_numbers[j])
-        }
-        fx.damage_numbers = trimmed
+        let _ = fx.damage_numbers.remove(0u64) ?? return
     }
 
     let id = fx.next_damage_id
@@ -481,15 +478,18 @@ pub fn CombatEffects.update(mut fx: CombatEffects, dt: f64) {
             fx.explosions[i].ring_opacity = 0.32 * (1.0 - t)
         }
     }
+}
 
-    let kept_nums = Vec.with_capacity<DamageNumberSlot>(fx.damage_numbers.len())
-    for i in 0..fx.damage_numbers.len() {
+pub fn CombatEffects.advance_damage_numbers(mut fx: CombatEffects, dt: f64) {
+    let kept = 0u64
+    for i in 0u64..fx.damage_numbers.len() {
         let item = fx.damage_numbers[i]
-        item.age = item.age + clamped_dt
-        item.world_pos.y = item.world_pos.y + 28.0 * clamped_dt
+        item.age = item.age + dt
+        item.world_pos.y = item.world_pos.y + 28.0 * dt
         if item.age < item.max_age {
-            kept_nums.push(item)
+            fx.damage_numbers[kept] = item
+            kept = kept + 1u64
         }
     }
-    fx.damage_numbers = kept_nums
+    fx.damage_numbers.truncate(kept)
 }

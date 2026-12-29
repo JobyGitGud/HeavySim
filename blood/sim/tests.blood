@@ -474,7 +474,7 @@ test "enemy classes wave rosters medic overheal aerial launches and projectiles"
         40.0,
         36.0,
         0,
-        1u8
+        1u8, 17u32
     )
     let pevs = hs_sim.projectiles.ProjectileStepEvents.new()
     for _t in 0..40u64 {
@@ -494,7 +494,7 @@ test "enemy classes wave rosters medic overheal aerial launches and projectiles"
         38.0,
         34.0,
         1,
-        3u8
+        3u8, 17u32
     )
     let pipe_evs = hs_sim.projectiles.ProjectileStepEvents.new()
     let bounced = false
@@ -595,20 +595,7 @@ test "200hz determinism across 60hz 120hz and 240hz frame deltas" {
         let _r = hs_sim.step_frame(mut w240, i.to_f64() * (1000.0 / 240.0))
     }
 
-    let delta_ticks_60_120 = if w60.total_ticks > w120.total_ticks {
-        w60.total_ticks - w120.total_ticks
-    } else {
-        w120.total_ticks - w60.total_ticks
-    }
-    assert delta_ticks_60_120 <= 1u64
-    while w60.total_ticks < w120.total_ticks { hs_sim.step_tick(mut w60, hs_sim.tf2.SIM_FIXED_DT) }
-    while w120.total_ticks < w60.total_ticks { hs_sim.step_tick(mut w120, hs_sim.tf2.SIM_FIXED_DT) }
-    while w240.total_ticks < w60.total_ticks { hs_sim.step_tick(mut w240, hs_sim.tf2.SIM_FIXED_DT) }
-    while w60.total_ticks < w240.total_ticks {
-        hs_sim.step_tick(mut w60, hs_sim.tf2.SIM_FIXED_DT)
-        hs_sim.step_tick(mut w120, hs_sim.tf2.SIM_FIXED_DT)
-    }
-
+    assert w60.total_ticks == 400u64
     assert w60.total_ticks == w120.total_ticks
     assert w120.total_ticks == w240.total_ticks
     assert w60.rng.state == w120.rng.state
@@ -727,7 +714,7 @@ test "effects batching medkit respawn heavy spinup pyro flame and gameover" {
 
     fx.add_damage_number(1u32, 9.0, head, false)
     assert fx.damage_numbers.len() == 2u64
-    for _i in 0..10u64 { fx.update(0.1) }
+    for _i in 0..10u64 { fx.advance_damage_numbers(0.1) }
     assert fx.damage_numbers.len() == 0u64
 
     let world = hs_sim.SimWorld.new(2026u64)
@@ -770,7 +757,7 @@ test "effects batching medkit respawn heavy spinup pyro flame and gameover" {
         40.0,
         36.0,
         0,
-        1u8
+        1u8, 17u32
     )
     for _t in 0..20u64 {
         hs_sim.step_tick(mut world, hs_sim.tf2.SIM_FIXED_DT)
@@ -781,4 +768,406 @@ test "effects batching medkit respawn heavy spinup pyro flame and gameover" {
     let c1 = hs_sim.hs_sim_smoke_checksum(12345u64, 100u32)
     let c2 = hs_sim.hs_sim_smoke_checksum(12345u64, 100u32)
     assert c1 == c2
+}
+
+priv fn delayed_explosives(mut world: hs_sim.SimWorld, ticks: u64) {
+    let delay = ticks.to_f64() - 0.5
+    let origin = world.physics.pos.add(hs_sim.math3d.Vec3.new(0.0, 40.0, 0.0))
+    let incoming = origin.add(hs_sim.math3d.Vec3.new(27.5 + delay * 5.0, 0.0, 0.0))
+    let charge = origin.add(hs_sim.math3d.Vec3.new(-32.0, 0.0, 0.0))
+    let base = world.enemies.projectiles.items.len()
+    world.enemies.projectiles.spawn(.Rocket, incoming, hs_sim.math3d.Vec3.new(-1000.0, 0.0, 0.0), 0.0, 146.0, 8.0, 8.0, 0, 1u8, 17u32)
+    world.enemies.projectiles.spawn(.Pipe, charge, hs_sim.math3d.Vec3.zero(), 0.0, 135.0, 8.0, 8.0, 0, 3u8, 17u32)
+    world.enemies.projectiles.items[base + 1u64].max_age = delay * hs_sim.tf2.SIM_FIXED_DT
+    world.enemies.projectiles.spawn(.Sticky, charge, hs_sim.math3d.Vec3.zero(), 0.0, 135.0, 8.0, 8.0, 0, 3u8, 17u32)
+    world.enemies.projectiles.items[base + 2u64].stuck = true
+    world.enemies.projectiles.items[base + 2u64].arm_time = delay * hs_sim.tf2.SIM_FIXED_DT
+}
+
+test "twenty wave clears resolve hits once and retire delayed rockets pipes and stickies" {
+    let world = hs_sim.SimWorld.new(77777u64)
+    hs_sim.start_run(mut world)
+    let dt = hs_sim.tf2.SIM_FIXED_DT
+    for wave in 1u64..=20u64 {
+        assert world.enemies.wave == wave
+        assert world.enemies.wave_phase is .Active
+        world.enemies.spawn_queue.clear()
+        let _id = world.enemies.spawn_enemy(.Scout,
+            hs_sim.arena.SpawnPoint { x: 0.0, y: 32.0, z: -40.0, facing_yaw: 0.0 },
+            mut world.rng
+        )
+        world.enemies.enemies[0u64].hp = 1.0
+        world.enemies.enemies[0u64].attack_cooldown = 1.0
+        let overhealed = wave % 2u64 == 0u64
+        world.hp = if overhealed { 450.0 } else { 245.0 }
+        delayed_explosives(mut world, 1u64)
+        delayed_explosives(mut world, 2u64)
+        delayed_explosives(mut world, 3u64)
+        delayed_explosives(mut world, 39u64)
+        hs_sim.step_tick(mut world, dt)
+        assert approx_eq(world.hp, if overhealed { 427.95 } else { 223.0 }, 1e-6)
+        assert world.damage_indicators.len() == 3u64
+        assert world.enemies.projectiles.items.len() == 9u64
+        assert world.run_wave_checkpoints.len() == wave - 1u64
+
+        world.pitch = -0.2
+        world.minigun.spin_progress = 1.0
+        world.minigun.state = .Firing
+        hs_sim.set_input_mask(mut world, hs_sim.INPUT_FIRE)
+        hs_sim.step_tick(mut world, dt)
+        hs_sim.set_input_mask(mut world, 0u32)
+        assert world.enemies.wave_phase is .Intermission
+        assert world.kills == wave
+        assert world.score == 100i64 * wave.to_i64()
+        assert world.run_wave_checkpoints.len() == wave
+        assert world.run_wave_checkpoints[wave - 1u64].kills == wave
+        assert world.run_wave_checkpoints[wave - 1u64].shots_hit == wave
+        assert approx_eq(world.hp, if overhealed { 427.95 } else { 300.0 }, 1e-6)
+        assert world.enemies.projectiles.items.is_empty()
+        assert world.damage_indicators.len() == 6u64
+        for j in 0u64..6u64 {
+            let ind = world.damage_indicators[j]
+            assert ind.tick == world.total_ticks - 1u64 + j / 3u64
+            assert ind.wave == wave
+            assert ind.hit.attacker_id == 17u32
+            assert ind.hit.projectile_id.to_u64() == 12u64 * (wave - 1u64) + j + 1u64
+            if j % 3u64 == 0u64 {
+                assert ind.hit.cause == hs_sim.projectiles.DamageCause.Direct(.Rocket)
+                assert ind.hit.amount == 8.0
+                assert ind.angle_rad > 0.0
+            } else {
+                let kind = if j % 3u64 == 1u64 { hs_sim.projectiles.ProjectileKind.Pipe } else { hs_sim.projectiles.ProjectileKind.Sticky }
+                assert ind.hit.cause == hs_sim.projectiles.DamageCause.Splash(kind)
+                assert ind.hit.amount == 7.0
+                assert ind.angle_rad < 0.0
+            }
+        }
+        let events = hs_sim.drain_audio_events(mut world)
+        let clears = 0u64
+        let hits = 0u64
+        for i in 0u64..events.len() {
+            if events[i].kind is .PlayerHurt {
+                assert clears == 0u64
+                hits = hits + 1u64
+            }
+            if events[i].kind is .WaveClear {
+                assert events[i].wave == wave
+                clears = clears + 1u64
+            }
+        }
+        assert clears == 1u64 && hits == 6u64
+        let intermission = 0u64
+        while world.enemies.wave_phase is .Intermission && intermission < 900u64 {
+            let hp = world.hp
+            hs_sim.step_tick(mut world, dt)
+            assert approx_eq(world.hp, hs_sim.math3d.max_f64(300.0, hp - 10.0 * dt), 1e-6)
+            assert world.run_wave_checkpoints.len() == wave
+            assert world.score == 100i64 * wave.to_i64()
+            intermission = intermission + 1u64
+        }
+        assert world.enemies.wave == wave + 1u64
+        let tails = hs_sim.drain_audio_events(mut world)
+        for i in 0u64..tails.len() {
+            assert !(tails[i].kind is .PlayerHurt | .Explosion | .WaveClear)
+        }
+    }
+}
+
+test "late ordnance cannot damage a cleared wave" {
+    let world = hs_sim.SimWorld.new(77777u64)
+    hs_sim.start_run(mut world)
+    world.enemies.spawn_queue.clear()
+    world.hp = 263.0
+    world.enemies.projectiles.spawn(.Rocket,
+        hs_sim.math3d.Vec3.new(212.5, 72.0, 120.0), hs_sim.math3d.Vec3.new(-1000.0, 0.0, 0.0),
+        0.0, 146.0, 8.0, 8.0, 0, 1u8, 17u32
+    )
+    hs_sim.step_tick(mut world, hs_sim.tf2.SIM_FIXED_DT)
+    assert world.hp == 300.0
+    for _ in 0u64..40u64 {
+        hs_sim.step_tick(mut world, hs_sim.tf2.SIM_FIXED_DT)
+        assert world.hp == 300.0
+    }
+}
+
+test "a fatal clear tick does not revive or award a checkpoint" {
+    let world = hs_sim.SimWorld.new(77777u64)
+    hs_sim.start_run(mut world)
+    world.enemies.spawn_queue.clear()
+    world.hp = 8.0
+    delayed_explosives(mut world, 1u64)
+    hs_sim.step_tick(mut world, hs_sim.tf2.SIM_FIXED_DT)
+    assert world.mode is .GameOver
+    assert world.hp == 0.0
+    assert world.run_wave_checkpoints.is_empty()
+}
+
+test "one initial wave cue per run" {
+    let world = hs_sim.SimWorld.new(77777u64)
+    hs_sim.start_run(mut world)
+    hs_sim.step_tick(mut world, hs_sim.tf2.SIM_FIXED_DT)
+    let events = hs_sim.drain_audio_events(mut world)
+    let starts = 0u64
+    for i in 0u64..events.len() {
+        if events[i].kind is .WaveStart { starts = starts + 1u64 }
+    }
+    assert starts == 1u64
+}
+
+test "fixed clock accepts whole ticks before and after a 200 ms hitch" {
+    let rates = [30u64, 60u64, 120u64]
+    for k in 0u64..rates.len() {
+        let fps = rates[k]
+        let world = hs_sim.SimWorld.new(77777u64)
+        hs_sim.start_run(mut world)
+        for i in 1u64..=fps {
+            assert hs_sim.step_frame_dt(mut world, 1.0 / fps.to_f64())
+            assert world.total_ticks == i * 200u64 / fps
+        }
+        assert hs_sim.step_frame_dt(mut world, 0.2)
+        assert world.total_ticks == 210u64
+        for i in 1u64..=fps {
+            assert hs_sim.step_frame_dt(mut world, 1.0 / fps.to_f64())
+            assert world.total_ticks == 210u64 + i * 200u64 / fps
+        }
+    }
+}
+
+@derive(Copy)
+priv struct ReplayInput {
+    mask: u32
+    dx: f64
+    dy: f64
+}
+
+priv fn aim_for_wave(world: hs_sim.SimWorld) -> ReplayInput {
+    let tick = world.total_ticks
+    let mask = if tick < 20u64 { 0u32 } else { hs_sim.INPUT_FIRE }
+    if tick < 90u64 { mask = mask | hs_sim.INPUT_FORWARD }
+    if tick == 2u64 { mask = mask | hs_sim.INPUT_JUMP_PRESSED }
+    if tick >= 2u64 && tick < 15u64 { mask = mask | hs_sim.INPUT_JUMP_HELD }
+    if tick >= 120u64 && tick < 160u64 { mask = mask | hs_sim.INPUT_LEFT | hs_sim.INPUT_RIGHT }
+    let eye = world.physics.get_eye_position()
+    let closest = hs_sim.tf2.MINIGUN_MAX_RANGE
+    let yaw = world.yaw
+    let pitch = world.pitch
+    for i in 0u64..world.enemies.enemies.len() {
+        let enemy = world.enemies.enemies[i]
+        if !(enemy.state is .Alive) { continue }
+        let aim = enemy.pos.sub(eye)
+        aim.y = aim.y + enemy.spec.height * 0.62
+        let distance = aim.length()
+        if distance >= closest { continue }
+        if hs_sim.arena.raycast_world(eye, aim.normalize(), distance, world.arena.boxes.view_of(), world.arena.ramps.view_of(), true) is .Some(_) {
+            continue
+        }
+        closest = distance
+        yaw = std.f64.atan2(-aim.x, -aim.z)
+        pitch = std.f64.atan2(aim.y, aim.horiz_length())
+    }
+    let scale = world.settings.sensitivity * hs_sim.math3d.DEG_TO_RAD
+    ReplayInput {
+        mask,
+        dx: std.f64.round(hs_sim.math3d.angle_delta(yaw, world.yaw) / (world.settings.m_yaw * scale)),
+        dy: std.f64.round((world.pitch - pitch) / (hs_sim.tf2.M_PITCH * scale)),
+    }
+}
+
+priv fn accept_input(mut world: hs_sim.SimWorld, sample: ReplayInput) {
+    hs_sim.set_input_mask(mut world, sample.mask)
+    hs_sim.apply_mouse_delta(mut world, sample.dx, sample.dy)
+}
+
+priv fn replay_start() -> hs_sim.SimWorld {
+    let world = hs_sim.SimWorld.new(77777u64)
+    hs_sim.start_run(mut world)
+    world.arena.medkits[0u64].available = false
+    world.arena.medkits[0u64].cooldown_remaining = 1.75
+    world
+}
+
+priv fn record_first_wave() -> Vec<ReplayInput> {
+    let world = replay_start()
+    let tape = Vec.new<ReplayInput>()
+    while world.total_ticks < 6000u64 && world.mode is .Playing {
+        let sample = aim_for_wave(world)
+        tape.push(sample)
+        accept_input(mut world, sample)
+        hs_sim.step_tick(mut world, hs_sim.tf2.SIM_FIXED_DT)
+        if world.total_ticks == 3u64 {
+            assert world.physics.vel.y > 0.0
+            assert !world.jump_pressed_queued
+            assert (world.input_mask & hs_sim.INPUT_JUMP_PRESSED) == 0u32
+        }
+        if world.enemies.wave_phase is .Intermission && world.total_ticks % 20u64 == 10u64 {
+            break
+        }
+    }
+    assert world.kills == hs_sim.enemies.wave_enemy_count(1u64)
+    assert world.run_wave_checkpoints.len() == 1u64
+    assert world.enemies.wave_phase is .Intermission
+    tape
+}
+
+priv fn assert_replay_tick(a: hs_sim.SimWorld, b: hs_sim.SimWorld) {
+    assert a.total_ticks == b.total_ticks
+    assert a.run_duration_sec == b.run_duration_sec && a.mode == b.mode
+    assert a.rng.state == b.rng.state
+    assert a.input_mask == b.input_mask && a.jump_pressed_queued == b.jump_pressed_queued
+    assert a.yaw == b.yaw && a.pitch == b.pitch
+    assert a.physics == b.physics
+    assert a.minigun == b.minigun
+    assert a.hp == b.hp && a.heal_flash == b.heal_flash
+    assert a.kills == b.kills && a.score == b.score && a.total_damage == b.total_damage
+    assert a.killstreak == b.killstreak && a.best_streak == b.best_streak
+    assert a.shots_fired == b.shots_fired && a.shots_hit == b.shots_hit
+    for i in 0u64..a.arena.medkits.len() {
+        assert a.arena.medkits[i].available == b.arena.medkits[i].available
+        assert a.arena.medkits[i].cooldown_remaining == b.arena.medkits[i].cooldown_remaining
+    }
+    assert a.enemies.wave == b.enemies.wave && a.enemies.wave_phase == b.enemies.wave_phase
+    assert a.enemies.wave_intermission_sec == b.enemies.wave_intermission_sec
+    assert a.enemies.spawn_timer == b.enemies.spawn_timer
+    assert a.enemies.spawn_queue.len() == b.enemies.spawn_queue.len()
+    for i in 0u64..a.enemies.spawn_queue.len() {
+        assert a.enemies.spawn_queue[i] == b.enemies.spawn_queue[i]
+    }
+    assert a.enemies.enemies.len() == b.enemies.enemies.len()
+    for i in 0u64..a.enemies.enemies.len() {
+        assert a.enemies.enemies[i] == b.enemies.enemies[i]
+    }
+    assert a.enemies.projectiles.items.len() == b.enemies.projectiles.items.len()
+    for i in 0u64..a.enemies.projectiles.items.len() {
+        assert a.enemies.projectiles.items[i] == b.enemies.projectiles.items[i]
+    }
+    assert a.effects.damage_numbers.len() == b.effects.damage_numbers.len()
+    for i in 0u64..a.effects.damage_numbers.len() {
+        assert a.effects.damage_numbers[i] == b.effects.damage_numbers[i]
+    }
+    assert a.damage_indicators.len() == b.damage_indicators.len()
+    for i in 0u64..a.damage_indicators.len() {
+        assert a.damage_indicators[i] == b.damage_indicators[i]
+    }
+    assert a.audio_events.len() == b.audio_events.len()
+    for i in 0u64..a.audio_events.len() {
+        assert a.audio_events[i] == b.audio_events[i]
+    }
+    assert a.run_wave_checkpoints.len() == b.run_wave_checkpoints.len()
+    for i in 0u64..a.run_wave_checkpoints.len() {
+        assert a.run_wave_checkpoints[i] == b.run_wave_checkpoints[i]
+    }
+}
+
+priv fn compare_wave_replay(tape: [ReplayInput], fps: u64) {
+    let world = replay_start()
+    let reference = replay_start()
+    assert hs_sim.step_frame(mut world, 0.0)
+    let frames = (tape.len() - 10u64) * fps / 200u64
+    for frame in 1u64..=frames + 1u64 {
+        let hitch = frame == fps + 1u64
+        let regular = if frame > fps { frame - 1u64 } else { frame }
+        let now_ms = regular.to_f64() * 1000.0 / fps.to_f64() + (if frame > fps { 200.0 } else { 0.0 })
+        let before = world.total_ticks
+        let rendered = hs_sim.step_frame_with_input(mut world, now_ms) { mut live =>
+            assert_replay_tick(live, reference)
+            live.audio_events.clear()
+            reference.audio_events.clear()
+            let sample = tape[live.total_ticks]
+            accept_input(mut live, sample)
+            accept_input(mut reference, sample)
+            hs_sim.step_tick(mut reference, hs_sim.tf2.SIM_FIXED_DT)
+        }
+        assert rendered
+        assert world.total_ticks == regular * 200u64 / fps + (if frame > fps { 10u64 } else { 0u64 })
+        assert world.total_ticks - before <= hs_sim.tf2.MAX_SIM_TICKS_PER_FRAME
+        if hitch { assert world.total_ticks - before == 10u64 }
+    }
+    assert_replay_tick(world, reference)
+    assert world.total_ticks == tape.len()
+    assert world.run_wave_checkpoints.len() == 1u64
+    assert hs_sim.compute_run_canonical_payload(world, "replay") == hs_sim.compute_run_canonical_payload(reference, "replay")
+}
+
+test "30 60 120 fps replay every accepted tick through a complete wave and a 200 ms hitch" {
+    let tape = record_first_wave()
+    compare_wave_replay(tape.view_of(), 30u64)
+    compare_wave_replay(tape.view_of(), 60u64)
+    compare_wave_replay(tape.view_of(), 120u64)
+}
+
+test "pause resume and restart never spend idle wall time as live ticks" {
+    let world = hs_sim.SimWorld.new(77777u64)
+    hs_sim.start_run(mut world)
+    assert hs_sim.step_frame(mut world, 100.0)
+    assert hs_sim.step_frame(mut world, 120.0)
+    assert world.total_ticks == 4u64
+    hs_sim.pause_game(mut world)
+    hs_sim.resume_game(mut world)
+    assert hs_sim.step_frame(mut world, 30120.0)
+    assert world.total_ticks == 4u64
+    assert hs_sim.step_frame(mut world, 30125.0)
+    assert world.total_ticks == 5u64
+    hs_sim.start_run_with_seed(mut world, 77777u64)
+    assert hs_sim.step_frame(mut world, 50125.0)
+    assert world.total_ticks == 0u64
+    assert world.sim_accumulator == 0.0
+    assert hs_sim.step_frame(mut world, 50130.0)
+    assert world.total_ticks == 1u64
+}
+
+test "the last queued spawn must be defeated before intermission" {
+    let world = hs_sim.SimWorld.new(77777u64)
+    hs_sim.start_run(mut world)
+    world.enemies.spawn_queue.clear()
+    world.enemies.spawn_queue.push(.Soldier)
+    world.enemies.spawn_timer = 0.0
+    hs_sim.step_tick(mut world, hs_sim.tf2.SIM_FIXED_DT)
+    assert world.enemies.get_active_count() == 1u64
+    assert world.enemies.wave_phase is .Active
+    assert world.run_wave_checkpoints.is_empty()
+}
+
+test "damage text ages on accepted ticks and batching preserves event identity" {
+    let world = hs_sim.SimWorld.new(77777u64)
+    hs_sim.start_run(mut world)
+    assert hs_sim.step_frame(mut world, 0.0)
+    let head = hs_sim.math3d.Vec3.new(0.0, 80.0, -100.0)
+    world.effects.add_damage_number(3u32, 91.0, head, true)
+    let id = world.effects.damage_numbers[0u64].id
+    assert hs_sim.step_frame(mut world, 3.0)
+    assert world.total_ticks == 0u64
+    assert world.effects.damage_numbers[0u64].age == 0.0
+    assert hs_sim.step_frame(mut world, 203.0)
+    assert world.total_ticks == 10u64
+    assert approx_eq(world.effects.damage_numbers[0u64].age, 0.05, 1e-10)
+    world.effects.add_damage_number(3u32, 50.0, head, true)
+    world.effects.add_damage_number(4u32, 50.0, head, true)
+    let labels = world.effects.damage_numbers
+    assert labels.len() == 2u64
+    assert labels[0u64].id == id && labels[1u64].id != id
+    assert labels[0u64].amount == 141 && labels[1u64].amount == 50
+    assert labels[0u64].enemy_id == 3u32 && labels[1u64].enemy_id == 4u32
+}
+
+test "fresh sim restart and explicit client seed consume the same random stream" {
+    let sim = hs_sim.SimWorld.new(77777u64)
+    let client = hs_sim.SimWorld.new(91231u64)
+    hs_sim.start_run(mut sim)
+    hs_sim.start_run_with_seed(mut client, 77777u64)
+    assert sim.rng.state == client.rng.state
+    assert sim.enemies.spawn_queue.len() == client.enemies.spawn_queue.len()
+    for i in 0u64..sim.enemies.spawn_queue.len() {
+        assert sim.enemies.spawn_queue[i] == client.enemies.spawn_queue[i]
+    }
+    hs_sim.set_input_mask(mut sim, hs_sim.INPUT_FIRE)
+    for _ in 0u64..220u64 { hs_sim.step_tick(mut sim, hs_sim.tf2.SIM_FIXED_DT) }
+    hs_sim.start_run(mut sim)
+    assert sim.rng.state == client.rng.state
+    assert sim.visual_rng.state == client.visual_rng.state
+    assert sim.total_ticks == 0u64
+    assert sim.enemies.next_enemy_id == client.enemies.next_enemy_id
+    assert sim.audio_events.len() == 1u64
+    for i in 0u64..sim.enemies.spawn_queue.len() {
+        assert sim.enemies.spawn_queue[i] == client.enemies.spawn_queue[i]
+    }
 }
