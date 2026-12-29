@@ -176,6 +176,18 @@ pub fn SceneFrameBuffers.push_rigid_asset(
     }
 }
 
+priv fn boot_shadow(mut fb: SceneFrameBuffers, world: Mat4, boot: Footprint, opacity: f32) {
+    let fade = ease(0.04f32, 3.2f32, boot.clearance)
+    if fade >= 1.0f32 { return }
+    let center = world.transform_point(boot.center)
+    let right = world.transform_point(boot.center.add(boot.right)).sub(center)
+    let forward = world.transform_point(boot.center.add(boot.forward)).sub(center)
+    center.y += 0.48f32
+    let tint = Vec4 { x: 0.045f32, y: 0.033f32, z: 0.028f32, w: opacity * 0.41f32 * (1.0f32 - fade) }
+    write_quad(mut fb.billboard_verts, mut fb.billboard_indices, VFX_SHADOW, center, right, forward,
+        6.2f32 + 2.4f32 * fade, 9.7f32 + 1.6f32 * fade, tint)
+}
+
 pub fn SceneFrameBuffers.push_skinned_asset(
     mut fb: SceneFrameBuffers,
     asset_id: u32,
@@ -184,6 +196,11 @@ pub fn SceneFrameBuffers.push_skinned_asset(
     palette: SkinPalette,
     params: InstanceParams,
 ) {
+    if params.team_tint > 0.5f32 {
+        for boot in palette.footprints {
+            if boot is .Some(contact) { boot_shadow(mut fb, entity_world, contact, params.alpha) }
+        }
+    }
     let skin_offset = fb.skin_bone_count().to_u32()
     for bone_mat in palette.matrices {
         push_mat4(mut fb.skin_mats, bone_mat)

@@ -1,0 +1,190 @@
+namespace hs_pack
+
+@derive(std.Json)
+priv struct BakedArena {
+    asset: std.json.Value
+    @std.Json(rename: "extensionsUsed")
+    used: Vec<str>
+    @std.Json(rename: "extensionsRequired")
+    required: Vec<str>
+    buffers: Vec<std.json.Value>
+    @std.Json(rename: "bufferViews")
+    views: Vec<std.json.Value>
+    accessors: Vec<std.json.Value>
+    meshes: Vec<std.json.Value>
+    nodes: Vec<std.json.Value>
+    scenes: Vec<std.json.Value>
+    scene: u64
+}
+
+priv const RIDGE_HEIGHT: f32 = 524.0f32
+priv const EAVE_HEIGHT: f32 = 374.0f32
+priv const GABLE_RUN: f32 = 420.0f32
+priv const TRIM_HALF_DEPTH: f32 = 6.0f32
+
+priv fn fit_gables(mut mesh: PackedMesh) fails { PackError } {
+    if mesh.vertex_stride_f32 != 10 || mesh.vertex_count > 65535 || mesh.index_count % 3 != 0 {
+        fail PackError.InvalidGlb { reason: "expected indexed two-UV steel triangles" }
+    }
+    let rise = RIDGE_HEIGHT - EAVE_HEIGHT
+    let length = std.f32.hypot(rise, GABLE_RUN)
+    let remap: Vec<Option<u32>> = []
+    let vertices: Vec<f32> = []
+    let indices: Vec<u32> = []
+    let corners = 0u32
+    let v = mesh.vertices.view_of()
+    for i in 0..mesh.vertex_count.to_u64() {
+        let b = i * 10
+        let x = std.f32.abs(v[b])
+        let y = v[b + 1]
+        let z = v[b + 2]
+        let beam = (x == 832.0f32 || x == 880.0f32) && y > 360.0f32
+        let end = std.f32.abs(v[b + 5]) > 0.9f32
+        let ridge = y > 450.0f32
+        if beam && end && ridge {
+            remap.push(.None)
+            continue
+        }
+        let at = vertices.len()
+        remap.push(.Some((at / 10).to_u32()))
+        for j in 0..10u64 { vertices.push(v[b + j]) }
+        if !beam { continue }
+        corners += 1
+        let level = if ridge { RIDGE_HEIGHT } else { EAVE_HEIGHT }
+        let top = if ridge { y > 525.0f32 } else { y > 375.0f32 }
+        vertices[at + 1] = level + if top { TRIM_HALF_DEPTH } else { -TRIM_HALF_DEPTH }
+        vertices[at + 2] = if ridge { 0.0f32 } else if z < 0.0f32 { -GABLE_RUN } else { GABLE_RUN }
+        let along = vertices[at + 2] * length / (128.0f32 * GABLE_RUN)
+        if end {
+            vertices[at + 4] = 0.0f32
+            vertices[at + 5] = if z < 0.0f32 { -1.0f32 } else { 1.0f32 }
+        } else if std.f32.abs(v[b + 3]) > 0.9f32 {
+            vertices[at + 6] = 0.25f32 - v[b + 3] * along
+        } else {
+            let outward = if top { 1.0f32 } else { -1.0f32 }
+            let facing = if v[b + 5] < 0.0f32 { -1.0f32 } else { 1.0f32 }
+            vertices[at + 4] = outward * GABLE_RUN / length
+            vertices[at + 5] = facing * rise / length
+            vertices[at + 7] = 0.25f32 + outward * along
+        }
+    }
+    if corners != 80 { fail PackError.InvalidGlb { reason: "expected four five-face steel rake sections" } }
+    for t in 0..mesh.indices.len() / 3 {
+        let before = indices.len()
+        for j in 0..3u64 {
+            let idx = mesh.indices[t * 3 + j].to_u64()
+            if idx >= remap.len() { fail PackError.InvalidGlb { reason: "steel index outside vertex range" } }
+            if remap[idx] is .Some(mapped) { indices.push(mapped) }
+        }
+        if indices.len() != before && indices.len() != before + 3 {
+            fail PackError.InvalidGlb { reason: "ridge cap shares a face with trim" }
+        }
+    }
+    mesh.vertex_count = (vertices.len() / 10).to_u32()
+    mesh.index_count = indices.len().to_u32()
+    mesh.vertices = move vertices
+    mesh.indices = move indices
+    mesh.bounds_max[1] = RIDGE_HEIGHT + TRIM_HALF_DEPTH
+}
+
+priv fn steel_view(offset: u64, length: u64, target: u64) -> std.json.Value {
+    let view = std.json.object()
+    view.push("buffer", std.json.Value.from_u64(0))
+    view.push("byteOffset", std.json.Value.from_u64(offset))
+    view.push("byteLength", std.json.Value.from_u64(length))
+    if target == 34962 { view.push("byteStride", std.json.Value.from_u64(40)) }
+    view.push("target", std.json.Value.from_u64(target))
+    view.finish()
+}
+
+priv fn extent(bounds: [f32; 3]) -> std.json.Value {
+    let values = std.buf.new<std.json.Value>()
+    for v in bounds { values.push(std.json.Value.from_f64(v.to_f64())) }
+    std.json.Value.List { items: move values }
+}
+
+priv fn steel_accessor(mesh: PackedMesh, view: u64, attribute: u64) -> std.json.Value {
+    let data = std.json.object()
+    let offsets = [0u64, 12, 24, 32]
+    let indexed = attribute == 4
+    data.push("bufferView", std.json.Value.from_u64(view))
+    if !indexed { data.push("byteOffset", std.json.Value.from_u64(offsets[attribute])) }
+    data.push("componentType", std.json.Value.from_u64(if indexed { 5123 } else { 5126 }))
+    data.push("count", std.json.Value.from_u64(if indexed { mesh.index_count.to_u64() } else { mesh.vertex_count.to_u64() }))
+    let kind = if indexed { "SCALAR" } else if attribute < 2 { "VEC3" } else { "VEC2" }
+    data.push("type", std.json.Value.Str { value: kind })
+    if attribute == 0 {
+        data.push("min", extent(mesh.bounds_min))
+        data.push("max", extent(mesh.bounds_max))
+    }
+    data.finish()
+}
+
+priv fn write_rakes(mut doc: BakedArena, mut bin: std.bytes.Bytes, mesh: PackedMesh) fails { NotFound } {
+    let node = mesh.node_idx.to_u64()
+    if node >= doc.nodes.len() || doc.buffers.is_empty() { fail NotFound {} }
+    let mesh_id = doc.nodes[node].get("mesh")?.as_u64() ?? fail NotFound {}
+    if mesh_id >= doc.meshes.len() { fail NotFound {} }
+    let primitive = doc.meshes[mesh_id].get("primitives")?.at(0)?
+    let attributes = primitive.get("attributes")?
+    let base = bin.len()
+    for i in 0..mesh.vertex_count.to_u64() {
+        for j in 0..10u64 {
+            let v = mesh.vertices[i * 10 + j]
+            push_f32_le(mut bin, if j == 7 { 1.0f32 - v } else { v })
+        }
+    }
+    let offset = bin.len()
+    for i in mesh.indices { bin.push_u16_le(i.to_u16()) }
+    let size = bin.len()
+    push_pad4(mut bin)
+    let verts = doc.views.len()
+    doc.views.push(steel_view(base, offset - base, 34962))
+    doc.views.push(steel_view(offset, size - offset, 34963))
+    let buffer = std.json.object()
+    buffer.push("byteLength", std.json.Value.from_u64(bin.len()))
+    doc.buffers[0] = buffer.finish()
+    let names = ["POSITION", "NORMAL", "TEXCOORD_0", "TEXCOORD_1"]
+    for i in 0..5u64 {
+        let value = if i == 4 { primitive.get("indices")? } else { attributes.get(names[i])? }
+        let id = value.as_u64() ?? fail NotFound {}
+        if id >= doc.accessors.len() { fail NotFound {} }
+        doc.accessors[id] = steel_accessor(mesh, if i == 4 { verts + 1 } else { verts }, i)
+    }
+}
+
+priv fn rebuild_gables(source: [u8]) -> Vec<u8> fails { PackError } {
+    let arena = parse_glb(source, "arena_static")?
+    let first = 20 + read_u32_le_glb(source, 12).to_u64()
+    let doc = std.json.decode_bytes<BakedArena>(source[20..first]) ?? fail PackError.InvalidGlb { reason: "expected baked arena" }
+    if first + 8 > source.len() || first + 8 + read_u32_le_glb(source, first).to_u64() != source.len() {
+        fail PackError.InvalidGlb { reason: "expected one arena BIN chunk" }
+    }
+    let bin = std.bytes.Bytes.with_capacity(source.len())
+    let length = if doc.views.len() == 6 {
+        (doc.views[4].get("byteOffset") ?? std.json.Value.Null).as_u64() ?? 0u64
+    } else { source.len() - first - 8 }
+    if (doc.views.len() != 4 && doc.views.len() != 6) || length == 0 || length > source.len() - first - 8 {
+        fail PackError.InvalidGlb { reason: "unexpected arena buffer layout" }
+    }
+    doc.views.truncate(4)
+    bin.push_bytes(source[first + 8..first + 8 + length])
+    let steel = for i in 0..arena.meshes.len() {
+        if arena.nodes[arena.meshes[i].node_idx.to_u64()].name == "static-darkSteel" { break i }
+    } else { fail PackError.InvalidGlb { reason: "arena missing static-darkSteel" } }
+    fit_gables(mut arena.meshes[steel])?
+    try { write_rakes(mut doc, mut bin, arena.meshes[steel])? } catch {
+        NotFound { .. } => fail PackError.InvalidGlb { reason: "steel primitive missing" }
+    }
+    let json = std.json.encode(doc)
+    let padded = (json.len() + 3) / 4 * 4
+    let total = padded + bin.len() + 28
+    let result = std.bytes.Bytes.with_capacity(total)
+    for n in [0x46546C67u32, 2u32, total.to_u32(), padded.to_u32(), 0x4E4F534Au32] { result.push_u32_le(n) }
+    result.push_str(json)
+    for _ in json.len()..padded { result.push_byte(32) }
+    result.push_u32_le(bin.len().to_u32())
+    result.push_u32_le(0x004E4942)
+    result.push_bytes(bin.view_of())
+    std.bytes.Bytes.into_vec(move result)
+}

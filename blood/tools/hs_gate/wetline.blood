@@ -1,0 +1,94 @@
+namespace hs_gate
+
+@derive(std.Json)
+priv struct Probe {
+    fault: str
+    exit_code: u8
+    report: game_gate.Report
+}
+
+@derive(std.Json)
+priv struct Wetline {
+    code: str
+    runs: Vec<Probe>
+}
+
+priv fn walk_tick(
+    mut player: hs_sim.physics.PlayerPhysics, arena: hs_sim.arena.ArenaData, input: hs_sim.physics.PlayerMoveInput,
+) -> hs_sim.physics.PhysicsStepEvents {
+    player.update(
+        hs_sim.tf2.SIM_FIXED_DT, input, 0.0, hs_sim.physics.RevState { is_revved: false, can_jump: true },
+        arena.boxes.view_of(), arena.ramps.view_of(),
+    )
+}
+
+priv fn cross_bays(mut arena: hs_sim.arena.ArenaData, blocked: bool) fails { GateError } {
+    if arena.enemy_spawns.len() < 4 { fail GateError.Rejected { code: "BAYS", detail: "missing spawn" } }
+    for i in 0..4u64 {
+        let spawn = arena.enemy_spawns[i]
+        let header = for b in arena.boxes {
+            if b.tag_id == 40 + i.to_u32() * 5 { break b }
+        } else { fail GateError.Rejected { code: "BAYS", detail: "spawn=$i" } }
+        if blocked && i == 0 {
+            arena.boxes.push(hs_sim.arena.make_box(
+                header.min_x, header.max_x, 0.0, header.min_y, header.min_z, header.max_z, 999,
+            ))
+        }
+        let player = hs_sim.physics.PlayerPhysics.new()
+        player.reset(spawn)
+        let input = hs_sim.physics.PlayerMoveInput.still()
+        input.forward = if spawn.z < 0.0 { -1.0 } else { 1.0 }
+        for _ in 0..180u64 { let _ = walk_tick(mut player, arena, input) }
+        let limit = std.f64.min(std.f64.abs(header.min_z), std.f64.abs(header.max_z)) - hs_sim.tf2.PLAYER_HALF_WIDTH
+        if std.f64.abs(player.pos.z) > limit || !player.is_grounded {
+            fail GateError.Rejected { code: "ROUTE_BLOCKED", detail: "bay=${header.tag_id} z=${player.pos.z} limit=$limit" }
+        }
+    }
+}
+
+priv fn probe(fault: str) -> game_gate.Report fails { GateError } {
+    let app = hs_client.ClientApp.new(SEED.to_u32())
+    app.start_run(SEED.to_u32(), [])
+    let start = app.world.physics.pos
+    app.set_input(if fault == "disabled-input" { 0u32 } else { hs_client.CABI_INPUT_D | hs_client.CABI_INPUT_LMB })
+    for frame in 0..73u64 { let _ = app.step_frame_core(frame.to_f64() * 1000.0 / 60.0) }
+    let travel = mm(app.world.physics.pos.x - start.x)
+    let result = "shots=${app.world.shots_fired} travel_mm=$travel"
+    if travel < 1000 || app.world.shots_fired == 0 {
+        fail GateError.Rejected { code: "NO_INPUT", detail: result }
+    }
+    check_player_camera(fault == "displaced-camera")?
+    cross_bays(mut app.world.arena, fault == "blocked-route")?
+    game_gate.report("OK", "$result subject=visible bays=4")
+}
+
+priv fn run_probe(fault: str, expected: str) -> Probe needs { std.sys.Process } fails { std.sys.IoError, std.json.Bad, GateError } {
+    let output = std.sys.Process.run_status(std.sys.Command {
+        program: std.sys.Process.self_path()?, args: ["probe", fault.clone()], cwd: ".",
+        stdout: .Capture, stderr: .Capture, timeout_ns: 10000000000,
+    })?
+    let .Code { code } = output.status else { fail GateError.Rejected { code: "CHILD", detail: fault.clone() } }
+    let wanted = if expected == "OK" { 0u8 } else { 1u8 }
+    if output.timed_out || code != wanted || !output.stderr.trim().is_empty() {
+        fail GateError.Rejected { code: "EXIT", detail: "$fault expected=$wanted got=$code ${output.stderr}" }
+    }
+    let report = std.json.decode<game_gate.Report>(output.stdout)?
+    if report.code != expected {
+        fail GateError.Rejected { code: "FAULT_MISSED", detail: "$fault expected=$expected got=${report.code}" }
+    }
+    Probe { fault: fault.clone(), exit_code: code, report: move report }
+}
+
+priv fn self_test_faults() -> Wetline needs { std.sys.Process } fails { std.sys.IoError, std.json.Bad, GateError } {
+    let runs: Vec<Probe> = []
+    runs.push(run_probe("clean", "OK")?)
+    for (fault, expected) in [("disabled-input", "NO_INPUT"), ("displaced-camera", "SUBJECT_HIDDEN"), ("blocked-route", "ROUTE_BLOCKED")] {
+        runs.push(run_probe(fault, expected)?)
+        let restored = run_probe("clean", "OK")?
+        if restored.report.detail != runs[0].report.detail {
+            fail GateError.Rejected { code: "RESTORE", detail: fault.clone() }
+        }
+        runs.push(move restored)
+    }
+    Wetline { code: "OK", runs: move runs }
+}

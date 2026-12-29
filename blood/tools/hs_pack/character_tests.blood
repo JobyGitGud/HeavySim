@@ -41,7 +41,7 @@ priv fn check_shoulder_lift(asset: hs_render.HsAsset, evaluator: hs_render.SkelE
     }
 }
 
-priv fn check_runtime_grips(asset: hs_render.HsAsset, class_id: hs_render.EnemyClass, calibrated: bool) {
+priv fn check_runtime_grips(asset: hs_render.HsAsset, class_id: hs_render.EnemyClass) {
     let evaluator = hs_render.SkelEvaluator.new(class_id)
     let input = animation_input()
     let _ = evaluator.evaluate(asset, input)
@@ -50,24 +50,16 @@ priv fn check_runtime_grips(asset: hs_render.HsAsset, class_id: hs_render.EnemyC
     let weapon = asset.find_bone("weapon_R") ?? asset.nodes.len()
     assert trigger < asset.nodes.len() && hand < asset.nodes.len() && weapon < asset.nodes.len()
     let rest = evaluator.reference.actor(asset, weapon)
-    let left = evaluator.reference.actor(asset, hand).relative_to(rest)
     let right = evaluator.reference.actor(asset, trigger).relative_to(rest)
-    let grip: Option<u64> = .None
-    if evaluator.rig is .Some(rig) {
-        grip = rig.grip
-        if calibrated {
-            let stride = hs_render.class_stride_hu(class_id)
-            assert_near_f32(rig.strides[0u64], stride, 0.01f32)
-            assert_near_f32(rig.strides[1u64], stride * 0.845f32, 0.01f32)
-            assert_near_f32(rig.strides[2u64], stride * 0.76f32, 0.01f32)
-            assert_near_f32(rig.strides[3u64], stride * 0.76f32, 0.01f32)
-            assert grip.is_some() && rig.stand_alone.is_none()
-        }
-        if grip.is_some() {
-            assert rig.align == hs_render.Quat.identity()
-            assert asset.joint_count <= 58u32
-        }
-    } else { assert false }
+    let .Some(rig) = evaluator.rig else { assert false; return }
+    let .Some(grip) = rig.grip else { assert false; return }
+    let stride = hs_render.class_stride_hu(class_id)
+    assert_near_f32(rig.strides[0u64], stride, 0.01f32)
+    assert_near_f32(rig.strides[1u64], stride * 0.845f32, 0.01f32)
+    assert_near_f32(rig.strides[2u64], stride * 0.76f32, 0.01f32)
+    assert_near_f32(rig.strides[3u64], stride * 0.76f32, 0.01f32)
+    assert rig.stand_alone.is_none() && rig.align == hs_render.Quat.identity()
+    assert asset.joint_count <= 58u32
     let twist = asset.find_bone("forearm_twist.R") ?? asset.nodes.len()
     let strict = class_id == hs_render.EnemyClass.Soldier || class_id == hs_render.EnemyClass.Pyro || class_id == hs_render.EnemyClass.Demoman
     let max_lift = if strict { 0.24f32 } else { 0.32f32 }
@@ -93,47 +85,48 @@ priv fn check_runtime_grips(asset: hs_render.HsAsset, class_id: hs_render.EnemyC
         if i % 31u64 == 4u64 || i % 31u64 == 8u64 { evaluator.trigger_hit_flinch(0.7f32, -0.71f32, 1.2f32) }
         if i == 174u64 { evaluator.trigger_landing(1.0f32) }
         let palette = evaluator.evaluate(asset, input)
-        if calibrated { check_shoulder_lift(asset, evaluator, max_lift) }
-        if calibrated && class_id == hs_render.EnemyClass.Pyro {
+        check_shoulder_lift(asset, evaluator, max_lift)
+        if class_id == hs_render.EnemyClass.Pyro {
             assert twist < asset.nodes.len()
             let natural = evaluator.reference.actor(asset, trigger).relative_to(evaluator.reference.actor(asset, twist))
             let held = evaluator.pose.actor(asset, trigger).relative_to(evaluator.pose.actor(asset, twist))
             assert std.f32.abs(held.rot.mul(natural.rot.conjugate()).w) > 0.7f32
         }
-        if calibrated && (i == 28u64 || i == 87u64 || i == 164u64 || i == 179u64 || i == 204u64) {
+        if i == 28u64 || i == 87u64 || i == 164u64 || i == 179u64 || i == 204u64 {
             check_deformation(asset.meshes[0u64], palette, max_fold_share)
         }
         assert palette.weapon_socket_world.is_finite()
         let gun = evaluator.pose.actor(asset, weapon)
-        let target = match grip { .Some(j) => evaluator.pose.actor(asset, j), .None => gun.compose(left) }
+        let target = evaluator.pose.actor(asset, grip)
         max_offset = std.f32.max(max_offset, hand_error(evaluator.pose.actor(asset, hand), target))
         max_offset = std.f32.max(max_offset, hand_error(evaluator.pose.actor(asset, trigger), gun.compose(right)))
         for m in palette.matrices {
             assert m.is_finite()
-            if grip.is_some() { assert_near_f32(m.det(), 1.0f32, 0.002f32) }
+            assert_near_f32(m.det(), 1.0f32, 0.002f32)
         }
         for gear in evaluator.gear {
             max_swing = std.f32.max(max_swing, std.f32.abs(gear.pitch.value))
         }
     }
     assert max_offset < 0.005f32
-    if calibrated { assert max_swing > 0.05f32 && max_swing <= 0.31f32 }
+    assert max_swing > 0.05f32 && max_swing <= 0.31f32
 }
 
-priv fn check_runtime_layers(asset: hs_render.HsAsset, class_id: hs_render.EnemyClass) {
+priv fn check_runtime_layers(asset: hs_render.HsAsset, class_id: hs_render.EnemyClass, hz: u64) {
     let input = animation_input()
+    input.dt = 1.0f32 / hz.to_f32()
     input.horiz_speed = hs_render.class_stride_hu(class_id)
     input.local_move_z = 1.0f32
     input.state = hs_render.AnimBaseState.Run
     let normal = hs_render.SkelEvaluator.new(class_id)
-    for i in 0u64..60u64 {
-        input.world_position.z = i.to_f32() * input.horiz_speed / 60.0f32
+    for i in 0u64..hz {
+        input.world_position.z = (i + 1).to_f32() * input.horiz_speed / hz.to_f32()
         let _ = normal.evaluate(asset, input)
     }
     assert std.f32.min(normal.loco_phase, 1.0f32 - normal.loco_phase) < 0.0001f32
     let firing = normal.clone()
     let kicked = 0.0f32
-    for i in 0u64..15u64 {
+    for i in 0u64..hz / 4 {
         input.world_position.z = input.world_position.z + input.horiz_speed * input.dt
         let a = normal.evaluate(asset, input)
         let b = firing.evaluate(asset, hs_render.SkelAnimInput { fire_kick: if i == 0u64 { 1.0f32 } else { 0.0f32 }, ..input })
@@ -155,9 +148,11 @@ priv fn check_runtime_layers(asset: hs_render.HsAsset, class_id: hs_render.Enemy
     let ankle = asset.find_bone("foot.L") ?? asset.nodes.len()
     let hip = asset.find_bone("pelvis") ?? asset.nodes.len()
     let dip = 0.0f32
-    for _ in 0u64..30u64 {
-        let _ = standing.evaluate(asset, animation_input())
-        let _ = landed.evaluate(asset, animation_input())
+    let idle = animation_input()
+    idle.dt = input.dt
+    for _ in 0u64..hz / 2 {
+        let _ = standing.evaluate(asset, idle)
+        let _ = landed.evaluate(asset, idle)
         let offset = standing.pose.actor(asset, ankle).pos.sub(landed.pose.actor(asset, ankle).pos)
         assert offset.len() < 0.002f32
         dip = std.f32.max(dip, standing.pose.actor(asset, hip).pos.y - landed.pose.actor(asset, hip).pos.y)
@@ -210,7 +205,37 @@ priv fn check_deformation(mesh: hs_render.HsMesh, palette: hs_render.SkinPalette
     assert folded.to_f32() <= tris.to_f32() * max_fold_share
 }
 
-priv fn check_ground_contact(asset: hs_render.HsAsset, cls: hs_render.EnemyClass, hz: u64, heading: f32, speed: f32, ground: hs_render.GroundPlane) {
+priv struct PhaseSample {
+    phase: f32
+    bones: Vec<hs_render.Mat4>
+}
+
+priv fn compare_sample(mut reference: Vec<PhaseSample>, player: hs_render.SkelEvaluator, hz: u64, frame: u64) {
+    let .Some(rig) = player.rig else { assert false; return }
+    let bones = rig.worlds.matrices.view_of()
+    if hz == 120 {
+        reference.push(PhaseSample { phase: player.loco_phase, bones: rig.worlds.matrices.clone() })
+        return
+    }
+    let index = frame * 120 / hz - 1
+    let phase = std.f32.abs(reference[index].phase - player.loco_phase)
+    assert std.f32.min(phase, 1.0f32 - phase) < 2e-5f32
+    assert bones.len() == reference[index].bones.len()
+    for j in 0..bones.len() {
+        let actual = bones[j]
+        let expected = reference[index].bones[j]
+        for k in 0..3u64 {
+            let basis = k * 4
+            assert read_xyz(actual.m, basis).sub(read_xyz(expected.m, basis)).len() < 0.002f32
+        }
+        assert read_xyz(actual.m, 12).sub(read_xyz(expected.m, 12)).len() < 0.02f32
+    }
+}
+
+priv fn check_ground_contact(
+    asset: hs_render.HsAsset, cls: hs_render.EnemyClass, hz: u64, heading: f32, speed: f32,
+    ground: hs_render.GroundPlane, mut reference: Vec<PhaseSample>,
+) {
     let input = animation_input()
     input.state = hs_render.AnimBaseState.Run
     input.dt = 1.0f32 / hz.to_f32()
@@ -218,7 +243,7 @@ priv fn check_ground_contact(asset: hs_render.HsAsset, cls: hs_render.EnemyClass
     input.local_move_x = std.f32.sin(heading)
     input.local_move_z = std.f32.cos(heading)
     input.horiz_speed = speed
-    let step = hs_render.Vec3.new(input.local_move_x, 0.0f32, input.local_move_z).scale(speed * input.dt)
+    let step = hs_render.Vec3.new(input.local_move_x, 0.0f32, input.local_move_z).scale(speed)
     step.y = ground.height_at(step)
     let player = hs_render.SkelEvaluator.new(cls)
     let mesh = asset.meshes[0u64]
@@ -235,18 +260,20 @@ priv fn check_ground_contact(asset: hs_render.HsAsset, cls: hs_render.EnemyClass
     let up = hs_render.Vec3.new(0.0f32, 1.0f32, 0.0f32)
     for i in 0u64..hz + turn_frames {
         if i < hz {
-            input.world_position = input.world_position.add(step)
+            input.world_position = step.scale((i + 1).to_f32() / hz.to_f32())
         } else {
             input.state = hs_render.AnimBaseState.Idle
             input.horiz_speed = 0.0f32
             input.local_move_x = 0.0f32
             input.local_move_z = 0.0f32
-            input.feet_yaw = input.feet_yaw + turn_rate * input.dt
+            input.feet_yaw = turn_rate * (i + 1 - hz).to_f32() / hz.to_f32()
         }
         let turn = hs_render.Quat.from_axis_angle(up, input.feet_yaw)
         let palette = player.evaluate(asset, input)
+        compare_sample(mut reference, player, hz, i + 1)
         let strict = cls == hs_render.EnemyClass.Soldier || cls == hs_render.EnemyClass.Pyro || cls == hs_render.EnemyClass.Demoman
-        if std.f32.abs(ground.slope_z) > 0.4f32 && (i == 18u64 || i == 42u64) {
+        let steep = std.f32.max(std.f32.abs(ground.slope_z), std.f32.abs(ground.slope_x)) > 0.4f32
+        if steep {
             check_deformation(mesh, palette, if strict { 0.0f32 } else { 0.002f32 })
         }
         let low = 100.0f32
@@ -332,24 +359,110 @@ priv fn check_runtime_deaths(asset: hs_render.HsAsset, cls: hs_render.EnemyClass
     }
 }
 
-priv fn check_character_playback(cls: hs_render.EnemyClass, asset: hs_render.HsAsset) {
-    let calibrated = true
-    check_runtime_grips(asset, cls, calibrated)
-    if calibrated {
-        check_runtime_layers(asset, cls)
-        check_runtime_deaths(asset, cls)
-        let flat = hs_render.GroundPlane.flat()
-        check_ground_contact(asset, cls, 30u64, 0.0f32, 266.0f32, flat)
-        check_ground_contact(asset, cls, 60u64, std.f32.PI * 0.25f32, 153.0f32, flat)
-        check_ground_contact(asset, cls, 60u64, std.f32.PI * -0.75f32, 57.0f32, flat)
-        check_ground_contact(asset, cls, 120u64, std.f32.PI, 244.0f32, flat)
-        let incline = hs_render.GroundPlane.from_normal(hs_render.Vec3.new(0.0f32, 1.0f32, -0.25f32).normalize())
-        check_ground_contact(asset, cls, 60u64, 0.0f32, 230.0f32, incline)
-        check_ground_contact(asset, cls, 60u64, std.f32.PI, 183.0f32, incline)
-        check_ground_contact(asset, cls, 60u64, std.f32.PI * 0.48f32, 157.0f32, incline)
-        let steep = hs_render.GroundPlane.from_normal(hs_render.Vec3.new(0.0f32, 240.0f32, -112.0f32).normalize())
-        check_ground_contact(asset, cls, 60u64, std.f32.PI * -0.5f32, 160.0f32, steep)
-        check_ground_contact(asset, cls, 60u64, std.f32.PI, 158.0f32, steep)
-        check_ground_contact(asset, cls, 60u64, 0.0f32, 160.0f32, steep)
+priv fn crossed_stride(asset: hs_render.HsAsset, cls: hs_render.EnemyClass, heading: f32, speed: f32, ground: hs_render.GroundPlane) {
+    let reference: Vec<PhaseSample> = []
+    for hz in [120u64, 60u64, 30u64] {
+        check_ground_contact(asset, cls, hz, heading, speed, ground, mut reference)
     }
+}
+
+priv fn crossed_combat(asset: hs_render.HsAsset, cls: hs_render.EnemyClass, hit: hs_render.Vec3, launch: bool) {
+    let reference: Vec<PhaseSample> = []
+    for hz in [120u64, 60u64, 30u64] {
+        let actor = hs_render.SkelEvaluator.new(cls)
+        let input = animation_input()
+        input.dt = 1.0f32 / hz.to_f32()
+        let firing = false
+        let flinched = false
+        let aimed = false
+        for i in 0..hz * 2 {
+            let frame = i * 30 / hz
+            let time = (i + 1).to_f32() / hz.to_f32()
+            let air = frame >= 14 && frame < 24
+            input.state = if frame >= 30 { .Death } else if air { .JumpTuck } else { .Run }
+            input.local_move_x = 1.0f32
+            input.horiz_speed = 190.0f32
+            input.world_position.x = 190.0f32 * std.f32.min(time, 1.0f32)
+            input.vertical_speed = if air { if frame < 19 { 180.0f32 } else { -160.0f32 } } else { 0.0f32 }
+            input.aim_pitch = if frame < 15 { 0.57f32 } else { -0.34f32 }
+            input.aim_yaw_delta = if frame < 18 { -0.84f32 } else { 0.77f32 }
+            input.fire_kick = if frame == 3 || frame == 16 || frame == 27 { 1.0f32 } else { 0.0f32 }
+            if i == hz / 5 { actor.trigger_hit_flinch(0.7f32, -0.71f32, 1.2f32) }
+            if i == hz * 4 / 5 { actor.trigger_landing(1.0f32) }
+            if i == hz { actor.trigger_death(hit.x, hit.z, launch) }
+            input.death_progress = std.f32.max(0.0f32, time - 1.0f32)
+            let palette = actor.evaluate(asset, input)
+            assert palette.weapon_socket_world.is_finite()
+            compare_sample(mut reference, actor, hz, i + 1)
+            if actor.recoil_strength > 0.9f32 { firing = true }
+            if std.f32.abs(actor.flinch_pitch.value) > 0.05f32 { flinched = true }
+            if actor.smoothed_aim_yaw > 0.7f32 && actor.smoothed_aim_pitch < -0.28f32 { aimed = true }
+        }
+        assert firing && flinched && aimed && actor.death_started
+        assert actor.death_variant == hs_render.select_death_variant(hit.x, hit.z, launch)
+        if cls == hs_render.EnemyClass.Heavy { assert actor.prop_spin_angle > 2.5f32 }
+    }
+}
+
+priv fn check_character_playback(stem: str) needs { std.sys.Fs } fails { std.sys.IoError, PackError, hs_render.HsbinError } {
+    let bytes = std.sys.Fs.read(std.path.join(shipped_models()?, "$stem.glb"))?
+    let packed = encode_hsbin(parse_glb(bytes.view_of(), stem)?)
+    let asset = hs_render.parse_hsbin(packed.view_of())?
+    let .Some(cls) = character_class(stem) else { assert false; return }
+    assert asset.joint_count <= 58 && asset.clips.len() == 14
+    assert asset.find_bone("weapon_R").is_some() && asset.find_bone("prop.grip").is_some()
+    if cls == hs_render.EnemyClass.Heavy { assert asset.find_bone("prop.spin").is_some() }
+    for clip in ["idle", "run_fwd", "run_back", "run_left", "run_right", "run", "jump_tuck", "fire_recoil",
+                 "death_front", "death_back", "death_left", "death_right", "death_launch", "death"] {
+        assert asset.find_clip_index(clip).is_some()
+    }
+    check_runtime_grips(asset, cls)
+    for hz in [30u64, 60, 120] { check_runtime_layers(asset, cls, hz) }
+    check_runtime_deaths(asset, cls)
+    let flat = hs_render.GroundPlane.flat()
+    crossed_stride(asset, cls, 0.0f32, 266.0f32, flat)
+    crossed_stride(asset, cls, std.f32.PI * 0.25f32, 153.0f32, flat)
+    crossed_stride(asset, cls, std.f32.PI * -0.75f32, 57.0f32, flat)
+    crossed_stride(asset, cls, std.f32.PI, 244.0f32, flat)
+    let incline = hs_render.GroundPlane.from_normal(hs_render.Vec3.new(0.0f32, 1.0f32, -0.25f32).normalize())
+    crossed_stride(asset, cls, 0.0f32, 230.0f32, incline)
+    crossed_stride(asset, cls, std.f32.PI, 183.0f32, incline)
+    crossed_stride(asset, cls, std.f32.PI * 0.48f32, 157.0f32, incline)
+    let steep = hs_render.GroundPlane.from_normal(hs_render.Vec3.new(0.0f32, 240.0f32, -112.0f32).normalize())
+    crossed_stride(asset, cls, std.f32.PI * -0.5f32, 160.0f32, steep)
+    for sign in [-1.0f32, 1.0f32] {
+        let slope = hs_render.GroundPlane { slope_x: 0.0f32, slope_z: steep.slope_z * sign }
+        let lateral = hs_render.GroundPlane { slope_x: slope.slope_z, slope_z: 0.0f32 }
+        crossed_stride(asset, cls, std.f32.PI, 158.0f32, slope)
+        crossed_stride(asset, cls, 0.0f32, 160.0f32, slope)
+        crossed_stride(asset, cls, std.f32.PI * 0.5f32, 160.0f32, lateral)
+        crossed_stride(asset, cls, -std.f32.PI * 0.5f32, 160.0f32, lateral)
+        crossed_combat(asset, cls, hs_render.Vec3.new(sign, 0.0f32, 0.0f32), false)
+        crossed_combat(asset, cls, hs_render.Vec3.new(0.0f32, 0.0f32, sign), false)
+    }
+    crossed_combat(asset, cls, hs_render.Vec3.new(0.0f32, 0.0f32, -1.0f32), true)
+}
+
+test "Heavy matched contact and combat at 30 60 120 fps" {
+    provide { std.sys.Host } { check_character_playback("heavy")? }
+}
+
+test "Scout matched contact and combat at 30 60 120 fps" {
+    provide { std.sys.Host } { check_character_playback("scout")? }
+}
+
+test "Soldier matched contact and combat at 30 60 120 fps" {
+    provide { std.sys.Host } { check_character_playback("rocket_trooper")? }
+}
+
+test "Pyro matched contact and combat at 30 60 120 fps" {
+    provide { std.sys.Host } { check_character_playback("pyro")? }
+}
+
+test "Demoman matched contact and combat at 30 60 120 fps" {
+    provide { std.sys.Host } { check_character_playback("demoman")? }
+}
+
+test "Medic matched contact and combat at 30 60 120 fps" {
+    provide { std.sys.Host } { check_character_playback("medic")? }
 }

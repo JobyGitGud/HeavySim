@@ -1,0 +1,129 @@
+namespace hs_gate
+
+priv const SLOTS: [str; 20] = [
+    "arena_static", "heavy_ammo_crate_v2", "field_med_cabinet", "minigun_pov",
+    "scout", "rocket_trooper", "pyro", "demoman", "heavy", "medic",
+    "scattergun", "rocket_launcher", "flamethrower", "grenade_launcher", "minigun", "medigun",
+    "medkit_3d", "shell_3d", "bullet_decal_a", "bullet_decal_b",
+]
+
+priv const CLASSES: [hs_sim.enemies.EnemyClassId; 6] = [
+    .Scout, .Soldier, .Pyro, .Demoman, .Heavy, .Medic,
+]
+
+priv fn check_actor(asset: hs_render.HsAsset, slot: u64) fails { GateError } {
+    if asset.joint_count < 40 || asset.joint_count > 58 || asset.clips.len() != 14 ||
+        asset.find_bone("weapon_R").is_none() || asset.find_bone("prop.grip").is_none() ||
+        (CLASSES[slot - 4] == hs_sim.enemies.EnemyClassId.Heavy && asset.find_bone("prop.spin").is_none()) {
+        fail GateError.Rejected { code: "RIG", detail: SLOTS[slot].clone() }
+    }
+    for clip in ["idle", "run_fwd", "run_back", "run_left", "run_right", "run", "jump_tuck", "fire_recoil",
+                 "death_front", "death_back", "death_left", "death_right", "death_launch", "death"] {
+        if asset.find_clip_index(clip).is_none() { fail GateError.Rejected { code: "CLIP_MISSING", detail: "${SLOTS[slot]} $clip" } }
+    }
+    for m in asset.materials {
+        if m.mr_tex >= 0 && (m.flags & hs_render.MAT_FLAG_HAS_ORM_AO) == 0 {
+            fail GateError.Rejected { code: "ORM", detail: SLOTS[slot].clone() }
+        }
+    }
+    for mesh in asset.meshes {
+        if mesh.vertex_stride_f32 != 16 || mesh.vertex_count == 0 {
+            fail GateError.Rejected { code: "SKIN", detail: SLOTS[slot].clone() }
+        }
+        for i in 0..mesh.vertex_count.to_u64() {
+            let total = 0.0f32
+            for j in 0..4u64 {
+                let bone = mesh.vertices[i * 16 + 8 + j]
+                let weight = mesh.vertices[i * 16 + 12 + j]
+                if weight < 0.0f32 || bone < 0.0f32 || bone >= asset.joint_count.to_f32() || std.f32.floor(bone) != bone {
+                    fail GateError.Rejected { code: "WEIGHTS", detail: "${SLOTS[slot]} vertex=$i" }
+                }
+                total += weight
+            }
+            if std.f32.abs(total - 1.0f32) > 0.001f32 {
+                fail GateError.Rejected { code: "WEIGHTS", detail: "${SLOTS[slot]} vertex=$i total=$total" }
+            }
+        }
+    }
+}
+
+priv fn check_geometry(asset: hs_render.HsAsset, name: str) fails { GateError } {
+    for mesh in asset.meshes {
+        if mesh.material_idx.to_u64() >= asset.materials.len() || mesh.node_idx.to_u64() >= asset.nodes.len() ||
+            mesh.indices.is_empty() || mesh.indices.len() % 3 != 0 {
+            fail GateError.Rejected { code: "MESH", detail: name.clone() }
+        }
+        for idx in mesh.indices {
+            if idx >= mesh.vertex_count { fail GateError.Rejected { code: "INDEX", detail: name.clone() } }
+        }
+        for f in mesh.vertices {
+            if !std.f32.is_finite(f) { fail GateError.Rejected { code: "NONFINITE", detail: name.clone() } }
+        }
+    }
+}
+
+priv fn load_pack(dir: str) -> hs_client.ClientApp needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, GateError } {
+    let data = std.sys.Fs.read(std.path.join(dir, "pack_manifest.json"))?
+    let manifest = std.json.decode_bytes<hs_pack.PackManifest>(data.view_of())?
+    if hs_client.ASSET_SLOT_COUNT != SLOTS.len() || manifest.version != 1 || manifest.asset_count != SLOTS.len() || manifest.assets.len() != SLOTS.len() {
+        fail GateError.Rejected { code: "SLOTS", detail: "expected all 20 slots" }
+    }
+    let app = hs_client.ClientApp.new(SEED.to_u32())
+    for slot in 0..SLOTS.len() {
+        let name = SLOTS[slot]
+        let index = for i in 0..manifest.assets.len() {
+            if manifest.assets[i].name == name { break i }
+        } else { fail GateError.Rejected { code: "SLOT", detail: name.clone() } }
+        let entry = manifest.assets[index]
+        if entry.hsbin != "$name.hsbin" { fail GateError.Rejected { code: "PATH", detail: name.clone() } }
+        let bytes = std.sys.Fs.read(std.path.join(dir, entry.hsbin))?
+        if app.load_asset(slot.to_u32(), bytes.view_of()) <= 0 {
+            fail GateError.Rejected { code: "HSBIN", detail: name.clone() }
+        }
+        let .Some(asset) = app.assets[slot] else { fail GateError.Rejected { code: "SLOT", detail: name.clone() } }
+        if bytes.len() != entry.bytes || asset.meshes.is_empty() || asset.meshes.len() != entry.meshes.to_u64() ||
+            asset.materials.len() != entry.materials.to_u64() || asset.textures.len() != entry.textures.to_u64() ||
+            asset.nodes.len() != entry.nodes.to_u64() || asset.joint_count != entry.joints ||
+            asset.clips.len() != entry.clips.to_u64() || asset.flags != entry.flags || asset.textures != entry.texture_paths {
+            fail GateError.Rejected { code: "MANIFEST", detail: name.clone() }
+        }
+        check_geometry(asset, name)?
+        if slot >= 4 && slot < 10 { check_actor(asset, slot)? }
+        if slot == 3 && (asset.find_heat_tip_material().is_none() || asset.find_barrel_cluster_node().is_none()) {
+            fail GateError.Rejected { code: "BARREL", detail: name.clone() }
+        }
+        for path in asset.textures {
+            let file = texture_file(dir, path)
+            if !std.sys.Fs.exists(file)? || std.sys.Fs.stat(file)?.len == 0 {
+                fail GateError.Rejected { code: "TEXTURE", detail: path.clone() }
+            }
+        }
+    }
+    app
+}
+
+priv fn xyz(v: [f32], start: u64) -> hs_render.Vec3 {
+    hs_render.Vec3.new(v[start], v[start + 1], v[start + 2])
+}
+
+priv fn point(mesh: hs_render.HsMesh, index: u32) -> hs_render.Vec3 {
+    xyz(mesh.vertices.view_of(), index.to_u64() * mesh.vertex_stride_f32.to_u64())
+}
+
+priv fn skinned(v: [f32], start: u64, palette: [hs_render.Mat4]) -> hs_render.Vec3 {
+    let rest = xyz(v, start)
+    let pos = hs_render.Vec3.zero()
+    for j in 0..4u64 {
+        let weight = v[start + 12 + j]
+        if weight > 0.0f32 {
+            let joint = v[start + 8 + j].to_u64()
+            pos = pos.add(palette[joint].transform_point(rest).scale(weight))
+        }
+    }
+    pos
+}
+
+priv fn texture_file(dir: str, path: str) -> str {
+    if std.text.starts_with(path, "assets/") { return std.path.join(dir, path) }
+    std.path.join(std.path.join(dir, ".."), std.text.strip_prefix(path, "/") ?? path.clone())
+}

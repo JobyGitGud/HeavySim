@@ -1,0 +1,211 @@
+namespace hs_gate
+
+@derive(std.Json)
+priv struct Timing {
+    warmup_frames: u64
+    first_frame_us: u64
+    peak: Workload
+    min_draws: u64
+    max_draws: u64
+    bones: u64
+    worst_us: u64
+    scheduler: Option<Scheduling>
+    heal_frames: u64
+    peak_heat_permille: i64
+    cooled_permille: i64
+    capture: game_gate.Capture
+    result: game_gate.Report
+}
+
+@derive(std.Json, Copy)
+priv struct Scheduling {
+    running_ns: u64
+    queued_ns: u64
+}
+
+priv fn scheduling() -> Option<Scheduling> needs { std.sys.Fs } fails { std.sys.IoError, GateError } {
+    let path = "/proc/self/schedstat"
+    if !std.sys.Fs.exists(path)? { return .None }
+    let data = std.sys.Fs.read(path)?
+    let fields = std.text.from_utf8_lossy(data.view_of()).trim().split(" ")
+    if fields.len() < 2 { fail GateError.Rejected { code: "SCHEDSTAT", detail: path } }
+    let cpu = std.num.parse_u64(fields[0]) ?? fail GateError.Rejected { code: "SCHEDSTAT", detail: "cpu" }
+    let wait = std.num.parse_u64(fields[1]) ?? fail GateError.Rejected { code: "SCHEDSTAT", detail: "queue" }
+    .Some(Scheduling { running_ns: cpu, queued_ns: wait })
+}
+
+priv fn processor() -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, GateError } {
+    if !std.sys.Fs.exists("/proc/cpuinfo")? {
+        return std.sys.Env.var_non_empty("HS_GATE_HARDWARE") ?? fail GateError.Rejected { code: "HARDWARE", detail: "set HS_GATE_HARDWARE" }
+    }
+    let bytes = std.sys.Fs.read("/proc/cpuinfo")?
+    let info = std.text.from_utf8_lossy(bytes.view_of())
+    for line in info.lines() {
+        let pair = std.text.split_once(line, ":") ?? continue
+        if pair.before.trim() == "model name" { return pair.after.trim() }
+    }
+    std.sys.Env.var_non_empty("HS_GATE_HARDWARE") ?? fail GateError.Rejected { code: "HARDWARE", detail: "no processor model" }
+}
+
+priv fn combat_scene(mut app: hs_client.ClientApp) {
+    app.world = hs_sim.SimWorld.new(SEED)
+    app.prev_step_ms = .None
+    app.start_run(SEED.to_u32(), [])
+    app.set_viewport(1920, 1080)
+    spawn_squad(mut app.world)
+    app.set_input(hs_client.CABI_INPUT_LMB)
+}
+
+@derive(std.Json, Copy)
+priv struct Workload {
+    scene_draws: u64
+    triangles: u64
+    buffer_bytes: u64
+    skin_bytes: u64
+    effect_bytes: u64
+}
+
+priv fn empty_workload() -> Workload {
+    Workload { scene_draws: 0, triangles: 0, buffer_bytes: 0, skin_bytes: 0, effect_bytes: 0 }
+}
+
+priv fn command_triangles(
+    fb: hs_render.SceneFrameBuffers, assets: [Option<hs_render.HsAsset>], start: u64,
+) -> u64 fails { GateError } {
+    let slot = fb.draw_cmds[start].to_u64()
+    let mesh = fb.draw_cmds[start + 1].to_u64()
+    let first = fb.draw_cmds[start + 3].to_u64()
+    let count = fb.draw_cmds[start + 4].to_u64()
+    let skin = fb.draw_cmds[start + 5].to_u64()
+    if slot >= assets.len() || count == 0 || first + count > fb.instance_count() ||
+        (first + count) * hs_render.INSTANCE_PARAM_STRIDE_F32 > fb.instance_params.len() {
+        fail GateError.Rejected { code: "DRAW_RANGE", detail: "slot=$slot first=$first count=$count" }
+    }
+    let .Some(asset) = assets[slot] else { fail GateError.Rejected { code: "DRAW_SLOT", detail: "$slot" } }
+    if mesh >= asset.meshes.len() || asset.meshes[mesh].material_idx != fb.draw_cmds[start + 2] {
+        fail GateError.Rejected { code: "DRAW_MESH", detail: "slot=$slot mesh=$mesh" }
+    }
+    if (fb.draw_cmds[start + 6] & hs_render.DRAW_FLAG_SKINNED) != 0 && skin + asset.joint_count.to_u64() > fb.skin_bone_count() {
+        fail GateError.Rejected { code: "DRAW_SKIN", detail: "slot=$slot skin=$skin" }
+    }
+    asset.meshes[mesh].indices.len() / 3 * count
+}
+
+priv fn check_draws(fb: hs_render.SceneFrameBuffers, assets: [Option<hs_render.HsAsset>], mut peak: Workload) fails { GateError } {
+    let seen = 0u32
+    let effects = fb.billboard_indices.len() + fb.vm_billboard_indices.len()
+    let triangles = effects / 3
+    let draws = 0u64
+    if !fb.billboard_indices.is_empty() { draws += 1 }
+    if !fb.vm_billboard_indices.is_empty() { draws += 1 }
+    for i in 0..fb.draw_count() {
+        let start = i * hs_render.DRAW_CMD_STRIDE_U32
+        triangles += command_triangles(fb, assets, start)?
+        draws += fb.draw_cmds[start + 4].to_u64()
+        let slot = fb.draw_cmds[start]
+        if slot < hs_client.SLOT_SCOUT || slot > hs_client.SLOT_MEDIGUN { continue }
+        let instance = fb.draw_cmds[start + 3].to_u64()
+        let team = fb.instance_params[instance * hs_render.INSTANCE_PARAM_STRIDE_F32 + 3]
+        let skinned = (fb.draw_cmds[start + 6] & hs_render.DRAW_FLAG_SKINNED) != 0
+        if team != 1.0f32 || skinned != (slot <= hs_client.SLOT_MEDIC) {
+            fail GateError.Rejected { code: "TEAM", detail: SLOTS[slot.to_u64()].clone() }
+        }
+        seen |= 1u32 << slot
+    }
+    let fx_bytes = 4 * (effects + fb.billboard_verts.len() + fb.vm_billboard_verts.len())
+    let skin_bytes = 4 * fb.skin_mats.len()
+    let instances = 4 * (fb.draw_cmds.len() + fb.instance_mats.len() + fb.instance_params.len())
+    peak.triangles = std.num.max(peak.triangles, triangles)
+    peak.scene_draws = std.num.max(peak.scene_draws, draws)
+    peak.buffer_bytes = std.num.max(peak.buffer_bytes, fx_bytes + skin_bytes + instances)
+    peak.skin_bytes = std.num.max(peak.skin_bytes, skin_bytes)
+    peak.effect_bytes = std.num.max(peak.effect_bytes, fx_bytes)
+    for cls in CLASSES {
+        for slot in [hs_client.actor_slot_for_class(cls), hs_client.weapon_slot_for_class(cls)] {
+            if (seen & (1u32 << slot)) == 0 { fail GateError.Rejected { code: "DRAW", detail: SLOTS[slot.to_u64()].clone() } }
+        }
+    }
+}
+
+priv fn measure_frames(
+    mut app: hs_client.ClientApp, fps: u64, hardware: str,
+) -> Timing needs { std.sys.Clock, std.sys.Fs } fails { GateError, std.sys.IoError } {
+    combat_scene(mut app)
+    let peak = empty_workload()
+    let first = std.sys.Clock.now()
+    let ready = app.step_frame_core(0.0)
+    let first_frame_us = (std.sys.Clock.now() - first + 999) / 1000
+    if ready == 0 { fail GateError.Rejected { code: "DRAW", detail: "first frame" } }
+    let warmup = fps / 2
+    let times = Vec.with_capacity<u64>(fps * 2)
+    let min_draws = app.frame_buffers.draw_count()
+    let max_draws = min_draws
+    let peak_heat = 0.0f32
+    let beams = 0u64
+    let bones = 0u64
+    for cls in CLASSES {
+        let slot = hs_client.actor_slot_for_class(cls).to_u64()
+        let .Some(asset) = app.assets[slot] else { fail GateError.Rejected { code: "SLOT", detail: SLOTS[slot].clone() } }
+        bones += asset.joint_count.to_u64()
+    }
+    let begin: Option<Scheduling> = .None
+    let worst_us = 0u64
+    for f in 0..warmup + fps * 2 {
+        if f == warmup { begin = scheduling()? }
+        if f == fps * 2 { app.set_input(0) }
+        let ms = (f + 1).to_f64() * 1000.0 / fps.to_f64()
+        let start = std.sys.Clock.now()
+        let rendered = app.step_frame_core(ms)
+        let ns = std.sys.Clock.now() - start
+        check_draws(app.frame_buffers, app.assets.view_of(), mut peak)?
+        let draws = app.frame_buffers.draw_count()
+        if rendered == 0 || app.camera_f32.len() != hs_client.CAMERA_BUFFER_FLOATS ||
+            app.frame_buffers.skin_bone_count() != bones || draws <= 12 || app.hud_json.is_empty() {
+            fail GateError.Rejected { code: "DRAW", detail: "frame=$f draws=$draws bones=${app.frame_buffers.skin_bone_count()}" }
+        }
+        min_draws = std.num.min(min_draws, draws)
+        max_draws = std.num.max(max_draws, draws)
+        if !app.world.enemies.build_heal_beams().is_empty() { beams += 1 }
+        peak_heat = std.f32.max(peak_heat, app.camera_f32[69])
+        if f >= warmup {
+            let us = (ns + 999) / 1000
+            worst_us = std.num.max(worst_us, us)
+            times.push(us)
+        }
+    }
+    let scheduler: Option<Scheduling> = .None
+    if begin is .Some(a) {
+        if scheduling()? is .Some(b) {
+            scheduler = .Some(Scheduling { running_ns: b.running_ns - a.running_ns, queued_ns: b.queued_ns - a.queued_ns })
+        }
+    }
+    let cooled = app.camera_f32[69]
+    if beams == 0 { fail GateError.Rejected { code: "HEAL", detail: "no Medic beam" } }
+    if peak_heat < 0.5f32 || cooled >= peak_heat {
+        fail GateError.Rejected { code: "HEAT", detail: "peak=$peak_heat cooled=$cooled" }
+    }
+    let capture = game_gate.Capture {
+        hardware: .Some(hardware.clone()), resolution: "1920x1080 viewport, native ClientApp CPU frame only",
+        fps, frame_us: move times,
+    }
+    let result = game_gate.performance(capture)
+    if result.code != "OK" {
+        fail GateError.Rejected { code: result.code.clone(), detail: "${result.detail} worst_us=$worst_us scheduler=${std.json.encode(scheduler)}" }
+    }
+    Timing {
+        warmup_frames: warmup, first_frame_us, peak, min_draws, max_draws, bones, worst_us, scheduler, heal_frames: beams,
+        peak_heat_permille: std.f32.round(peak_heat * 1000.0f32).to_i64(),
+        cooled_permille: std.f32.round(cooled * 1000.0f32).to_i64(),
+        capture: move capture, result: move result,
+    }
+}
+
+priv fn performance(mut app: hs_client.ClientApp) -> Vec<Timing>
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError, GateError } {
+    let hardware = processor()?
+    let timings: Vec<Timing> = []
+    for fps in [60u64, 120] {
+        for _ in 0..3u64 { timings.push(measure_frames(mut app, fps, hardware)?) }
+    }
+    timings
+}

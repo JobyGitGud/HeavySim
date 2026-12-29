@@ -1,0 +1,174 @@
+namespace hs_gate
+
+priv fn source_asset(slot: u64) -> hs_render.HsAsset needs { std.sys.Fs }
+    fails { std.sys.IoError, hs_pack.PackError, hs_render.HsbinError } {
+    let name = SLOTS[slot]
+    let path = for root in ["../../../public/models", "../../public/models", "../public/models"] {
+        let file = std.path.join(root, "$name.glb")
+        if std.sys.Fs.exists(file)? { break file }
+    } else { "$name.glb" }
+    let bytes = std.sys.Fs.read(path)?
+    let packed = hs_pack.encode_hsbin(hs_pack.parse_glb(bytes.view_of(), name)?)
+    hs_render.parse_hsbin(packed.view_of())?
+}
+
+test "faults reject a missing action a hidden subject and a sealed bay separately" {
+    let clean = probe("clean")?
+    assert clean.code == "OK"
+    for (fault, expected) in [("disabled-input", "NO_INPUT"), ("displaced-camera", "SUBJECT_HIDDEN"), ("blocked-route", "ROUTE_BLOCKED")] {
+        let failure = try { probe(fault)?.code } catch { GateError.Rejected { code, .. } => code }
+        assert failure == expected
+        assert probe("clean")?.detail == clean.detail
+    }
+}
+
+test "30 60 120 fps ingress matches the seeded 200 Hz run before and after a hitch" {
+    let inputs = tape()
+    let base = replay(inputs, 30)?
+    assert base.ticks == 400 && base.hitch_ticks == 10 && base.jump_mm > 500 && base.shots > 0
+    assert base.checked_ticks == 410 && base.healing_ticks > 0
+    for rate in [60u64, 120] {
+        let pass = replay(inputs, rate)?
+        assert pass.ticks == base.ticks && pass.hitch_ticks == base.hitch_ticks
+        assert pass.x_mm == base.x_mm && pass.shots == base.shots && pass.rng == base.rng
+        assert pass.events == base.events && pass.healing_ticks == base.healing_ticks
+    }
+    let a = hs_sim.SimWorld.new(SEED)
+    let b = hs_sim.SimWorld.new(SEED)
+    hs_sim.start_run(mut a)
+    hs_sim.start_run(mut b)
+    b.visual_rng.state += 1
+    assert drift(a, b) == ""
+    b.audio_events[0].value += 0.01
+    assert drift(a, b) == "audio"
+    b.physics.pos.x += 0.001
+    assert drift(a, b) == "player"
+    b.rng.state += 1
+    assert drift(a, b) == "rng"
+}
+
+test "Saltworks rendered surfaces and collision agree across the four bays and eight ramps" {
+    provide { std.sys.Host } {
+        let arena = hs_sim.arena.build_saltworks_arena()
+        let scene = source_asset(0)?
+        let heavy = source_asset(8)?
+        let world = world_contract(arena, scene, heavy)?
+        assert game_gate.contract(world).code == "OK"
+        assert game_gate.self_test(world, tape()).code == "OK"
+        assert check_roof(scene)? == 4
+        assert check_ramps(arena, scene)? == 24
+        arena.ramps[0].high_y += 1.0
+        let rejected = try { let _ = check_ramps(arena, scene)?; "" } catch { GateError.Rejected { code, .. } => code }
+        assert rejected == "RAMP"
+    }
+}
+
+test "landing reports actual skin and rejects penetration velocity displacement and late response" {
+    provide { std.sys.Host } {
+        let arena = hs_sim.arena.build_saltworks_arena()
+        let at30 = landing(arena, 30)?
+        let at60 = landing(arena, 60)?
+        let at120 = landing(arena, 120)?
+        for i in 0..CLASSES.len() {
+            let asset = source_asset(i + 4)?
+            check_actor(asset, i + 4)?
+            let low = window(arena, asset, i, at30)?
+            let a = window(arena, asset, i, at60)?
+            let b = window(arena, asset, i, at120)?
+            assert low.impact_tick == a.impact_tick && a.impact_tick == b.impact_tick
+            assert low.contact.frames[5].id == low.k && low.contact.frames[11].id == low.k + 6
+            assert low.samples[4].tick < low.impact_tick && low.samples[5].tick >= low.impact_tick
+            let shifted = low.contact.clone()
+            shifted.frames[8].x_mm += 5
+            let failure = try { check_drop(shifted, low.samples.view_of(), low.k)?.code } catch { GateError.Rejected { code, .. } => code }
+            assert failure == "TELEPORT"
+            shifted.frames[8] = low.contact.frames[8]
+            shifted.frames[5].foot_mm = -11
+            let buried = try { check_drop(shifted, low.samples.view_of(), low.k)?.code } catch { GateError.Rejected { code, .. } => code }
+            assert buried == "FOOT"
+            assert a.contact.frames.len() == 12 && a.k == a.contact.frames[5].id
+            assert a.contact.frames[11].id == a.k + 6
+            assert a.samples[4].tick < a.impact_tick && a.samples[5].tick >= a.impact_tick
+            assert a.hip_dip_mm > 0 && b.hip_dip_mm > 0
+            assert a.samples[4].shadows == 0 && a.samples[5].shadows >= 1
+            let faulty = a.contact.clone()
+            faulty.frames[5].foot_mm = -11
+            assert game_gate.contact(faulty).code == "FOOT"
+            faulty.frames[5] = a.contact.frames[5]
+            faulty.frames[6].vx_mm_s += 4001
+            assert game_gate.contact(faulty).code == "VELOCITY"
+            faulty.frames[6] = a.contact.frames[6]
+            faulty.frames[11].x_mm += 50
+            assert game_gate.contact(faulty).code == "TELEPORT"
+            faulty.frames[11] = a.contact.frames[11]
+            faulty.frames[5].response = false
+            faulty.frames[9].response = true
+            assert game_gate.contact(faulty).code == "LATENCY"
+            let trio = [low, a, b]
+            let stats = compare_landings(trio)?
+            assert stats.airborne == 6 && stats.grounded == 9
+            assert stats.max_air_gap_um <= 1000 && stats.max_ground_gap_um <= 95 && stats.max_phase_gap <= 0.04f32
+            let phase = trio[0].samples[5].phase
+            trio[0].samples[5].phase = std.f32.rem_euclid(phase + 0.5f32, 1.0f32)
+            let swapped = try { let _ = compare_landings(trio)?; "" } catch { GateError.Rejected { code, .. } => code }
+            assert swapped == "CONTACT_PHASE"
+            trio[0].samples[5].phase = phase
+            trio[0].samples[5].foot_um += 1000
+            let mismatch = try { let _ = compare_landings(trio)?; "" } catch { GateError.Rejected { code, .. } => code }
+            assert mismatch == "SOLE_DRIFT"
+        }
+    }
+}
+
+test "texture paths use the web loader asset root" {
+    assert texture_file("dist/assets", "assets/tex/heavy_0.webp") == "dist/assets/assets/tex/heavy_0.webp"
+    assert texture_file("dist/assets", "/textures/panel.png") == texture_file("dist/assets", "textures/panel.png")
+}
+
+test "boot shadows stay on a rotated steep plane and disappear in flight or death" {
+    provide { std.sys.Host } {
+        let fb = hs_render.SceneFrameBuffers.new()
+        let origin = hs_render.Vec3.new(260.0f32, 28.0f32, -580.0f32)
+        let rot = hs_render.Quat.from_axis_angle(hs_render.Vec3.new(0.0f32, 1.0f32, 0.0f32), 0.74f32)
+        let model = hs_render.Mat4.from_trs(origin, rot, hs_render.Vec3.one())
+        let normal = hs_render.Vec3.new(112.0f32, 240.0f32, 0.0f32).normalize()
+        let plane = hs_render.GroundPlane.from_normal(rot.conjugate().rotate_vec3(normal))
+        let team = hs_render.InstanceParams { team_tint: 1.0f32, ..hs_render.InstanceParams.default() }
+        let input = hs_render.SkelAnimInput {
+            state: .Idle, dt: 1.0f32 / 60.0f32, world_position: origin, ground: plane, feet_yaw: 0.74f32,
+            vertical_speed: 0.0f32, death_progress: 0.0f32, fire_kick: 0.0f32, aim_pitch: 0.0f32,
+            aim_yaw_delta: 0.0f32, local_move_x: 0.0f32, local_move_z: 0.0f32, horiz_speed: 0.0f32,
+        }
+        for cls in CLASSES {
+            let slot = hs_client.actor_slot_for_class(cls)
+            let asset = source_asset(slot.to_u64())?
+            let actor = hs_render.SkelEvaluator.new(hs_client.sim_class_to_render(cls))
+            let palette = actor.evaluate(asset, input)
+            for boot in palette.footprints {
+                let .Some(b) = boot else { assert false; return }
+                assert std.f32.abs(b.right.len() - 1.0f32) < 1e-4f32
+                assert std.f32.abs(b.forward.len() - 1.0f32) < 1e-4f32
+                assert std.f32.abs(b.right.dot(b.forward)) < 1e-4f32
+                assert b.right.cross(b.forward).dot(plane.up().normalize()) > 0.9999f32
+            }
+            fb.clear()
+            fb.push_skinned_asset(slot, asset, model, palette, hs_render.InstanceParams.default())
+            assert fb.billboard_quad_count() == 0
+            fb.push_skinned_asset(slot, asset, model, palette, team)
+            assert fb.billboard_quad_count() == 2
+            for i in 0..8u64 {
+                let start = i * hs_render.BILLBOARD_VERT_STRIDE_F32
+                let world = xyz(fb.billboard_verts.view_of(), start)
+                let p = rot.conjugate().rotate_vec3(world.sub(origin))
+                assert std.f32.abs(p.y - plane.height_at(p) - 0.48f32) < 0.001f32
+                assert std.f32.floor(fb.billboard_verts[start + 3] * 0.5f32).to_u32() == hs_render.VFX_SHADOW
+            }
+            for state in [hs_render.AnimBaseState.JumpTuck, hs_render.AnimBaseState.Death] {
+                fb.clear()
+                let other = actor.evaluate(asset, hs_render.SkelAnimInput { state, ..input })
+                fb.push_skinned_asset(slot, asset, model, other, team)
+                assert fb.billboard_quad_count() == 0
+            }
+        }
+    }
+}

@@ -1,0 +1,91 @@
+namespace hs_gate
+
+priv fn surface_height(asset: hs_render.HsAsset, x: f32, z: f32, ceiling: f32) -> f32 fails { GateError } {
+    let top = -1e6f32
+    for mesh in asset.meshes {
+        if x < mesh.bounds_min[0] || x > mesh.bounds_max[0] || z < mesh.bounds_min[2] || z > mesh.bounds_max[2] { continue }
+        for i in 0..mesh.indices.len() / 3 {
+            let a = point(mesh, mesh.indices[i * 3])
+            let b = point(mesh, mesh.indices[i * 3 + 1]).sub(a)
+            let c = point(mesh, mesh.indices[i * 3 + 2]).sub(a)
+            let det = b.z * c.x - b.x * c.z
+            if det <= 1e-6f32 { continue }
+            let u = ((z - a.z) * c.x - (x - a.x) * c.z) / det
+            let v = (b.z * (x - a.x) - b.x * (z - a.z)) / det
+            if u < -1e-5f32 || v < -1e-5f32 || u + v > 1.00001f32 { continue }
+            let y = a.y + u * b.y + v * c.y
+            if y < ceiling { top = std.f32.max(top, y) }
+        }
+    }
+    if top < -1000.0f32 { fail GateError.Rejected { code: "SURFACE", detail: "x=$x z=$z" } }
+    top
+}
+
+priv fn floor_hit(arena: hs_sim.arena.ArenaData, origin: hs_sim.math3d.Vec3) -> hs_sim.arena.RayHit fails { GateError } {
+    let down = hs_sim.math3d.Vec3.new(0.0, -1.0, 0.0)
+    hs_sim.arena.raycast_world(origin, down, 600.0, arena.boxes.view_of(), arena.ramps.view_of(), false)
+        ?? fail GateError.Rejected { code: "COLLIDER", detail: "x=${origin.x} z=${origin.z}" }
+}
+
+priv fn openings(arena: hs_sim.arena.ArenaData, mesh: hs_render.HsAsset) -> Vec<game_gate.Opening> fails { GateError } {
+    let entries: Vec<game_gate.Opening> = []
+    for b in arena.boxes {
+        if b.tag_id < 40 || b.tag_id > 55 || b.tag_id % 5 != 0 { continue }
+        let x = (b.min_x + b.max_x) * 0.5
+        let z = if b.min_z < 0.0 { b.max_z + 22.0 } else { b.min_z - 22.0 }
+        let hit = floor_hit(arena, hs_sim.math3d.Vec3.new(x, b.min_y * 0.5, z))?
+        let visible = surface_height(mesh, x.to_f32(), z.to_f32(), b.min_y.to_f32())?
+        entries.push(game_gate.Opening {
+            name: "EXIT-${b.tag_id}", height_mm: mm(b.min_y), width_mm: mm(b.max_x - b.min_x),
+            deck_mm: 0, collider: hit.normal.y > 0.99, floor_mm: mm(hit.point.y), top_mm: mm(visible.to_f64()),
+        })
+    }
+    if entries.len() != 4 { fail GateError.Rejected { code: "BAYS", detail: "count=${entries.len()}" } }
+    entries
+}
+
+priv fn check_ramps(arena: hs_sim.arena.ArenaData, mesh: hs_render.HsAsset) -> u64 fails { GateError } {
+    if arena.ramps.len() != 8 { fail GateError.Rejected { code: "RAMPS", detail: "expected 8" } }
+    let samples = 0u64
+    for ramp in arena.ramps {
+        for t in [0.25f64, 0.5, 0.75] {
+            let x = hs_sim.math3d.lerp_f64(ramp.min_x, ramp.max_x, t)
+            let z = hs_sim.math3d.lerp_f64(ramp.min_z, ramp.max_z, t)
+            let hit = floor_hit(arena, hs_sim.math3d.Vec3.new(x, ramp.high_y + 5.0, z))?
+            let visible = surface_height(mesh, x.to_f32(), z.to_f32(), ramp.high_y.to_f32() + 5.0f32)?
+            let expected = hs_sim.arena.ramp_surface_y(ramp, x, z)
+            if std.f64.abs(hit.point.y - expected) > 0.01 || std.f64.abs(visible.to_f64() - expected) > 0.05 {
+                fail GateError.Rejected { code: "RAMP", detail: "id=${ramp.tag_id} t=$t collider=${hit.point.y} mesh=$visible" }
+            }
+            samples += 1
+        }
+    }
+    samples
+}
+
+priv fn check_roof(asset: hs_render.HsAsset) -> u64 fails { GateError } {
+    let trim = asset.find_node_by_name("static-darkSteel") ?? asset.nodes.len()
+    let counts = [0u64, 0u64, 0u64, 0u64]
+    for mesh in asset.meshes {
+        if mesh.node_idx.to_u64() != trim { continue }
+        for t in 0..mesh.indices.len() / 3 {
+            let a = point(mesh, mesh.indices[t * 3])
+            let b = point(mesh, mesh.indices[t * 3 + 1])
+            let c = point(mesh, mesh.indices[t * 3 + 2])
+            if std.f32.max(a.y, std.f32.max(b.y, c.y)) <= 376.0f32 { continue }
+            for p in [a, b, c] {
+                let profile = 524.0f32 - std.f32.abs(p.z) * 150.0f32 / 420.0f32
+                if std.f32.abs(p.z) > 420.0f32 || std.f32.abs(std.f32.abs(p.y - profile) - 6.0f32) > 0.01f32 {
+                    fail GateError.Rejected { code: "GABLE", detail: "x=${p.x} y=${p.y} z=${p.z}" }
+                }
+            }
+            let wall = if a.x > 0.0f32 { 2u64 } else { 0u64 }
+            let side = if a.z + b.z + c.z > 0.0f32 { 1u64 } else { 0u64 }
+            counts[wall + side] += 1
+        }
+    }
+    for count in counts {
+        if count != 10 { fail GateError.Rejected { code: "GABLE", detail: "rake triangles=$count" } }
+    }
+    counts.len()
+}

@@ -1,0 +1,86 @@
+namespace hs_pack
+
+@derive(Copy)
+priv struct TrimEdge {
+    start: hs_render.Vec3
+    end: hs_render.Vec3
+}
+
+priv fn check_trim(mesh: hs_render.HsMesh) {
+    let edges: Vec<TrimEdge> = []
+    let sides = [0u64, 0u64, 0u64, 0u64]
+    let vertices = mesh.vertices.view_of()
+    for t in 0..mesh.indices.len() / 3 {
+        let i = mesh.indices[t * 3].to_u64() * 10
+        let j = mesh.indices[t * 3 + 1].to_u64() * 10
+        let k = mesh.indices[t * 3 + 2].to_u64() * 10
+        let a = read_xyz(vertices, i)
+        let b = read_xyz(vertices, j)
+        let c = read_xyz(vertices, k)
+        if std.f32.max(a.y, std.f32.max(b.y, c.y)) <= 376.0f32 { continue }
+        let n = b.sub(a).cross(c.sub(a)).normalize()
+        let side = if a.x > 0.0f32 { 2u64 } else { 0u64 }
+        let slope = if a.z + b.z + c.z > 0.0f32 { 1u64 } else { 0u64 }
+        let center = hs_render.Vec3.new(
+            if side == 0 { -856.0f32 } else { 856.0f32 }, 449.0f32,
+            if slope == 0 { -210.0f32 } else { 210.0f32 },
+        )
+        assert n.dot(a.sub(center)) > 0.0f32
+        sides[side + slope] += 1
+        for index in [i, j, k] {
+            let p = read_xyz(vertices, index)
+            let z = std.f32.abs(p.z)
+            let x = std.f32.abs(p.x)
+            let roof = 524.0f32 - 150.0f32 * z / 420.0f32
+            assert x == 832.0f32 || x == 880.0f32
+            assert z == 0.0f32 || z == 420.0f32
+            assert_near_f32(std.f32.abs(p.y - roof), 6.0f32, 0.001f32)
+            assert n.dot(read_xyz(vertices, index + 3)) > 0.9999f32
+            if z == 0.0f32 {
+                let along = if std.f32.abs(n.x) > 0.9f32 { index + 6 } else { index + 7 }
+                assert_near_f32(vertices[along], 0.25f32, 0.0001f32)
+            }
+        }
+        assert a.z != 0.0f32 || b.z != 0.0f32 || c.z != 0.0f32
+        edges.push(TrimEdge { start: a, end: b })
+        edges.push(TrimEdge { start: b, end: c })
+        edges.push(TrimEdge { start: c, end: a })
+    }
+    for count in sides { assert count == 10 }
+    for edge in edges {
+        let opposite = 0u64
+        for mate in edges {
+            if mate.start == edge.end && mate.end == edge.start { opposite += 1 }
+        }
+        assert opposite == 1
+    }
+}
+
+test "both gables have closed outward trim following the red roof" {
+    provide { std.sys.Host } {
+        let raw = std.sys.Fs.read(std.path.join(shipped_models()?, "arena_static.glb"))?
+        let arena = parse_glb(raw.view_of(), "arena_static")?
+        let packed = hs_render.parse_hsbin(encode_hsbin(arena).view_of())?
+        let steel = packed.find_node_by_name("static-darkSteel") ?? packed.nodes.len()
+        let red = packed.find_node_by_name("static-redBarn") ?? packed.nodes.len()
+        let corners = 0u64
+        let checked = false
+        for mesh in packed.meshes {
+            if mesh.node_idx.to_u64() == steel {
+                assert mesh.vertex_stride_f32 == 10
+                check_trim(mesh)
+                checked = true
+            }
+            if mesh.node_idx.to_u64() != red { continue }
+            for i in 0..mesh.vertex_count.to_u64() {
+                let p = read_xyz(mesh.vertices.view_of(), i * 10)
+                if p.y <= 360.0f32 { continue }
+                let x = std.f32.abs(p.x)
+                assert x == 843.0f32 || x == 869.0f32
+                assert (p.y == 524.0f32 && std.f32.abs(p.z) < 1e-5f32) || (p.y == 374.0f32 && std.f32.abs(p.z) == 420.0f32)
+                corners += 1
+            }
+        }
+        assert corners == 48 && checked
+    }
+}

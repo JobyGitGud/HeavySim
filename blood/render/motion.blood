@@ -68,8 +68,10 @@ pub struct MotionHistory {
     pub yaw: f32
 }
 
+priv const VERTICAL_SPEED_SCALE: f32 = 330.0f32
+
 priv fn motion_delta(previous: Option<MotionHistory>, input: SkelAnimInput, dt: f32) -> (MotionHistory, MotionDelta) {
-    let velocity = Vec3.new(input.local_move_x, input.vertical_speed / 330.0f32, input.local_move_z)
+    let velocity = Vec3.new(input.local_move_x, input.vertical_speed / VERTICAL_SPEED_SCALE, input.local_move_z)
     let now = MotionHistory { pos: input.world_position, velocity, yaw: input.feet_yaw }
     let prev = previous ?? now
     let yaw = std.f32.rem_euclid(now.yaw - prev.yaw + std.f32.PI, std.f32.TAU) - std.f32.PI
@@ -110,6 +112,7 @@ pub struct Footwork {
     pub swivel: [Quat; 2]
     pub release: [f32; 2]
     pub stride: [Option<FootFrame>; 2]
+    pub uphill_lift: f32
     pub support_drop: f32
     pub stopping: f32
     pub lead_foot: u64
@@ -121,7 +124,7 @@ pub fn Footwork.new() -> Footwork {
     Footwork {
         planted: [.None, .None], carry: [Vec3.zero(), Vec3.zero()],
         swivel: [Quat.identity(), Quat.identity()], release: [0.0f32, 0.0f32],
-        stride: [.None, .None], support_drop: 0.0f32, stopping: 0.0f32, lead_foot: 0u64,
+        stride: [.None, .None], uphill_lift: 0.0f32, support_drop: 0.0f32, stopping: 0.0f32, lead_foot: 0u64,
         turn_phase: 0.0f32, turn_weight: 0.0f32,
     }
 }
@@ -311,13 +314,6 @@ priv fn place_feet(
         let rate = 1.78f32 + 0.17f32 * abs_f32(motion.yaw_rate)
         feet.turn_phase = std.f32.rem_euclid(feet.turn_phase + dt * rate, 1.0f32)
     }
-    let crouch = dip - 0.86f32 * feet.turn_weight
-    let shift = Vec3.new(0.0f32, crouch, 0.0f32)
-    if rig.pelvis is .Some(pelvis) {
-        pose.offset_actor(asset, pelvis, shift)
-    }
-    let goals: [Option<ActorFrame>; 2] = [.None, .None]
-    let lower = 0.0f32
     let ground = input.ground
     let tilt = ground.tilt()
     let lateral = abs_f32(input.local_move_x)
@@ -326,8 +322,19 @@ priv fn place_feet(
     let sideways = if input.local_move_x >= 0.0f32 { rig.stance[2u64] } else { rig.stance[3u64] }
     let motion_length = sqrt_f32(input.local_move_x * input.local_move_x + input.local_move_z * input.local_move_z)
     let grade = (ground.slope_x * input.local_move_x + ground.slope_z * input.local_move_z) / std.f32.max(motion_length, 0.01f32)
+    let lift = 9.0f32 * clamp_f32(grade, 0.0f32, 0.5f32) * blend
+    feet.uphill_lift = lerp_f32(feet.uphill_lift, lift, 1.0f32 - std.f32.exp(-28.0f32 * dt))
+    if feet.uphill_lift < 0.001f32 { feet.uphill_lift = 0.0f32 }
+    let crouch = feet.uphill_lift + dip - 0.86f32 * feet.turn_weight
+    let shift = Vec3.new(0.0f32, crouch, 0.0f32)
+    if rig.pelvis is .Some(pelvis) {
+        pose.offset_actor(asset, pelvis, shift)
+    }
+    let goals: [Option<ActorFrame>; 2] = [.None, .None]
+    let lower = 0.0f32
     let toe_off = lerp_f32(0.46f32, lerp_f32(sagittal, sideways, ratio), blend)
-    let stance_end = std.f32.max(0.145f32, toe_off - 0.16f32 * clamp_f32(grade, 0.0f32, 0.48f32))
+    let uphill_roll = 0.16f32 * clamp_f32(grade, 0.0f32, 0.48f32)
+    let stance_end = std.f32.max(lerp_f32(0.145f32, 0.20f32, ratio), toe_off - uphill_roll)
     let bias = 8.6f32 * ease(0.02f32, 0.25f32, abs_f32(grade)) * ease(0.0f32, 0.4f32, blend)
     for i in 0u64..2u64 {
         let .Some(leg) = rig.legs[i] else { continue }
@@ -383,7 +390,7 @@ priv fn place_feet(
             goal = track_contact(mut feet, i, rig.soles[i], pose, goal, motion, stance || pivot, settled, floor, ground, clearance, dt)
         }
         goals[i] = .Some(goal)
-        if ground.inclined() || feet.stopping > 0.0f32 || pivot {
+        if stance || ground.inclined() || feet.stopping > 0.0f32 || pivot {
             let hip = pose.actor(asset, leg.upper).pos
             let knee = pose.actor(asset, leg.lower).pos
             let reach = hip.sub(knee).len() + knee.sub(pose.actor(asset, leg.end).pos).len() - 0.04f32

@@ -113,7 +113,7 @@ vec3 directLight(Surface s, vec3 l, vec3 radiance, float wrap) {
     return radiance * ((1.0 - F) * s.diffuse * wrapped + specular * nl);
 }
 
-vec3 desertReflection(vec3 r, float roughness) {
+vec3 desertReflection(vec3 r, float roughness, float sunAccess) {
     float blur = roughness * roughness;
     vec3 sky = mix(vec3(228, 192, 147), vec3(156, 99, 64), smoothstep(0.0, 0.25, -r.y));
     sky = mix(sky, vec3(140, 180, 207), smoothstep(0.0, 0.24, r.y));
@@ -121,7 +121,7 @@ vec3 desertReflection(vec3 r, float roughness) {
     vec3 env = mix(linearColor(sky), vec3(0.33, 0.30, 0.29), blur);
     float sharpness = 1.0 - roughness;
     float sun = pow(max(dot(r, SUN), 0.0), 4.0 + 640.0 * sharpness * sharpness);
-    return env + linearColor(vec3(255, 240, 200)) * (6.0 * sun * sharpness * sharpness);
+    return env + linearColor(vec3(255, 240, 200)) * (6.0 * sun * sharpness * sharpness * sunAccess);
 }
 
 vec2 environmentBrdf(float nv, float roughness) {
@@ -130,7 +130,7 @@ vec2 environmentBrdf(float nv, float roughness) {
     return vec2(-1.04, 1.04) * a + r.zw;
 }
 
-vec3 indirectLight(Surface s, float ao) {
+vec3 indirectLight(Surface s, float ao, float sunAccess) {
     vec3 hemi = mix(linearColor(vec3(170, 102, 60)), linearColor(vec3(142, 187, 232)), s.n.y * 0.5 + 0.5);
     vec3 irradiance = hemi * (uBaked ? 0.66 : 1.45);
     if (uBaked) {
@@ -139,7 +139,12 @@ vec3 indirectLight(Surface s, float ao) {
     }
     vec2 brdf = environmentBrdf(s.nv, s.roughness);
     vec3 specular = max(s.f0 * brdf.x + brdf.y, vec3(0.0));
-    vec3 env = desertReflection(reflect(-s.v, s.n), s.roughness);
+    vec3 reflected = reflect(-s.v, s.n);
+    vec3 env = desertReflection(reflected, s.roughness, sunAccess);
+    if (uParams.w > 0.5) {
+        float sky = smoothstep(-0.2, 0.85, reflected.y);
+        env += mix(vec3(0.16, 0.12, 0.09), vec3(0.25, 0.34, 0.42), sky) * (1.0 - 0.55 * s.roughness);
+    }
     return ao * (irradiance * s.diffuse * (1.0 - specular) + env * specular);
 }
 
@@ -153,14 +158,12 @@ vec3 lamp(Surface s, vec3 position) {
     return directLight(s, normalize(delta), vec3(1.0, 0.76, 0.44) * power, 0.0);
 }
 
-vec3 worldLight(Surface s, float rim) {
+vec3 worldLight(Surface s, float rim, float visibility) {
     bool team = uParams.w > 0.5;
-    float wrap = team ? 0.16 : 0.0;
     vec3 light = vec3(0.0);
-    if (dot(s.n, SUN) > -wrap) {
-        vec3 key = team ? linearColor(vec3(255, 231, 202)) * 3.55 : linearColor(vec3(255, 224, 181)) * 3.05;
-        vec3 sun = key * sunVisibility(s.n);
-        light = directLight(s, SUN, sun, wrap);
+    if (visibility > 0.0) {
+        vec3 sun = linearColor(vec3(255, 224, 181)) * (3.05 * visibility);
+        light = directLight(s, SUN, sun, team ? 0.10 : 0.0);
     }
     float side = vPosition.x < 0.0 ? -560.0 : 560.0;
     light += lamp(s, vec3(side, 260, -440));
@@ -170,10 +173,12 @@ vec3 worldLight(Surface s, float rim) {
     light += lamp(s, vec3(-300, 260, end));
     light += lamp(s, vec3(300, 260, end));
     if (team) {
-        light += directLight(s, normalize(vec3(-0.72, 0.81, -0.23)), vec3(0.74, 1.06, 1.55), 0.26);
-        float sky = smoothstep(-0.45, 0.72, s.n.y);
-        light += s.diffuse * vec3(0.43, 0.47, 0.54) * (0.38 + 0.62 * s.nv);
-        light += vec3(0.20, 0.34, 0.55) * rim * (0.20 + 0.80 * sky);
+        float sky = smoothstep(-0.62, 0.82, s.n.y);
+        float back = 0.5 - 0.5 * dot(s.n, SUN);
+        vec3 fill = mix(vec3(0.49, 0.32, 0.20), vec3(0.23, 0.38, 0.61), sky);
+        light += s.diffuse * fill * (0.68 + 0.61 * back);
+        vec3 edge = mix(vec3(0.105, 0.072, 0.046), vec3(0.125, 0.215, 0.34), sky);
+        light += edge * rim * (0.52 + 0.48 * sky) * (0.72 + 0.28 * visibility * smoothstep(-0.10, 0.3, dot(s.n, SUN)));
     }
     return light;
 }
@@ -205,6 +210,7 @@ void main() {
     vec2 mr = uMetallicRoughness * mrSample.bg;
     vec3 geometric = normalize(gl_FrontFacing ? vNormal : -vNormal);
     vec3 n = uHasNormal ? mappedNormal(geometric) : geometric;
+    float eyeDistance = distance(uEye, vPosition);
     vec3 v = normalize(uEye - vPosition);
     float nv = clamp(dot(n, v), 0.001, 1.0);
     Surface s = Surface(n, v, base.rgb * (1.0 - mr.x) / PI, mix(vec3(0.04), base.rgb, mr.x),
@@ -215,18 +221,30 @@ void main() {
         vec3 dx = dFdx(n);
         vec3 dy = dFdy(n);
         float variance = min(1.0, dot(dx, dx) + dot(dy, dy));
-        s.roughness = sqrt(min(1.0, s.roughness * s.roughness + 0.09 * variance));
+        float cloth = (1.0 - smoothstep(0.03, 0.22, mr.x)) * smoothstep(0.50, 0.78, mr.y);
+        float metal = smoothstep(0.32, 0.78, mr.x);
+        float exposed = uHasOrmAo ? smoothstep(0.44, 0.98, mrSample.r) : 1.0;
+        float wear = mix(0.14, 0.055, exposed);
+        float rough = s.roughness + (1.0 - s.roughness) * (0.32 * cloth + metal * wear);
+        rough = max(rough, 0.18 + 0.19 * metal);
+        s.roughness = sqrt(min(1.0, rough * rough + 0.11 * variance));
+        s.f0 *= 1.0 - 0.16 * cloth;
+        float blue = smoothstep(0.005, 0.035, base.b - max(base.r, base.g));
+        float distant = smoothstep(440.0, 1540.0, eyeDistance);
+        s.diffuse *= 1.0 + vec3(0.02, 0.14, 0.32) * (cloth * blue * distant);
     }
     float rim = team ? pow(1.0 - clamp(dot(geometric, v), 0.0, 1.0), 2.95) : pow(1.0 - nv, 3.6);
     float ao = uHasOrmAo ? mix(1.0, mrSample.r, team ? 0.92 : 0.72) : 1.0;
-    vec3 light = indirectLight(s, ao);
-    vec3 direct = uViewmodel ? studioLight(s, rim) : worldLight(s, rim);
-    light = team ? light * 0.91 + direct * (0.63 * mix(1.0, ao, 0.53)) : light + direct;
+    float visibility = 0.0;
+    if (!uViewmodel && dot(s.n, SUN) > (team ? -0.10 : 0.0)) visibility = sunVisibility(s.n);
+    vec3 light = indirectLight(s, ao, team ? visibility : 1.0);
+    vec3 direct = uViewmodel ? studioLight(s, rim) : worldLight(s, rim, visibility);
+    light += team ? direct * mix(1.0, ao, 0.46) : direct;
     light += uEmissive * (uHeatTip ? 1.0 : 1.0 + uParams.y);
     if (uHeatTip && uParams.y > 0.01) light += barrelGlow();
     vec3 impact = team ? 1.7 * light + vec3(1.0, 0.53, 0.30) * (0.27 + 0.82 * rim) : vec3(3.0, 2.0, 1.5);
     light = mix(light, impact, clamp(uParams.x, 0.0, 1.0));
-    float fog = uViewmodel ? 0.0 : smoothstep(1450.0, 4200.0, distance(uEye, vPosition));
+    float fog = uViewmodel ? 0.0 : smoothstep(1450.0, 4200.0, eyeDistance);
     if (team) fog *= 0.41;
     vec3 color = clamp((srgb(aces(light)) - 0.5) * 1.045 + 0.5, 0.0, 1.0);
     fragColor = vec4(mix(color, vec3(228, 192, 147) / 255.0, fog), base.a * uParams.z);
