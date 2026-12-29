@@ -1,0 +1,9 @@
+namespace hs_pack
+
+test "rebuilding the arena steel is byte stable" {
+    provide { std.sys.Host } {
+        let raw = std.sys.Fs.read(std.path.join(shipped_models()?, "arena_static.glb"))?
+        let rebuilt = rebuild_gables(raw.view_of())?
+        assert raw == rebuilt
+    }
+}

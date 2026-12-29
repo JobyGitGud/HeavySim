@@ -49,6 +49,7 @@ pub struct SkinPalette {
     pub joint_count: u32
     pub matrices: Vec<Mat4>
     pub weapon_socket_world: Mat4
+    pub footprints: [Option<Footprint>; 2]
 }
 
 pub struct SkelEvaluator {
@@ -63,6 +64,7 @@ pub struct SkelEvaluator {
     pub loco_phase: f32
     pub idle_time: f32
     pub jump_time: f32
+    priv jump_drive: f32
     pub jumping: bool
     pub death_time: f32
     pub death_started: bool
@@ -91,7 +93,7 @@ pub fn SkelEvaluator.new(class_id: EnemyClass) -> SkelEvaluator {
         rig: .None,
         reference: BonePose.empty(), pose: BonePose.empty(), scratch: BonePose.empty(),
         history: .None, gear: [], feet: Footwork.new(),
-        loco_phase: 0.0f32, idle_time: 0.0f32, jump_time: 0.0f32, jumping: false,
+        loco_phase: 0.0f32, idle_time: 0.0f32, jump_time: 0.0f32, jump_drive: 0.0f32, jumping: false,
         death_time: 0.0f32, death_started: false, death_variant: DeathVariant.Default,
         recoil_time: 0.0f32, recoil_strength: 0.0f32, last_kick: 0.0f32,
         smoothed_move_x: 0.0f32, smoothed_move_z: 0.0f32,
@@ -274,7 +276,11 @@ priv fn locomotion(
     let touchdown = !takeoff && s.jumping
     let moving = (running || takeoff) && input.horiz_speed > 0.01f32
     let start = moving && s.feet.planted[0u64].is_some() && s.smoothed_move_blend < 0.001f32
-    if takeoff && !s.jumping { s.jump_time = 0.0f32 }
+    if takeoff && !s.jumping {
+        s.jump_time = 0.0f32
+        s.jump_drive = 0.0f32
+    }
+    if takeoff { s.jump_drive = std.f32.max(s.jump_drive, ease(0.0f32, 120.0f32, input.vertical_speed)) }
     s.jumping = takeoff
     s.idle_time = s.idle_time + dt
     s.jump_time = s.jump_time + dt
@@ -283,6 +289,11 @@ priv fn locomotion(
     let z = if moving { input.local_move_z } else { 0.0f32 }
     s.smoothed_move_x = lerp_f32(s.smoothed_move_x, x, dir_alpha)
     s.smoothed_move_z = lerp_f32(s.smoothed_move_z, z, dir_alpha)
+    let bank = clamp_f32(-s.smoothed_move_x * 0.084f32, -0.11f32, 0.11f32)
+    let lean = clamp_f32(s.smoothed_move_z * 0.095f32, -0.075f32, 0.14f32)
+    let lag = 1.0f32 - std.f32.exp(-12.0f32 * dt)
+    s.smoothed_strafe_bank = lerp_f32(s.smoothed_strafe_bank, bank, lag)
+    s.smoothed_fwd_lean = lerp_f32(s.smoothed_fwd_lean, lean, lag)
     let sx = s.smoothed_move_x
     let sz = s.smoothed_move_z
     let mag = sqrt_f32(sx * sx + sz * sz)
@@ -293,7 +304,8 @@ priv fn locomotion(
     s.smoothed_move_blend = lerp_f32(s.smoothed_move_blend, target, blend)
     if !moving && s.smoothed_move_blend < 0.015f32 { s.smoothed_move_blend = 0.0f32 }
     let jump_target = if takeoff {
-        ease(0.0f32, 0.111f32, s.jump_time) * (1.0f32 - ease(136.0f32, 286.0f32, -input.vertical_speed))
+        let tuck = lerp_f32(0.25f32, 1.0f32, s.jump_drive)
+        tuck * ease(0.0f32, 0.111f32, s.jump_time) * (1.0f32 - ease(136.0f32, 286.0f32, -input.vertical_speed))
     } else { 0.0f32 }
     s.smoothed_jump_blend = lerp_f32(s.smoothed_jump_blend, jump_target, 1.0f32 - std.f32.exp(-22.0f32 * dt))
     let jump = s.smoothed_jump_blend
@@ -308,12 +320,13 @@ priv fn locomotion(
     let travel = sqrt_f32(motion.travel.x * motion.travel.x + motion.travel.z * motion.travel.z)
     if moving && mag > 1e-5f32 {
         if start { s.loco_phase = if sz < 0.0f32 { 0.602f32 } else { 0.102f32 } }
-        let distance = if travel > 1e-5f32 && travel < 64.0f32 { travel } else { dt * input.horiz_speed }
+        let distance = if target >= reach && travel > 1e-5f32 && travel < 64.0f32 { travel } else { dt * input.horiz_speed }
         let advance = distance * sum / (mag * std.f32.max(target, 0.08f32))
         s.loco_phase = std.f32.rem_euclid(s.loco_phase + advance, 1.0f32)
         if touchdown {
             let u = std.f32.rem_euclid(s.loco_phase, 0.5f32)
-            if u > 0.245f32 { s.loco_phase = std.f32.rem_euclid(s.loco_phase - u + 0.5f32, 1.0f32) }
+            let strike = if u >= 0.25f32 { 0.5f32 } else { 0.0f32 }
+            s.loco_phase = std.f32.rem_euclid(s.loco_phase - u + strike, 1.0f32)
         }
     }
     let total = std.f32.max(0.0f32, 1.0f32 - jump - weight)
@@ -421,11 +434,6 @@ priv fn aim(mut s: SkelEvaluator, asset: HsAsset, rig: RigBindings, input: SkelA
     let yaw = clamp_f32(input.aim_yaw_delta, -1.09f32, 1.09f32)
     s.smoothed_aim_pitch = lerp_f32(s.smoothed_aim_pitch, pitch, follow)
     s.smoothed_aim_yaw = lerp_f32(s.smoothed_aim_yaw, yaw, follow)
-    let bank = clamp_f32(-s.smoothed_move_x * 0.084f32, -0.11f32, 0.11f32)
-    let lean = clamp_f32(s.smoothed_move_z * 0.095f32, -0.075f32, 0.14f32)
-    let lag = 1.0f32 - std.f32.exp(-12.0f32 * dt)
-    s.smoothed_strafe_bank = lerp_f32(s.smoothed_strafe_bank, bank, lag)
-    s.smoothed_fwd_lean = lerp_f32(s.smoothed_fwd_lean, lean, lag)
     s.flinch_pitch.step(0.0f32, 16.0f32, 0.57f32, 0.3f32, dt)
     s.flinch_roll.step(0.0f32, 15.0f32, 0.56f32, 0.25f32, dt)
     s.flinch_yaw.step(0.0f32, 13.5f32, 0.61f32, 0.22f32, dt)
@@ -492,8 +500,8 @@ priv fn aim(mut s: SkelEvaluator, asset: HsAsset, rig: RigBindings, input: SkelA
 }
 
 priv fn death_pose(mut s: SkelEvaluator, asset: HsAsset, progress: f32, dt: f32) {
-    let prior = s.death_time
     if !s.death_started {
+        s.scratch = s.pose.clone()
         s.death_started = true
         s.death_time = 0.0f32
         s.recoil_strength = 0.0f32
@@ -505,12 +513,48 @@ priv fn death_pose(mut s: SkelEvaluator, asset: HsAsset, progress: f32, dt: f32)
     let .Some(index) = clip else { return }
     let dur = clip_duration(asset, index)
     s.death_time = std.f32.min(dur, std.f32.max(s.death_time + dt, dur * progress * 1.13f32))
-    if prior < 0.102f32 && s.history.is_some() {
-        let blend = clamp_f32((s.death_time - prior) / (0.102f32 - prior), 0.0f32, 1.0f32)
-        s.scratch.sample(asset, index, s.death_time)
-        s.pose.mix(s.scratch, blend)
+    s.pose.sample(asset, index, s.death_time)
+    if s.death_time < 0.102f32 && s.history.is_some() {
+        s.pose.mix(s.scratch, 1.0f32 - s.death_time / 0.102f32)
+    }
+}
+
+priv fn motion_sample(input: SkelAnimInput, previous: Option<MotionHistory>, remaining: f32, dt: f32) -> SkelAnimInput {
+    if remaining <= 0.0f32 { return input }
+    let sample = input
+    if previous is .Some(start) {
+        sample.world_position = input.world_position.lerp(start.pos, remaining)
+        if input.state == AnimBaseState.JumpTuck && input.vertical_speed < 0.0f32 && start.velocity.y <= 0.0f32 {
+            sample.vertical_speed = lerp_f32(input.vertical_speed, start.velocity.y * VERTICAL_SPEED_SCALE, remaining)
+        }
+        let yaw = std.f32.rem_euclid(input.feet_yaw - start.yaw + std.f32.PI, std.f32.TAU) - std.f32.PI
+        sample.feet_yaw = input.feet_yaw - yaw * remaining
     } else {
-        s.pose.sample(asset, index, s.death_time)
+        let heading = Vec3.new(input.local_move_x, 0.0f32, input.local_move_z)
+        if heading.len_sq() > 1e-7f32 {
+            let facing = Quat.from_axis_angle(Vec3.new(0.0f32, 1.0f32, 0.0f32), input.feet_yaw)
+            let travel = heading.normalize().scale(input.horiz_speed * dt * remaining)
+            travel.y = input.ground.height_at(travel)
+            sample.world_position = input.world_position.sub(facing.rotate_vec3(travel))
+        }
+    }
+    sample
+}
+
+priv fn advance_motion(mut s: SkelEvaluator, asset: HsAsset, rig: RigBindings, input: SkelAnimInput, dt: f32) {
+    let previous = s.history
+    let steps = std.num.max(1u64, std.f32.ceil(dt * 120.0f32 - 1e-5f32).to_u64())
+    let h = dt / steps.to_f32()
+    for i in 0..steps {
+        let remaining = (steps - i - 1).to_f32() / steps.to_f32()
+        let sample = motion_sample(input, previous, remaining, dt)
+        let movement = motion_delta(s.history, sample, h)
+        locomotion(mut s, asset, rig, sample, movement.1, h)
+        s.history = .Some(movement.0)
+        s.landing.step(0.0f32, 15.5f32, 0.71f32, 4.85f32, h)
+        let dip = std.f32.min(0.0f32, s.landing.value)
+        place_feet(mut s.feet, asset, rig, mut s.pose, s.reference, movement.1, sample, s.loco_phase, s.smoothed_move_blend, s.smoothed_jump_blend, dip, h)
+        secondary_motion(mut s.gear, mut s.pose, asset, movement.1, sample, dip, h)
     }
 }
 
@@ -529,17 +573,11 @@ pub fn SkelEvaluator.evaluate(mut s: SkelEvaluator, asset: HsAsset, input: SkelA
     if input.state == AnimBaseState.Death {
         death_pose(mut s, asset, input.death_progress, dt)
     } else {
-        let movement = motion_delta(s.history, input, dt)
         s.death_started = false
         s.death_time = 0.0f32
-        locomotion(mut s, asset, rig, input, movement.1, dt)
-        s.history = .Some(movement.0)
-        s.landing.step(0.0f32, 15.5f32, 0.71f32, 4.85f32, dt)
-        let dip = std.f32.min(0.0f32, s.landing.value)
-        place_feet(mut s.feet, asset, rig, mut s.pose, s.reference, movement.1, input, s.loco_phase, s.smoothed_move_blend, s.smoothed_jump_blend, dip, dt)
+        advance_motion(mut s, asset, rig, input, dt)
         recoil(mut s, asset, rig, input.fire_kick, dt)
         aim(mut s, asset, rig, input, dt)
-        secondary_motion(mut s.gear, mut s.pose, asset, movement.1, input, dip, dt)
         solve_weapon_grips(asset, rig, s.reference, mut s.pose, s.class_id, s.smoothed_move_blend * (1.0f32 - s.smoothed_jump_blend))
     }
     rig.worlds.update(s.pose.pos.view_of(), s.pose.rot.view_of(), s.pose.scl.view_of())
@@ -555,6 +593,7 @@ pub fn SkelEvaluator.evaluate(mut s: SkelEvaluator, asset: HsAsset, input: SkelA
         .Some(wi) => rig.worlds.matrices[wi],
         .None => Mat4.identity(),
     }
+    let contacts = footprints(asset, s.pose, rig, input)
     s.rig = .Some(move rig)
-    SkinPalette { joint_count: jc, matrices: move palette, weapon_socket_world }
+    SkinPalette { joint_count: jc, matrices: move palette, weapon_socket_world, footprints: contacts }
 }

@@ -1,0 +1,376 @@
+namespace hs_gate
+
+priv struct Step {
+    tick: u64
+    position: hs_sim.math3d.Vec3
+    velocity: hs_sim.math3d.Vec3
+    grounded: bool
+    impact_tick: u64
+}
+
+priv struct Drop {
+    hz: u64
+    k: u64
+    steps: Vec<Step>
+}
+
+@derive(std.Json)
+priv struct Window {
+    actor: str
+    impact_tick: u64
+    k: u64
+    interpolation: str
+    validator: str
+    lead_in: game_gate.Frame
+    samples: Vec<Sample>
+    hip_dip_mm: i64
+    contact: game_gate.Contact
+    check: game_gate.Report
+}
+
+priv fn landing(arena: hs_sim.arena.ArenaData, hz: u64) -> Drop fails { GateError } {
+    let p = hs_sim.physics.PlayerPhysics.new()
+    p.reset(arena.player_spawn)
+    let input = hs_sim.physics.PlayerMoveInput.still()
+    input.right = 1.0
+    input.walk = true
+    let steps: Vec<Step> = []
+    let tick = 0u64
+    let k = 0u64
+    for i in 0..3 * hz {
+        let frame = i + 1
+        let impact_tick = 0u64
+        while tick < frame * TICK_HZ / hz {
+            let event = walk_tick(mut p, arena, input)
+            tick += 1
+            if event.landed {
+                impact_tick = tick
+                k = frame
+            }
+        }
+        steps.push(Step { tick, position: p.pos, velocity: p.vel, grounded: p.is_grounded, impact_tick })
+        if k > 6 && frame == k + 6 { return Drop { hz, k, steps: move steps } }
+    }
+    fail GateError.Rejected { code: "NO_LANDING", detail: "$hz Hz x=${p.pos.x} y=${p.pos.y}" }
+}
+
+priv fn contact_actor(asset: hs_render.HsAsset, cls: hs_sim.enemies.EnemyClassId) -> hs_client.ClientApp {
+    let app = hs_client.ClientApp.new(SEED.to_u32())
+    app.start_run(SEED.to_u32(), [])
+    app.assets[hs_client.actor_slot_for_class(cls).to_u64()] = .Some(asset.clone())
+    let spawn = app.world.arena.player_spawn
+    let _ = app.world.enemies.spawn_enemy(cls, spawn, mut app.world.rng)
+    app
+}
+
+priv fn emit_actor(
+    mut app: hs_client.ClientApp, snap: hs_sim.hud_state.RenderSnapshot, view: hs_render.CameraMatrices, dt: f32,
+) {
+    let pov = hs_render.PovMinigunTransform {
+        root_matrix: hs_render.Mat4.identity(), barrel_angle: 0.0f32, heat_tip_emissive: 0.0f32,
+        barrel_emissive: 0.0f32, muzzle_flash_alpha: 0.0f32, viewmodel_proj: hs_render.Mat4.identity(), active_shells: 0,
+    }
+    hs_client.emit_full_scene(
+        mut app.frame_buffers, app.assets, app.prop_min_y, mut app.enemy_anims, snap, app.pov_vm,
+        pov, view, app.world.arena, dt,
+    )
+}
+
+priv fn matrix(data: [f32], index: u64) -> hs_render.Mat4 {
+    let result = hs_render.Mat4.zero()
+    for i in 0..16u64 { result.m[i] = data[index * 16 + i] }
+    result
+}
+
+@derive(std.Json)
+priv struct Sample {
+    tick: u64
+    age_us: u64
+    phase: f32
+    foot_um: i64
+    planted: u64
+    drift_um: i64
+    grip_um: i64
+    shadows: u64
+    shadow_offset_mm: i64
+}
+
+@derive(Copy)
+priv struct Clearance {
+    sole: f32
+    depth: i64
+    planted: u64
+    drift_um: i64
+}
+
+priv fn microns(hu: f32) -> i64 {
+    hs_sim.math3d.round_f64_to_i64(hu.to_f64() * 1000000.0 / hs_sim.tf2.HU_PER_METER)
+}
+
+priv fn grip_error(asset: hs_render.HsAsset, actor: hs_render.SkelEvaluator) -> i64 fails { GateError } {
+    let weapon = asset.find_bone("weapon_R") ?? fail GateError.Rejected { code: "SOCKET", detail: "weapon_R" }
+    let grip = asset.find_bone("prop.grip") ?? fail GateError.Rejected { code: "SOCKET", detail: "prop.grip" }
+    let left = asset.find_bone("hand_L") ?? fail GateError.Rejected { code: "SOCKET", detail: "hand_L" }
+    let right = asset.find_bone("hand.R") ?? fail GateError.Rejected { code: "SOCKET", detail: "hand.R" }
+    let trigger = actor.reference.actor(asset, right).relative_to(actor.reference.actor(asset, weapon))
+    let targets = [actor.pose.actor(asset, grip), actor.pose.actor(asset, weapon).compose(trigger)]
+    let actual = [actor.pose.actor(asset, left), actor.pose.actor(asset, right)]
+    let worst = 0.0f32
+    for i in 0..2u64 {
+        let offset = actual[i].pos.sub(targets[i].pos).len()
+        let alignment = std.f32.abs(actual[i].rot.mul(targets[i].rot.conjugate()).w)
+        if offset >= 0.005f32 || alignment <= 0.99999f32 {
+            fail GateError.Rejected { code: "GRIP", detail: "hand=$i offset=$offset alignment=$alignment" }
+        }
+        worst = std.f32.max(worst, offset)
+    }
+    microns(worst)
+}
+
+priv fn shadow_offset(fb: hs_render.SceneFrameBuffers, floor: f32, grounded: bool, id: u64) -> i64 fails { GateError } {
+    let count = fb.billboard_quad_count()
+    if count == 0 { fail GateError.Rejected { code: "BODY_SHADOW", detail: "frame=$id" } }
+    count -= 1
+    if (grounded && count == 0) || (!grounded && count > 0) || count > 2 {
+        fail GateError.Rejected { code: "SHADOW", detail: "frame=$id quads=$count" }
+    }
+    let offset = 0.0f32
+    for i in 0..count * 4 {
+        let start = (i + 4) * hs_render.BILLBOARD_VERT_STRIDE_F32
+        let height = fb.billboard_verts[start + 1] - floor
+        let opacity = fb.billboard_verts[start + 8]
+        if height <= 0.0f32 || height > 1.0f32 || opacity <= 0.0f32 || opacity > 0.5f32 {
+            fail GateError.Rejected { code: "SHADOW", detail: "frame=$id height=$height alpha=$opacity" }
+        }
+        offset = std.f32.max(height, offset)
+    }
+    mm(offset.to_f64())
+}
+
+priv fn measure(
+    asset: hs_render.HsAsset, fb: hs_render.SceneFrameBuffers, view: hs_render.CameraMatrices,
+    ground: f32, mut previous: Vec<hs_render.Vec3>,
+) -> Clearance fails { GateError } {
+    let palette: Vec<hs_render.Mat4> = []
+    for i in 0..fb.skin_bone_count() { palette.push(matrix(fb.skin_mats.view_of(), i)) }
+    let model = matrix(fb.instance_mats.view_of(), 0)
+    let sole = 1e6f32
+    let near = 1e6f32
+    let drift = 0.0f32
+    let planted = 0u64
+    let j = 0u64
+    for mesh in asset.meshes {
+        let v = mesh.vertices.view_of()
+        for i in 0..mesh.vertex_count.to_u64() {
+            let start = i * 16
+            let p = model.transform_point(skinned(v, start, palette.view_of()))
+            if !in_frame(view, p) { fail GateError.Rejected { code: "CLIP", detail: "vertex=$i" } }
+            near = std.f32.min(near, -view.view.transform_point(p).z)
+            if v[start + 1] >= 1.0f32 { continue }
+            p.y -= ground
+            sole = std.f32.min(sole, p.y)
+            if j == previous.len() {
+                previous.push(p)
+            } else {
+                if p.y < 0.04f32 && previous[j].y < 0.04f32 {
+                    let d = p.sub(previous[j])
+                    drift += std.f32.hypot(d.x, d.z)
+                    planted += 1
+                }
+                previous[j] = p
+            }
+            j += 1
+        }
+    }
+    let slide = drift / std.f32.max(1.0f32, planted.to_f32())
+    if slide >= 0.11f32 { fail GateError.Rejected { code: "SLIDE", detail: "drift_hu=$slide samples=$planted" } }
+    Clearance { sole, depth: mm(near.to_f64()), planted, drift_um: microns(slide) }
+}
+
+priv fn check_drop(c: game_gate.Contact, samples: [Sample], k: u64) -> game_gate.Report fails { GateError } {
+    if c.frames.len() != 12 || samples.len() != 12 || k < 6 || (c.hz != 30 && c.hz != 60 && c.hz != 120) {
+        fail GateError.Rejected { code: "WINDOW", detail: "landing k=$k hz=${c.hz}" }
+    }
+    for i in 0..12u64 {
+        let f = c.frames[i]
+        let at = "landing hz=${c.hz} frame=${f.id}"
+        if f.id != k - 5 + i || samples[i].tick != f.id * TICK_HZ / c.hz.to_u64() {
+            fail GateError.Rejected { code: "SEQUENCE", detail: at }
+        }
+        if f.input != (i == 5) || f.response != f.input { fail GateError.Rejected { code: "IMPACT", detail: at } }
+        if f.depth_mm < c.near_mm { fail GateError.Rejected { code: "CLIP", detail: at } }
+        let clearance = samples[i].foot_um
+        if clearance < -95 || (f.foot_mm * 1000 - clearance).abs() > 501 ||
+            (i < 5 && f.foot_mm <= 0) || (i >= 5 && (f.foot_mm < 0 || f.foot_mm > 30)) {
+            fail GateError.Rejected { code: "FOOT", detail: "$at clearance_um=${samples[i].foot_um}" }
+        }
+        if f.vx_mm_s <= 0 || f.vx_mm_s > 30000 { fail GateError.Rejected { code: "VELOCITY", detail: at } }
+        if i == 0 { continue }
+        let prev = c.frames[i - 1]
+        if (f.vx_mm_s - prev.vx_mm_s).abs() > 4000 { fail GateError.Rejected { code: "VELOCITY", detail: at } }
+        let dt = (samples[i].tick - samples[i - 1].tick).to_i64()
+        let estimate = (prev.vx_mm_s + f.vx_mm_s) * dt / (2 * TICK_HZ.to_i64())
+        let error = f.x_mm - prev.x_mm - estimate
+        if error.abs() > 2 { fail GateError.Rejected { code: "TELEPORT", detail: "$at error_mm=$error" } }
+    }
+    game_gate.report("OK", "landing contact=$k latency_frames=0")
+}
+
+priv fn validate_window(frames: [game_gate.Frame], samples: [Sample], hz: u64, k: u64, cls: hs_render.EnemyClass)
+    -> (game_gate.Contact, game_gate.Report) fails { GateError } {
+    if frames.len() != 13 { fail GateError.Rejected { code: "WINDOW", detail: "$cls $hz Hz k=$k" } }
+    let contact = game_gate.Contact { event: "landing", hz: hz.to_i64(), near_mm: mm(NEAR_HU.to_f64()), frames: [] }
+    let first = if hz == 30 { 1u64 } else { 0u64 }
+    for start in first..2u64 {
+        contact.frames.clear()
+        for i in 0..12u64 { contact.frames.push(frames[start + i]) }
+        if hz != 30 {
+            let check = game_gate.contact(contact)
+            if check.code != "OK" {
+                fail GateError.Rejected { code: check.code.clone(), detail: "$cls $hz Hz k=$k ${check.detail}" }
+            }
+        }
+    }
+    let result = check_drop(contact, samples, k)?
+    (move contact, move result)
+}
+
+priv fn window(
+    arena: hs_sim.arena.ArenaData, asset: hs_render.HsAsset, index: u64, drop: Drop,
+) -> Window fails { GateError } {
+    let cls = hs_client.sim_class_to_render(CLASSES[index])
+    let app = contact_actor(asset, CLASSES[index])
+    let hip = asset.find_bone("pelvis") ?? fail GateError.Rejected { code: "PELVIS", detail: "$cls" }
+    let step = drop.steps[drop.k - 1]
+    let focus = hs_client.sim_vec3_to_render(step.position).add(hs_render.Vec3.new(0.0f32, 45.0f32, 0.0f32))
+    let state = camera(focus.add(hs_render.Vec3.new(0.0f32, 0.0f32, 185.0f32)), focus)
+    if !visible(arena, state, focus) { fail GateError.Rejected { code: "SUBJECT_HIDDEN", detail: "$cls" } }
+    let view = hs_render.evaluate_camera(state, 1.0f32)
+    let frames: Vec<game_gate.Frame> = []
+    let samples: Vec<Sample> = []
+    let previous: Vec<hs_render.Vec3> = []
+    let planted_frames = 0u64
+    let dip = 0i64
+    let snap = hs_sim.get_render_snapshot(app.world)
+    snap.medkits.clear()
+    snap.player_view.draw_viewmodel = false
+    snap.player_view.eye_pos = hs_sim.math3d.Vec3.new(view.eye.x.to_f64(), view.eye.y.to_f64(), view.eye.z.to_f64())
+    let dt = 1.0f32 / drop.hz.to_f32()
+    for i in 0..drop.steps.len() {
+        let sample = drop.steps[i]
+        snap.enemies[0].pos = sample.position
+        snap.enemies[0].vel = sample.velocity
+        snap.enemies[0].grounded = sample.grounded
+        let impact = sample.impact_tick > 0
+        let uncompressed = 0.0f32
+        if impact {
+            let saved = app.enemy_anims.clone()
+            app.enemy_anims[0].prev_grounded = true
+            emit_actor(mut app, snap, view, dt)
+            uncompressed = app.enemy_anims[0].eval.pose.actor(asset, hip).pos.y
+            app.enemy_anims = move saved
+        }
+        emit_actor(mut app, snap, view, dt)
+        let id = i + 1
+        if id < drop.k - 6 { continue }
+        let actor = app.enemy_anims[0].eval
+        if impact { dip = mm((uncompressed - actor.pose.actor(asset, hip).pos.y).to_f64()) }
+        let support = floor_hit(arena, sample.position.add(hs_sim.math3d.Vec3.new(0.0, 1.0, 0.0)))?
+        let ground = support.point.y.to_f32()
+        let fb = app.frame_buffers
+        if fb.skin_bone_count() != asset.joint_count.to_u64() || fb.instance_count() != 1 {
+            fail GateError.Rejected { code: "ACTOR_DRAW", detail: "$cls frame=$id" }
+        }
+        let measured = measure(asset, fb, view, ground, mut previous)?
+        let offset = shadow_offset(fb, ground, sample.grounded, id)?
+        frames.push(game_gate.Frame {
+            id, foot_mm: mm(measured.sole.to_f64()), depth_mm: measured.depth, x_mm: mm(fb.instance_mats[12].to_f64()), vx_mm_s: mm(sample.velocity.x),
+            input: impact, response: impact && dip > 0,
+        })
+        if id >= drop.k - 5 {
+            if measured.planted > 0 { planted_frames += 1 }
+            samples.push(Sample {
+                tick: sample.tick, age_us: (id * TICK_HZ % drop.hz) * 1000000 / (TICK_HZ * drop.hz),
+                phase: actor.loco_phase, foot_um: microns(measured.sole), planted: measured.planted, drift_um: measured.drift_um, grip_um: grip_error(asset, actor)?,
+                shadows: fb.billboard_quad_count() - 1, shadow_offset_mm: offset,
+            })
+        }
+    }
+    if planted_frames < 3 { fail GateError.Rejected { code: "PLANT", detail: "$cls frames=$planted_frames" } }
+    let (contact, check) = validate_window(frames.view_of(), samples.view_of(), drop.hz, drop.k, cls)?
+    Window {
+        actor: std.text.strip_prefix("$cls", "EnemyClass.") ?? "$cls", impact_tick: step.impact_tick, k: drop.k,
+        validator: if drop.hz == 30 { "hs_gate.check_drop" } else { "game_gate.contact + hs_gate.check_drop" },
+        lead_in: frames[0], interpolation: "latest 200 Hz tick", samples: move samples, hip_dip_mm: dip, contact: move contact, check: move check,
+    }
+}
+
+priv fn landings(arena: hs_sim.arena.ArenaData, pack: [Option<hs_render.HsAsset>]) -> Vec<Window> fails { GateError } {
+    let windows: Vec<Window> = []
+    for hz in [30u64, 60, 120] {
+        let drop = landing(arena, hz)?
+        for i in 0..CLASSES.len() {
+            let slot = hs_client.actor_slot_for_class(CLASSES[i]).to_u64()
+            let .Some(asset) = pack[slot] else { fail GateError.Rejected { code: "SLOT", detail: SLOTS[slot].clone() } }
+            windows.push(window(arena, asset, i, drop)?)
+        }
+    }
+    windows
+}
+
+@derive(std.Json, Copy)
+priv struct ContactParity {
+    airborne: u64
+    grounded: u64
+    max_air_gap_um: i64
+    max_ground_gap_um: i64
+    max_phase_gap: f32
+}
+
+priv fn compare_pair(a: Window, b: Window, mut stats: ContactParity) fails { GateError } {
+    let context = "${a.actor} ${a.contact.hz}/${b.contact.hz} Hz"
+    let before = stats
+    let ratio = (b.contact.hz / a.contact.hz).to_u64()
+    let first = b.contact.frames[0].id
+    for i in 0..a.samples.len() {
+        let x = a.contact.frames[i]
+        let id = x.id * ratio
+        if id < first || id >= first + b.samples.len() { continue }
+        let j = id - first
+        let y = b.contact.frames[j]
+        let tick = a.samples[i].tick
+        if a.impact_tick != b.impact_tick || tick != b.samples[j].tick || x.x_mm != y.x_mm || x.vx_mm_s != y.vx_mm_s {
+            fail GateError.Rejected { code: "CONTACT_DRIFT", detail: "$context tick=$tick" }
+        }
+        let difference = std.f32.abs(a.samples[i].phase - b.samples[j].phase)
+        let phase = std.f32.min(difference, 1.0f32 - difference)
+        if phase > 0.04f32 {
+            fail GateError.Rejected { code: "CONTACT_PHASE", detail: "$context tick=$tick phase_error=$phase" }
+        }
+        stats.max_phase_gap = std.f32.max(stats.max_phase_gap, phase)
+        let gap = (a.samples[i].foot_um - b.samples[j].foot_um).abs()
+        let limit = if tick < a.impact_tick {
+            stats.airborne += 1
+            stats.max_air_gap_um = std.num.max(stats.max_air_gap_um, gap)
+            1000i64
+        } else {
+            stats.grounded += 1
+            stats.max_ground_gap_um = std.num.max(stats.max_ground_gap_um, gap)
+            95i64
+        }
+        if gap > limit { fail GateError.Rejected { code: "SOLE_DRIFT", detail: "$context tick=$tick gap_um=$gap" } }
+    }
+    if stats.airborne == before.airborne || stats.grounded == before.grounded {
+        fail GateError.Rejected { code: "NO_OVERLAP", detail: context }
+    }
+}
+
+priv fn compare_landings(windows: [Window]) -> ContactParity fails { GateError } {
+    let stats = ContactParity { airborne: 0, grounded: 0, max_air_gap_um: 0, max_ground_gap_um: 0, max_phase_gap: 0.0f32 }
+    for a in windows {
+        for b in windows {
+            if a.actor == b.actor && a.contact.hz < b.contact.hz { compare_pair(a, b, mut stats)? }
+        }
+    }
+    stats
+}

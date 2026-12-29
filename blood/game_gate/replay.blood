@@ -1,0 +1,109 @@
+namespace game_gate
+
+@derive(std.Json, Copy)
+pub struct Input { pub ticks: u64, pub axis: i64, pub fire: bool }
+
+@derive(std.Json)
+pub struct Replay {
+    pub hz: u64, pub seed: u64, pub inputs: Vec<Input>
+    pub enabled: bool, pub frame_drift_mm: i64
+    pub min_hits: u64, pub min_travel_mm: i64
+}
+
+@derive(Copy, Eq)
+priv struct State {
+    rng: u64, tick: u64 = 0, x: i64 = 0, travel: i64 = 0
+    hits: u64 = 0, damage: u64 = 0, cooldown: u64 = 0, responses: u64 = 0
+}
+
+priv fn digest(s: State) -> u64 {
+    let h = 14695981039346656037u64
+    for n in [s.rng, s.tick, s.x.to_u64(), s.travel.to_u64(), s.hits, s.damage, s.cooldown, s.responses] {
+        h = (h ^ n).wrapping_mul(1099511628211)
+    }
+    h
+}
+
+priv fn tick(mut s: State, input: Input, r: Replay) {
+    s.tick += 1
+    if s.cooldown > 0 { s.cooldown -= 1 }
+    if !r.enabled { return }
+    if input.axis != 0 || input.fire { s.responses += 1 }
+    let dx = input.axis * (3600i64 / r.hz.to_i64())
+    s.x += dx
+    s.travel += dx.abs()
+    if input.fire && s.cooldown == 0 {
+        s.rng = s.rng.wrapping_mul(6364136223846793005).wrapping_add(1)
+        s.hits += 1
+        s.damage += 12 + (s.rng >> 32) % 7
+        s.cooldown = r.hz / 10
+    }
+}
+
+priv fn accumulate(bank: u64, elapsed: u64) -> u64 {
+    std.num.min(3000u64, bank + std.num.min(600u64, elapsed))
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn run(r: Replay, fps: u64) -> State {
+    let s = State { rng: r.seed }
+    let step = 12000u64 / r.hz
+    let nominal = 12000u64 / fps
+    let bank = 0u64
+    let frame = 0u64
+    let index = 0u64
+    let held = 0u64
+    while index < r.inputs.len() {
+        frame += 1
+        let dt = if frame % 17 == 0 { 1800u64 } else if frame % 2 == 0 { nominal - 12 } else { nominal + 12 }
+        bank = accumulate(bank, dt)
+        s.x += r.frame_drift_mm
+        while bank >= step && index < r.inputs.len() {
+            let input = r.inputs[index]
+            tick(mut s, input, r)
+            bank -= step
+            held += 1
+            if held == input.ticks {
+                held = 0
+                index += 1
+            }
+        }
+    }
+    s
+}
+
+pub fn parity(r: Replay) -> Report {
+    if r.hz != 60 && r.hz != 120 { return report("STEP", "expected 60 or 120 Hz") }
+    if r.frame_drift_mm < -1000 || r.frame_drift_mm > 1000 || r.min_hits == 0 || r.min_travel_mm <= 0 {
+        return report("REPLAY", "invalid drift or goals")
+    }
+    let ticks = 0u64
+    for input in r.inputs {
+        if input.axis < -1 || input.axis > 1 || input.ticks == 0 || input.ticks > 1000000 - ticks {
+            return report("INPUT_RANGE", "invalid axis or duration")
+        }
+        ticks += input.ticks
+    }
+    if ticks < 2 * r.hz { return report("DURATION", "need two seconds") }
+    let a = run(r, 30)
+    let b = run(r, 60)
+    let c = run(r, 120)
+    let first = digest(a)
+    let second = digest(b)
+    let third = digest(c)
+    let hashes = "30=$first 60=$second 120=$third"
+    if a != b || a != c || first != second || first != third {
+        return report("DRIFT", hashes)
+    }
+    if a.responses == 0 { return report("NO_INPUT", hashes) }
+    if a.tick != ticks || a.hits < r.min_hits || a.travel < r.min_travel_mm {
+        return report("OUTCOME", "ticks=${a.tick} hits=${a.hits} travel_mm=${a.travel}")
+    }
+    report("OK", "$hashes ticks=$ticks hits=${a.hits} damage=${a.damage} x_mm=${a.x}")
+}
+
+test "frame clamp and accumulator cap" {
+    assert accumulate(0, 1800) == 600
+    assert accumulate(2900, 200) == 3000
+    assert accumulate(77, 100) == 177
+}

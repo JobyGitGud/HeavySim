@@ -1,0 +1,83 @@
+namespace game_gate
+
+@derive(std.Json)
+pub struct Report { pub code: str, pub detail: str }
+
+pub fn report(code: str, detail: str) -> Report {
+    Report { code: code.clone(), detail: detail.clone() }
+}
+
+@derive(std.Json)
+pub struct Opening {
+    pub name: str, pub height_mm: i64, pub width_mm: i64
+    pub deck_mm: i64, pub collider: bool, pub floor_mm: i64, pub top_mm: i64
+}
+
+@derive(std.Json)
+pub struct Camera {
+    pub slot: str, pub x_mm: i64, pub height_mm: i64, pub z_mm: i64
+    pub yaw_deg: i64, pub pitch_deg: i64, pub vfov_deg: i64
+    pub near_mm: i64, pub far_mm: i64, pub depth_mm: i64, pub fill_permille: i64
+}
+
+@derive(std.Json)
+pub struct World {
+    pub scene: str, pub hero_mm: i64, pub radius_mm: i64
+    pub axes: str, pub units_per_m: i64, pub lux_per_unit: i64
+    pub fill_min: i64, pub fill_max: i64
+    pub openings: Vec<Opening>, pub cameras: Vec<Camera>
+}
+
+priv fn lens(c: Camera, w: World) -> str {
+    if c.slot == "underside_backface" {
+        if c.height_mm < -5000 || c.height_mm > -100 { return "HEIGHT" }
+    } else if c.slot == "overview" {
+        if c.height_mm < 3000 || c.height_mm > 40000 { return "HEIGHT" }
+    } else if c.height_mm < 1000 || c.height_mm > 2400 { return "HEIGHT" }
+    if c.pitch_deg < -90 || c.pitch_deg > 90 || c.yaw_deg < -180 || c.yaw_deg > 180 { return "AIM" }
+    if c.vfov_deg < 35 || c.vfov_deg > 90 { return "FOV" }
+    if c.near_mm < 100 || c.near_mm > 500 { return "NEAR" }
+    if c.depth_mm <= c.near_mm || c.depth_mm > 200000 { return "DEPTH" }
+    if c.far_mm < c.depth_mm || c.far_mm > c.depth_mm * 5 / 4 { return "FAR" }
+    if c.fill_permille < w.fill_min || c.fill_permille > w.fill_max { return "FILL" }
+    "OK"
+}
+
+priv fn same_pose(a: Camera, b: Camera) -> bool {
+    a.x_mm == b.x_mm && a.height_mm == b.height_mm && a.z_mm == b.z_mm && a.yaw_deg == b.yaw_deg && a.pitch_deg == b.pitch_deg
+}
+
+pub fn contract(w: World) -> Report {
+    if w.scene.trim().is_empty() { return report("SCENE", "missing name") }
+    if w.hero_mm != 1800 || w.radius_mm < 200 || w.radius_mm > 600 { return report("CAPSULE", w.scene) }
+    if w.axes != "RH_Y_UP" || w.units_per_m != 1 { return report("AXES", w.scene) }
+    if w.lux_per_unit != 1 { return report("LIGHT_SCALE", w.scene) }
+    if w.fill_min < 1 || w.fill_max > 1000 || w.fill_min >= w.fill_max { return report("FILL_BOUNDS", w.scene) }
+    if w.openings.is_empty() { return report("NO_OPENINGS", w.scene) }
+    for o in w.openings {
+        if o.name.trim().is_empty() || o.height_mm < w.hero_mm + 150 || o.width_mm < 2 * w.radius_mm + 200 {
+            return report("CLEARANCE", o.name)
+        }
+        if o.deck_mm < -1000000 || o.deck_mm > 1000000 { return report("SURFACE", o.name) }
+        if !o.collider || o.floor_mm < o.deck_mm - 20 || o.floor_mm > o.deck_mm + 20 {
+            return report("COLLIDER", o.name)
+        }
+        if o.top_mm > o.deck_mm + 20 { return report("BURIED", o.name) }
+    }
+    for slot in ["approach", "closest_interaction", "aftermath", "underside_backface", "overview"] {
+        let count = 0u64
+        for c in w.cameras {
+            if c.slot == slot { count += 1 }
+        }
+        if count != 1 { return report("SLOT", slot) }
+    }
+    if w.cameras.len() != 5 { return report("SLOT", "extra camera") }
+    for i in 0..5u64 {
+        let code = lens(w.cameras[i], w)
+        if code != "OK" { return report(code, w.cameras[i].slot) }
+        for j in 0..i {
+            if same_pose(w.cameras[i], w.cameras[j]) { return report("DUPLICATE_POSE", w.cameras[i].slot) }
+        }
+    }
+    report("OK", w.scene)
+}

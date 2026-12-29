@@ -1,0 +1,35 @@
+namespace hs_gate
+
+test "scene work counts submitted instances and rejects bad mesh and instance ranges" {
+    provide { std.sys.Host } {
+        let app = hs_client.ClientApp.new(SEED.to_u32())
+        for slot in hs_client.SLOT_SCOUT.to_u64()..hs_client.SLOT_MEDIGUN.to_u64() + 1 {
+            app.assets[slot] = .Some(source_asset(slot)?)
+        }
+        combat_scene(mut app)
+        assert app.step_frame_core(0.0) == 1
+        let fb = app.frame_buffers
+        let peak = empty_workload()
+        check_draws(fb, app.assets.view_of(), mut peak)?
+        assert peak.scene_draws >= fb.draw_count() && peak.triangles > peak.scene_draws
+        assert peak.skin_bytes == fb.skin_bone_count() * 64
+        assert peak.effect_bytes > 0 && peak.buffer_bytes > peak.skin_bytes + peak.effect_bytes
+        let first = command_triangles(fb, app.assets.view_of(), 0)?
+        let mesh = fb.draw_cmds[1]
+        fb.draw_cmds[1] = 0xffffffffu32
+        let invalid = try {
+            let _ = command_triangles(fb, app.assets.view_of(), 0)?
+            ""
+        } catch { GateError.Rejected { code, .. } => code }
+        assert invalid == "DRAW_MESH"
+        fb.draw_cmds[1] = mesh
+        fb.draw_cmds[4] = 2
+        assert command_triangles(fb, app.assets.view_of(), 0)? == 2 * first
+        fb.draw_cmds[3] = fb.instance_count().to_u32() - 1
+        let overflow = try {
+            let _ = command_triangles(fb, app.assets.view_of(), 0)?
+            ""
+        } catch { GateError.Rejected { code, .. } => code }
+        assert overflow == "DRAW_RANGE"
+    }
+}

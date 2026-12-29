@@ -144,9 +144,12 @@ priv fn solve_weapon_grips(asset: HsAsset, rig: RigBindings, base: BonePose, mut
     let .Some(w) = rig.weapon else { return }
     let mount = pose.actor(asset, w)
     let carry = weapon_carry(asset, rig, base, pose, cls, mount, stride)
+    let turn = carry.rot.mul(mount.rot.conjugate())
+    let swing = Vec3.new(turn.x, turn.y, turn.z).len()
+    let displaced = carry.pos.sub(mount.pos).len_sq() > 1e-8f32 || swing > 1e-5f32
     for side in [1u64, 0u64] {
         let .Some(chain) = rig.arms[side] else { continue }
-        let adjusted = side == 1u64 && asset.nodes[w].parent_idx == chain.end.to_i32() && (carry.pos != mount.pos || carry.rot != mount.rot)
+        let adjusted = side == 1u64 && asset.nodes[w].parent_idx == chain.end.to_i32() && displaced
         let relative = match rig.rest_grips[side] {
             .Some(v) => v,
             .None => {
@@ -186,9 +189,8 @@ priv fn solve_weapon_grips(asset: HsAsset, rig: RigBindings, base: BonePose, mut
             let barrel = carry.rot.rotate_vec3(Vec3.new(0.0f32, 1.0f32, 0.0f32))
             let out = Vec3.new(-barrel.z, 0.0f32, barrel.x).normalize()
             let guide = out.add(Vec3.new(0.0f32, -0.64f32, 0.0f32)).add(natural.normalize().scale(1.25f32))
-            let turn = carry.rot.mul(mount.rot.conjugate())
             let travel = target.pos.sub(pose.actor(asset, chain.end).pos).len()
-            let raising = ease(0.0f32, 6.35f32, travel + 9.0f32 * sqrt_f32(1.0f32 - turn.w * turn.w))
+            let raising = ease(0.0f32, 6.35f32, travel + 9.0f32 * swing)
             pole = unit_perpendicular(axis, pole).lerp(guide, raising)
         }
         pose.solve_two_bone(asset, chain, target, pole)
