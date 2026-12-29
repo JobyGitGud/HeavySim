@@ -209,6 +209,7 @@ pub fn on_init(mut s: AppState, mut cmds: web.Cmds<AppMsg>) {
     cmds.match_media(motion_sub, "(prefers-reduced-motion: reduce)")
     request_leaderboard(mut s, mut cmds)
     request_auth_me(mut s, mut cmds)
+    cmds.raf(s.effects.once(.MeasureViewport))
 }
 
 pub fn on(mut s: AppState, move msg: AppMsg, ev: web.Event, mut cmds: web.Cmds<AppMsg>) -> bool {
@@ -856,6 +857,14 @@ priv fn handle_fetch_err(mut s: AppState, tag: ReqTag, err: str, mut cmds: web.C
     }
 }
 
+priv fn set_viewport(mut s: AppState, w: f64, h: f64) -> bool {
+    if !std.f64.is_finite(w) || !std.f64.is_finite(h) || w <= 0.0 || h <= 0.0 { return false }
+    if s.viewport_w == w && s.viewport_h == h { return false }
+    s.viewport_w = w
+    s.viewport_h = h
+    !s.hud.damage_numbers.is_empty()
+}
+
 pub fn on_notify(
     mut s: AppState,
     kind: u32,
@@ -919,13 +928,13 @@ pub fn on_notify(
             }
             false
         }
+        .Frame(id, frame) => {
+            let .Some(.MeasureViewport) = s.effects.take(id) else { return false }
+            set_viewport(mut s, frame.vw, frame.vh)
+        }
         .WindowResize(re) => {
-            if re.width > 0.0 && re.height > 0.0 {
-                s.viewport_w = re.width
-                s.viewport_h = re.height
-            }
             send_arena_port(mut s, "window_resize\n", mut cmds)
-            false
+            set_viewport(mut s, re.width, re.height)
         }
         .Media(_id, reduced) => {
             if reduced {

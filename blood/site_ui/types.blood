@@ -76,6 +76,7 @@ pub enum ReqTag {
     FetchRunSubmit(u32)
     SubKeydown
     SubResize
+    MeasureViewport
     SubReducedMotion
 }
 

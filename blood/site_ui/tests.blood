@@ -631,3 +631,30 @@ test "a silent death retires the same actor's pain before revisiting an empty do
         assert rt.active.is_empty() && rt.fades.is_empty()
     }
 }
+
+test "damage labels measure the initial viewport before the first resize" {
+    let s = init_state("")
+    let cmds = web.Cmds.new<AppMsg>()
+    on_init(mut s, mut cmds)
+    let frame_id = 0u32
+    for i in 0u64..cmds.host.len() {
+        if cmds.host[i].kind == web.CMD_RAF {
+            assert frame_id == 0u32
+            frame_id = cmds.host[i].req_id
+        }
+    }
+    assert frame_id > 0u32
+    cmds.clear()
+    let _ = on_notify(mut s, web.HOST_RAF.to_u32(), frame_id, "50,0,2,1920,1080,0", mut cmds)
+    assert s.viewport_w == 1920.0 && s.viewport_h == 1080.0
+    assert cmds.host.is_empty()
+    s.mode = .Playing
+    let payload = "{\"damageNumbers\":[{\"id\":1,\"enemyId\":3,\"x\":0.25,\"y\":0.25,\"amount\":141,\"crit\":true,\"alpha\":1}]}"
+    assert parse_arena_hud_frame(payload, mut s.hud, .Playing) is .Some(_)
+    let v = web.View.new<AppMsg>()
+    draw(s, mut v)
+    assert v.render_html(.Static).contains("translate3d(480px,270px,0)")
+    let _ = on_notify(mut s, web.HOST_WINDOW_RESIZE.to_u32(), 0u32, "1280,800,1", mut cmds)
+    let _ = on_notify(mut s, web.HOST_RAF.to_u32(), frame_id, "75,0,2,1920,1080,0", mut cmds)
+    assert s.viewport_w == 1280.0 && s.viewport_h == 800.0
+}
