@@ -1171,3 +1171,396 @@ test "fresh sim restart and explicit client seed consume the same random stream"
         assert sim.enemies.spawn_queue[i] == client.enemies.spawn_queue[i]
     }
 }
+
+test "effects clocks clamp negative and oversized steps" {
+    let fx = hs_sim.effects.CombatEffects.new()
+    let rng = hs_sim.math3d.Prng.new(11u64)
+    let pos = hs_sim.math3d.Vec3.zero()
+    fx.add_explosion(pos, 120.0, mut rng)
+    fx.add_damage_number(3u32, 12.0, pos, false)
+    for dt in [-0.2f64, 0.0] {
+        fx.update(dt)
+        fx.advance_damage_numbers(dt)
+        assert fx.explosions[0].age == 0.0
+        assert fx.sparks[0].pos == pos
+        assert fx.damage_numbers[0].age == 0.0
+        assert fx.damage_numbers[0].world_pos == pos
+    }
+    fx.update(2.0)
+    fx.advance_damage_numbers(2.0)
+    assert fx.explosions[0].age == 0.1
+    assert fx.sparks[0].age == 0.1
+    assert fx.damage_numbers.len() == 1u64
+    assert fx.damage_numbers[0].age == 0.1
+    assert approx_eq(fx.damage_numbers[0].world_pos.y, 2.8, 1e-12)
+}
+
+test "effects reject nonfinite rays without consuming randomness" {
+    let fx = hs_sim.effects.CombatEffects.new()
+    let rng = hs_sim.math3d.Prng.new(17u64)
+    for bad in [std.f64.NAN, std.f64.INFINITY, std.f64.NEG_INFINITY] {
+        let point = hs_sim.math3d.Vec3.new(0.0, bad, 5.0)
+        fx.add_tracer(hs_sim.math3d.Vec3.zero(), point, mut rng)
+        assert fx.tracer_cursor == 0u64
+        assert !fx.tracers[0].active
+        assert rng.state == 17u64
+    }
+}
+
+test "effects batch the newest matching popup through 0.55 seconds" {
+    let fx = hs_sim.effects.CombatEffects.new()
+    let pos = hs_sim.math3d.Vec3.zero()
+    let head = hs_sim.math3d.Vec3.new(1.0, 2.0, 3.0)
+    fx.add_damage_number(7u32, 0.1, pos, false)
+    fx.add_damage_number(7u32, 2.6, pos, false)
+    fx.add_damage_number(8u32, -4.0, pos, true)
+    fx.advance_damage_numbers(0.05)
+    fx.add_damage_number(7u32, 1.2, head, true)
+    assert fx.damage_numbers.len() == 3u64
+    assert fx.damage_numbers[0].amount == 1 && fx.damage_numbers[2].amount == 1
+    assert fx.damage_numbers[1].amount == 4 && fx.damage_numbers[1].age == 0.05
+    assert fx.damage_numbers[1].world_pos == head
+    fx.damage_numbers[1].age = hs_sim.effects.BATCH_WINDOW_SEC
+    fx.add_damage_number(7u32, 3.5, pos, true)
+    assert fx.damage_numbers[1].amount == 8 && fx.damage_numbers[1].age == 0.14
+    assert fx.damage_numbers[1].world_pos == pos
+    for _ in 0u64..6u64 { fx.advance_damage_numbers(0.1) }
+    fx.add_damage_number(7u32, 5.0, head, true)
+    assert fx.damage_numbers.len() == 4u64
+    assert fx.damage_numbers[1].amount == 8
+    assert fx.damage_numbers[3].id == 4u32 && fx.damage_numbers[3].amount == 5
+    assert fx.damage_numbers[3].age == 0.0 && fx.damage_numbers[3].world_pos == head
+}
+
+test "effects evict damage numbers in strict FIFO order" {
+    let fx = hs_sim.effects.CombatEffects.new()
+    for hit in 1u64..=83u64 {
+        fx.add_damage_number(1u32, hit.to_f64(), hs_sim.math3d.Vec3.zero(), false)
+        let count = std.num.min(40u64, hit)
+        assert fx.damage_numbers.len() == count
+        for i in 0u64..count {
+            let expected = hit - count + i + 1u64
+            assert fx.damage_numbers[i].id == expected.to_u32()
+            assert fx.damage_numbers[i].amount == expected.to_i64()
+        }
+    }
+}
+
+priv fn assert_finite_point(v: hs_sim.math3d.Vec3) {
+    assert std.f64.is_finite(v.x) && std.f64.is_finite(v.y) && std.f64.is_finite(v.z)
+}
+
+priv fn assert_outward_sparks(fx: hs_sim.effects.CombatEffects, unit: hs_sim.math3d.Vec3) {
+    for i in 0u64..5u64 {
+        let s = fx.sparks[i]
+        assert s.active && s.vel.dot(unit) > 0.0
+        assert_finite_point(s.pos)
+        assert_finite_point(s.vel)
+        assert std.f64.is_finite(s.current_scale) && s.current_scale > 0.0
+    }
+}
+
+test "effects reflect seeded world sparks across scaled surface normals" {
+    let rng = hs_sim.math3d.Prng.new(73u64)
+    let fx = hs_sim.effects.CombatEffects.new()
+    let pos = hs_sim.math3d.Vec3.new(12.0, 34.0, 56.0)
+    for i in 0u64..128u64 {
+        let unit = match i {
+            0 => hs_sim.math3d.Vec3.new(1.0, 0.0, 0.0)
+            1 => hs_sim.math3d.Vec3.new(0.0, 1.0, 0.0)
+            2 => hs_sim.math3d.Vec3.new(0.0, 0.0, -1.0)
+            3 => hs_sim.math3d.Vec3.new(1.0, -1.0, 1.0).normalize()
+            _ => hs_sim.math3d.Vec3.new(rng.next_range(-1.0, 1.0), rng.next_range(-1.0, 1.0), rng.next_range(-1.0, 1.0)).normalize()
+        }
+        let raw = match i {
+            0 => unit.scale(1e-4)
+            2 => unit.scale(1e250)
+            _ => if i % 2u64 == 0u64 { unit.scale(rng.next_range(0.001, 500.0)) } else { unit }
+        }
+        fx.reset()
+        assert fx.add_impact(pos, false, .Some(raw), mut rng)
+        assert fx.spark_cursor == 5u64
+        assert_outward_sparks(fx, unit)
+        let initial = fx.sparks[0].clone()
+        let dt = hs_sim.tf2.SIM_FIXED_DT
+        fx.update(dt)
+        assert_outward_sparks(fx, unit)
+        let stepped = fx.sparks[0]
+        assert approx_eq(stepped.vel.y, initial.vel.y - 520.0 * 0.9 * dt, 1e-10)
+        assert stepped.pos == pos.add_scaled(stepped.vel, dt)
+        let t = dt / initial.max_age
+        assert approx_eq(stepped.current_scale, initial.base_scale * (1.0 - t * t * 0.96), 1e-12)
+    }
+}
+
+test "effects ignore tiny world normals and spawn four enemy sparks" {
+    let pos = hs_sim.math3d.Vec3.zero()
+    let tiny = hs_sim.math3d.Vec3.new(0.0, 0.0, 0.000099)
+    let fx = hs_sim.effects.CombatEffects.new()
+    let reference = hs_sim.effects.CombatEffects.new()
+    let rng = hs_sim.math3d.Prng.new(819u64)
+    let other = rng
+    assert fx.add_impact_decal(pos, tiny, mut rng).is_none()
+    assert fx.add_impact_decal(pos, pos, mut rng).is_none()
+    assert fx == reference && rng == other
+    fx.add_impact(pos, false, .Some(tiny), mut rng)
+    reference.add_impact(pos, false, .None, mut other)
+    assert fx == reference && fx.spark_cursor == 5u64
+    fx.add_impact(pos, true, .Some(hs_sim.math3d.Vec3.new(2.0, 1.0, 4.0)), mut rng)
+    reference.add_impact(pos, true, .None, mut other)
+    assert fx == reference && fx.spark_cursor == 9u64
+}
+
+priv fn saturate_effects(mut fx: hs_sim.effects.CombatEffects, mut rng: hs_sim.math3d.Prng) {
+    let n = hs_sim.math3d.Vec3.new(0.0, 1.0, 0.0)
+    for i in 0u64..211u64 {
+        let pos = hs_sim.math3d.Vec3.new(i.to_f64(), 0.0, 0.0)
+        if i < 53u64 { fx.add_tracer(pos, pos.add_scaled(n, 10.0), mut rng) }
+        if i < 15u64 { fx.add_explosion(pos, 40.0, mut rng) }
+        fx.add_impact_decal(pos, n, mut rng)
+    }
+    assert fx.add_damage_number(1u32, 8.0, n, false)
+}
+
+priv fn assert_no_transients(fx: hs_sim.effects.CombatEffects) {
+    for t in fx.tracers { assert !t.active }
+    for s in fx.sparks { assert !s.active }
+    for e in fx.explosions { assert !e.active }
+    assert fx.damage_numbers.is_empty()
+}
+
+test "effects rings overwrite oldest slots and reset clears every pool" {
+    let fx = hs_sim.effects.CombatEffects.new()
+    let rng = hs_sim.math3d.Prng.new(55u64)
+    saturate_effects(mut fx, mut rng)
+    assert fx.tracers.len() == 48u64 && fx.tracer_cursor == 5u64
+    assert fx.sparks.len() == 96u64 && fx.spark_cursor == 24u64
+    assert fx.explosions.len() == 12u64 && fx.explosion_cursor == 3u64
+    for t in fx.tracers { assert t.active && t.start.x >= 5.0 }
+    for s in fx.sparks { assert s.active && s.pos.x >= 3.0 }
+    for e in fx.explosions { assert e.active && e.pos.x >= 3.0 }
+    assert fx.tracers[0].start.x == 48.0
+    assert fx.sparks[0].pos.x == 12.0 && fx.explosions[0].pos.x == 12.0
+    assert fx.decals.len() == 192u64 && fx.decal_toggle == 1u64
+    assert fx.decal_count_a == 96u64 && fx.decal_count_b == 96u64
+    assert fx.decal_cursor_a == 10u64 && fx.decal_cursor_b == 9u64
+    for i in 19u64..211u64 {
+        let variant = i % 2u64
+        let slot = fx.decals[variant * 96u64 + (i / 2u64) % 96u64]
+        assert slot.active && slot.variant == variant.to_u8() && slot.pos.x == i.to_f64()
+    }
+    for _ in 0u64..10u64 {
+        fx.update(0.1)
+        fx.advance_damage_numbers(0.1)
+    }
+    assert_no_transients(fx)
+    for d in fx.decals { assert d.active }
+    fx.reset()
+    saturate_effects(mut fx, mut rng)
+    fx.reset()
+    assert_no_transients(fx)
+    for d in fx.decals { assert !d.active }
+    assert fx.tracer_cursor == 0u64 && fx.spark_cursor == 0u64 && fx.explosion_cursor == 0u64
+    assert fx.decal_cursor_a == 0u64 && fx.decal_cursor_b == 0u64 && fx.decal_toggle == 0u64
+    assert fx.decal_count_a == 0u64 && fx.decal_count_b == 0u64 && fx.next_damage_id == 1u32
+    assert hs_sim.effects.CombatEffects.restore(fx.snapshot()).is_ok()
+}
+
+test "effects single variant decals wrap independently with seeded sizing and lift" {
+    let fx = hs_sim.effects.CombatEffects.new()
+    let rng = hs_sim.math3d.Prng.new(231u64)
+    let expected = rng
+    let pos = hs_sim.math3d.Vec3.new(10.0, 12.0, 14.0)
+    for i in 0u64..205u64 {
+        let normal = if i == 0u64 {
+            hs_sim.math3d.Vec3.new(0.0, 0.0, -1e-4)
+        } else if i == 1u64 {
+            hs_sim.math3d.Vec3.new(0.01, 0.0, -2.0)
+        } else {
+            hs_sim.math3d.Vec3.new(1.0, 2.0, -3.0)
+        }
+        let options = hs_sim.effects.DecalOptions { use_pbr: i % 2u64 == 0u64, has_alt_variant: false }
+        let index = fx.place_impact_decal(pos, normal, options, mut rng) ?? 192u64
+        assert index == i % 96u64
+        let d = fx.decals[index]
+        assert d.active && d.variant == 0u8
+        assert d.normal.distance_to(normal.normalize()) < 1e-12
+        assert d.pos == pos.add_scaled(d.normal, 0.35)
+        let q = d.rot
+        let forward = hs_sim.math3d.Vec3.new(2.0 * (q.x * q.z + q.w * q.y), 2.0 * (q.y * q.z - q.w * q.x), 1.0 - 2.0 * (q.x * q.x + q.y * q.y))
+        assert forward.distance_to(d.normal) < 1e-10
+        let _roll = expected.next_f64()
+        let diameter = if options.use_pbr { 6.6 + expected.next_f64() * 2.8 } else { 4.4 + expected.next_f64() * 2.4 }
+        let aspect = if options.use_pbr { 0.88 + expected.next_f64() * 0.24 } else { 1.0 }
+        assert d.scale_x == diameter * aspect && d.scale_y == diameter / aspect
+    }
+    assert rng == expected && fx.decal_toggle == 0u64
+    assert fx.decal_count_a == 96u64 && fx.decal_cursor_a == 13u64
+    assert fx.decal_count_b == 0u64 && fx.decal_cursor_b == 0u64
+    for i in 0u64..192u64 { assert fx.decals[i].active == (i < 96u64) }
+    let n = hs_sim.math3d.Vec3.new(1.0, 0.0, 0.0)
+    let single = hs_sim.effects.DecalOptions { use_pbr: false, has_alt_variant: false }
+    assert fx.add_impact_decal(pos, n, mut rng) == .Some(13u64)
+    assert fx.place_impact_decal(pos, n, single, mut rng) == .Some(14u64)
+    assert fx.add_impact_decal(pos, n, mut rng) == .Some(96u64)
+    assert fx.decal_count_a == 96u64 && fx.decal_count_b == 1u64
+    assert fx.decal_cursor_a == 15u64 && fx.decal_cursor_b == 1u64
+}
+
+test "effects cull short rays and cap tracer start offset" {
+    let fx = hs_sim.effects.CombatEffects.new()
+    let rng = hs_sim.math3d.Prng.new(9u64)
+    let start = hs_sim.math3d.Vec3.new(1.0, 2.0, 3.0)
+    let dir = hs_sim.math3d.Vec3.new(0.0, 0.0, -1.0)
+    assert !fx.add_tracer(start, start.add_scaled(dir, 3.999), mut rng)
+    assert fx.tracer_cursor == 0u64 && rng.state == 9u64
+    assert fx.add_tracer(start, start.add_scaled(dir, 4.0), mut rng)
+    assert fx.tracers[0].start == start.add_scaled(dir, 1.0)
+    let end = start.add_scaled(dir, 300.0)
+    assert fx.add_tracer(start, end, mut rng)
+    assert fx.tracers[1].start == start.add_scaled(dir, 26.0) && fx.tracers[1].end == end
+    fx.update(0.059)
+    assert fx.tracers[1].active
+    fx.update(0.001)
+    assert !fx.tracers[1].active
+}
+
+test "effects explosions burst upward and follow cubic radius and opacity curves" {
+    let fx = hs_sim.effects.CombatEffects.new()
+    let rng = hs_sim.math3d.Prng.new(231u64)
+    let pos = hs_sim.math3d.Vec3.zero()
+    fx.add_explosion(pos, 1.0, mut rng)
+    assert fx.explosions[0].max_radius == 22.0 && fx.spark_cursor == 8u64
+    for i in 0u64..8u64 { assert fx.sparks[i].active && fx.sparks[i].vel.y > 0.0 }
+    fx.add_explosion(pos, 200.0, mut rng)
+    assert fx.explosions[1].max_radius == 104.0
+    for step in 0u64..68u64 {
+        for e in fx.explosions.view_of()[0u64..2u64] {
+            assert e.active && e.max_age == 0.34
+            let t = step.to_f64() / 68.0
+            let ease = 1.0 - std.f64.pow(1.0 - t, 3.0)
+            assert e.outer_radius > 0.0 && e.outer_radius <= e.max_radius
+            assert e.core_radius >= 1.0 && e.core_radius <= e.max_radius
+            assert e.ring_radius > 0.0 && e.ring_radius <= 1.3 * e.max_radius
+            assert approx_eq(e.outer_opacity, 0.36 * (1.0 - t) * (1.0 - t * 0.35), 1e-12)
+            assert approx_eq(e.core_opacity, std.f64.max(0.0, 0.48 * (1.0 - t * 1.45)), 1e-12)
+            assert approx_eq(e.ring_opacity, 0.32 * (1.0 - t), 1e-12)
+            if step > 0u64 {
+                assert approx_eq(e.outer_radius, e.max_radius * (0.2 + 0.8 * ease), 1e-10)
+                assert approx_eq(e.core_radius, e.max_radius * (0.14 + 0.45 * ease) * (1.0 - t * 0.45), 1e-10)
+                assert approx_eq(e.ring_radius, e.max_radius * (0.25 + 1.05 * ease), 1e-10)
+            }
+        }
+        fx.update(hs_sim.tf2.SIM_FIXED_DT)
+    }
+    assert !fx.explosions[0].active && !fx.explosions[1].active
+}
+
+test "effects reject nonfinite inputs atomically across every pool and clock" {
+    let fx = hs_sim.effects.CombatEffects.new()
+    let rng = hs_sim.math3d.Prng.new(991u64)
+    saturate_effects(mut fx, mut rng)
+    let before = fx.snapshot()
+    let seed = rng
+    let pos = hs_sim.math3d.Vec3.new(1.0, 2.0, 3.0)
+    for bad in [std.f64.NAN, std.f64.INFINITY, std.f64.NEG_INFINITY] {
+        assert !fx.update(bad)
+        assert !fx.advance_damage_numbers(bad)
+        assert !fx.add_explosion(pos, bad, mut rng)
+        assert !fx.add_damage_number(1u32, bad, pos, true)
+        for point in [hs_sim.math3d.Vec3.new(bad, 1.0, 2.0), hs_sim.math3d.Vec3.new(1.0, bad, 2.0), hs_sim.math3d.Vec3.new(1.0, 2.0, bad)] {
+            assert !fx.add_tracer(point, pos, mut rng)
+            assert !fx.add_tracer(pos, point, mut rng)
+            assert !fx.add_impact(point, false, .None, mut rng)
+            assert !fx.add_impact(pos, false, .Some(point), mut rng)
+            assert !fx.add_impact(pos, true, .Some(point), mut rng)
+            assert fx.add_impact_decal(point, pos, mut rng).is_none()
+            assert fx.add_impact_decal(pos, point, mut rng).is_none()
+            assert !fx.add_explosion(point, 40.0, mut rng)
+            assert !fx.add_damage_number(1u32, 10.0, point, true)
+            assert !fx.add_damage_number(1u32, 10.0, point, false)
+            assert fx == before.state && rng == seed
+        }
+    }
+    assert !fx.add_damage_number(1u32, std.f64.MAX, pos, false)
+    assert fx == before.state
+    fx.damage_numbers[0].amount = std.i64.MAX
+    assert !fx.add_damage_number(1u32, 1.0, pos, true)
+    assert fx.damage_numbers[0].amount == std.i64.MAX
+}
+
+priv fn emit_seeded_effects(mut fx: hs_sim.effects.CombatEffects, mut rng: hs_sim.math3d.Prng, tick: u64) {
+    let pos = hs_sim.math3d.Vec3.new(rng.next_range(-2.0, 2.0), 4.0, tick.to_f64())
+    let end = pos.add(hs_sim.math3d.Vec3.new(5.0, 2.0, 1.0))
+    assert fx.add_tracer(pos, end, mut rng)
+    assert fx.add_impact(pos, false, .Some(end), mut rng)
+    assert fx.add_impact_decal(pos, end, mut rng).is_some()
+    if tick % 5u64 == 0u64 { assert fx.add_explosion(pos, 80.0, mut rng) }
+    assert fx.add_damage_number((tick % 7u64).to_u32(), 11.0, end, tick % 3u64 == 0u64)
+    assert fx.update(0.016)
+    assert fx.advance_damage_numbers(hs_sim.tf2.SIM_FIXED_DT)
+}
+
+test "effects snapshot resumes every slot and cursor from a seeded midstream checkpoint" {
+    let fx = hs_sim.effects.CombatEffects.new()
+    let rng = hs_sim.math3d.Prng.new(20270102u64)
+    for tick in 0u64..209u64 { emit_seeded_effects(mut fx, mut rng, tick) }
+    let snap = fx.snapshot()
+    let saved_rng = rng
+    let replay_rng = saved_rng
+    let .Ok(restored) = hs_sim.effects.CombatEffects.restore(snap) else {
+        assert false
+        return
+    }
+    assert restored == fx
+    for tick in 209u64..425u64 {
+        emit_seeded_effects(mut fx, mut rng, tick)
+        assert restored != fx
+        emit_seeded_effects(mut restored, mut replay_rng, tick)
+        assert restored == fx && rng == replay_rng
+    }
+    restored.reset()
+    assert restored != fx && snap.state != fx
+    let .Ok(again) = hs_sim.effects.CombatEffects.restore(snap) else {
+        assert false
+        return
+    }
+    let fresh = hs_sim.effects.CombatEffects.new()
+    let fresh_rng = hs_sim.math3d.Prng.new(20270102u64)
+    for tick in 0u64..209u64 { emit_seeded_effects(mut fresh, mut fresh_rng, tick) }
+    assert fresh == again && saved_rng == fresh_rng
+}
+
+priv fn assert_rejected_snapshot(fx: hs_sim.effects.CombatEffects, corrupt: (mut hs_sim.effects.CombatEffects) -> ()) {
+    let snap = fx.snapshot()
+    corrupt(mut snap.state)
+    assert hs_sim.effects.CombatEffects.restore(snap).is_err()
+}
+
+test "effects restore rejects malformed lengths cursors counts and slot data" {
+    let fx = hs_sim.effects.CombatEffects.new()
+    let rng = hs_sim.math3d.Prng.new(34u64)
+    emit_seeded_effects(mut fx, mut rng, 0u64)
+    assert_rejected_snapshot(fx) { mut state => state.tracers.truncate(47u64) }
+    assert_rejected_snapshot(fx) { mut state => state.sparks.truncate(95u64) }
+    assert_rejected_snapshot(fx) { mut state => state.explosions.truncate(11u64) }
+    assert_rejected_snapshot(fx) { mut state => state.decals.truncate(96u64) }
+    assert_rejected_snapshot(fx) { mut state => state.damage_numbers = Vec.filled(41u64, fx.damage_numbers[0]) }
+    assert_rejected_snapshot(fx) { mut state => state.tracer_cursor = 48u64 }
+    assert_rejected_snapshot(fx) { mut state => state.spark_cursor = 96u64 }
+    assert_rejected_snapshot(fx) { mut state => state.explosion_cursor = 12u64 }
+    assert_rejected_snapshot(fx) { mut state => state.decal_cursor_a = 96u64 }
+    assert_rejected_snapshot(fx) { mut state => state.decal_cursor_b = 96u64 }
+    assert_rejected_snapshot(fx) { mut state => state.decal_count_a = 97u64 }
+    assert_rejected_snapshot(fx) { mut state => state.decal_count_b = 97u64 }
+    assert_rejected_snapshot(fx) { mut state => state.decal_toggle = 2u64 }
+    assert_rejected_snapshot(fx) { mut state => state.next_damage_id = 0u32 }
+    assert_rejected_snapshot(fx) { mut state => state.decals[0].variant = 1u8 }
+    assert_rejected_snapshot(fx) { mut state => state.decals[96].active = true }
+    assert_rejected_snapshot(fx) { mut state => state.tracers[47].end.z = std.f64.NAN }
+    assert_rejected_snapshot(fx) { mut state => state.sparks[0].rot.w = std.f64.INFINITY }
+    assert_rejected_snapshot(fx) { mut state => state.explosions[0].ring_opacity = std.f64.NEG_INFINITY }
+    assert_rejected_snapshot(fx) { mut state => state.decals[191].scale_y = std.f64.NAN }
+    assert_rejected_snapshot(fx) { mut state => state.damage_numbers[0].world_pos.x = std.f64.INFINITY }
+    assert hs_sim.effects.CombatEffects.restore(fx.snapshot()).is_ok()
+}

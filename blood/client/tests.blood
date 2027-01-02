@@ -698,3 +698,24 @@ test "skipped frames do not slow wave banners damage cues or minigun heat" {
     assert capped.world.total_ticks == 200u64
     assert capped.pov_vm.fire_heat > 0.0f32
 }
+
+test "impact batches retain 96 decals per variant after wrap" {
+    let app = ClientApp.new(7u32)
+    load_all_synthetic_assets(mut app)
+    let rng = hs_sim.math3d.Prng.new(91u64)
+    let fx = hs_sim.effects.CombatEffects.new()
+    for i in 0u64..211u64 {
+        fx.add_impact_decal(hs_sim.math3d.Vec3.new(i.to_f64(), 0.0, 0.0), hs_sim.math3d.Vec3.new(0.0, 1.0, 0.0), mut rng)
+    }
+    let fb = hs_render.SceneFrameBuffers.new()
+    emit_impacts(mut fb, app.assets, fx.decals.view_of())
+    assert fb.draw_count() == 2u64
+    assert fb.instance_count() == 192u64
+    assert fb.draw_cmds[0u64] == SLOT_BULLET_DECAL_A && fb.draw_cmds[8u64] == SLOT_BULLET_DECAL_B
+    assert fb.draw_cmds[4u64] == 96u32 && fb.draw_cmds[12u64] == 96u32
+    for i in 0u64..192u64 {
+        let x = fb.instance_mats[i * 16u64 + 12u64].to_u64()
+        assert x >= 19u64 && x <= 210u64
+        assert x % 2u64 == i / 96u64
+    }
+}
