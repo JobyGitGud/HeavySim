@@ -10,7 +10,12 @@ pub const MAX_DAMAGE_NUMBERS: u64 = 40u64
 pub const DECAL_NORMAL_LIFT: f64 = 0.35
 pub const TRACER_TAIL_BRIGHTNESS: f64 = 0.25
 pub const TRACER_PEAK_OPACITY: f64 = 0.9
+pub const TRACER_MIN_LENGTH: f64 = 4.0
+pub const TRACER_MAX_START_OFFSET: f64 = 26.0
+pub const SPARK_GRAVITY: f64 = 520.0
+pub const DAMAGE_NUM_RISE_SPEED: f64 = 28.0
 
+@derive(Eq)
 pub struct TracerSlot {
     pub active: bool
     pub age: f64
@@ -35,6 +40,7 @@ pub fn TracerSlot.inactive() -> TracerSlot {
     }
 }
 
+@derive(Eq)
 pub struct SparkSlot {
     pub active: bool
     pub pos: hs_sim.math3d.Vec3
@@ -67,6 +73,7 @@ pub fn SparkSlot.inactive() -> SparkSlot {
     }
 }
 
+@derive(Eq)
 pub struct ExplosionSlot {
     pub active: bool
     pub pos: hs_sim.math3d.Vec3
@@ -97,6 +104,13 @@ pub fn ExplosionSlot.inactive() -> ExplosionSlot {
     }
 }
 
+@derive(Copy)
+pub struct DecalOptions {
+    pub use_pbr: bool
+    pub has_alt_variant: bool
+}
+
+@derive(Eq)
 pub struct DecalSlot {
     pub active: bool
     pub variant: u8
@@ -129,13 +143,17 @@ pub struct DamageNumberSlot {
     pub max_age: f64
 }
 
+@derive(Eq)
 pub struct CombatEffects {
     pub tracers: Vec<TracerSlot>
     pub tracer_cursor: u64
     pub sparks: Vec<SparkSlot>
     pub spark_cursor: u64
     pub decals: Vec<DecalSlot>
-    pub decal_cursor: u64
+    pub decal_cursor_a: u64
+    pub decal_count_a: u64
+    pub decal_cursor_b: u64
+    pub decal_count_b: u64
     pub decal_toggle: u64
     pub explosions: Vec<ExplosionSlot>
     pub explosion_cursor: u64
@@ -144,24 +162,18 @@ pub struct CombatEffects {
 }
 
 pub fn CombatEffects.new() -> CombatEffects {
-    let tracers = Vec.with_capacity<TracerSlot>(MAX_TRACERS)
-    for _i in 0..MAX_TRACERS { tracers.push(TracerSlot.inactive()) }
-    let sparks = Vec.with_capacity<SparkSlot>(MAX_SPARKS)
-    for _i in 0..MAX_SPARKS { sparks.push(SparkSlot.inactive()) }
-    let decals = Vec.with_capacity<DecalSlot>(MAX_DECALS)
-    for _i in 0..MAX_DECALS { decals.push(DecalSlot.inactive()) }
-    let explosions = Vec.with_capacity<ExplosionSlot>(MAX_EXPLOSIONS)
-    for _i in 0..MAX_EXPLOSIONS { explosions.push(ExplosionSlot.inactive()) }
-
     CombatEffects {
-        tracers,
+        tracers: Vec.filled(MAX_TRACERS, TracerSlot.inactive()),
         tracer_cursor: 0u64,
-        sparks,
+        sparks: Vec.filled(MAX_SPARKS, SparkSlot.inactive()),
         spark_cursor: 0u64,
-        decals,
-        decal_cursor: 0u64,
+        decals: Vec.filled(2u64 * MAX_DECALS, DecalSlot.inactive()),
+        decal_cursor_a: 0u64,
+        decal_count_a: 0u64,
+        decal_cursor_b: 0u64,
+        decal_count_b: 0u64,
         decal_toggle: 0u64,
-        explosions,
+        explosions: Vec.filled(MAX_EXPLOSIONS, ExplosionSlot.inactive()),
         explosion_cursor: 0u64,
         damage_numbers: Vec.with_capacity<DamageNumberSlot>(MAX_DAMAGE_NUMBERS),
         next_damage_id: 1u32,
@@ -175,11 +187,28 @@ pub fn CombatEffects.reset(mut fx: CombatEffects) {
     for i in 0..fx.explosions.len() { fx.explosions[i].active = false }
     fx.tracer_cursor = 0u64
     fx.spark_cursor = 0u64
-    fx.decal_cursor = 0u64
+    fx.decal_cursor_a = 0u64
+    fx.decal_count_a = 0u64
+    fx.decal_cursor_b = 0u64
+    fx.decal_count_b = 0u64
     fx.decal_toggle = 0u64
     fx.explosion_cursor = 0u64
     fx.next_damage_id = 1u32
     fx.damage_numbers.clear()
+}
+
+priv fn finite_vec(v: hs_sim.math3d.Vec3) -> bool {
+    std.f64.is_finite(v.x) && std.f64.is_finite(v.y) && std.f64.is_finite(v.z)
+}
+
+priv fn unit_normal(v: hs_sim.math3d.Vec3) -> Option<hs_sim.math3d.Vec3> {
+    let len = v.length()
+    if len < 1e-4 { return .None }
+    if !std.f64.is_finite(len) {
+        let largest = std.f64.max(std.f64.abs(v.x), std.f64.max(std.f64.abs(v.y), std.f64.abs(v.z)))
+        return .Some(v.scale(1.0 / largest).normalize())
+    }
+    .Some(v.scale(1.0 / len))
 }
 
 priv fn hex_to_rgb(hex: u32) -> (f64, f64, f64) {
@@ -194,16 +223,17 @@ pub fn CombatEffects.add_tracer(
     start: hs_sim.math3d.Vec3,
     end: hs_sim.math3d.Vec3,
     mut rng: hs_sim.math3d.Prng
-) {
+) -> bool {
+    if !finite_vec(start) || !finite_vec(end) { return false }
     let diff = end.sub(start)
     let total_len = diff.length()
-    if total_len < 4.0 {
-        return
+    if !std.f64.is_finite(total_len) || total_len < TRACER_MIN_LENGTH {
+        return false
     }
     let inv = 1.0 / total_len
     let idx = fx.tracer_cursor
     fx.tracer_cursor = (fx.tracer_cursor + 1u64) % MAX_TRACERS
-    let start_offset = hs_sim.math3d.min_f64(26.0, total_len * 0.25)
+    let start_offset = hs_sim.math3d.min_f64(TRACER_MAX_START_OFFSET, total_len * 0.25)
     let col = hex_to_rgb(if rng.next_f64() > 0.35 { 0xffcb57u32 } else { 0xff9b32u32 })
 
     fx.tracers[idx] = TracerSlot {
@@ -216,6 +246,7 @@ pub fn CombatEffects.add_tracer(
         g: col.1,
         b: col.2,
     }
+    true
 }
 
 priv fn spawn_spark(
@@ -258,7 +289,13 @@ pub fn CombatEffects.add_impact(
     is_enemy: bool,
     surface_normal: Option<hs_sim.math3d.Vec3>,
     mut rng: hs_sim.math3d.Prng
-) {
+) -> bool {
+    if !finite_vec(pos) { return false }
+    let normal: Option<hs_sim.math3d.Vec3> = .None
+    if surface_normal is .Some(raw) {
+        if !finite_vec(raw) { return false }
+        if !is_enemy { normal = unit_normal(raw) }
+    }
     let count = if is_enemy { 4u64 } else { 5u64 }
     for i in 0..count {
         let speed = if is_enemy {
@@ -269,22 +306,15 @@ pub fn CombatEffects.add_impact(
         let theta = rng.next_f64() * hs_sim.math3d.TAU
         let phi = (rng.next_f64() - 0.35) * std.f64.PI * 0.8
         let cp = std.f64.cos(phi)
-        let vx = std.f64.cos(theta) * cp * speed
-        let vy = (std.f64.sin(phi) * 0.7 + 0.35) * speed
-        let vz = std.f64.sin(theta) * cp * speed
-
-        if !is_enemy {
-            if surface_normal is .Some(n) {
-                let dot = vx * n.x + vy * n.y + vz * n.z
-                if dot < 0.0 {
-                    vx = vx - 1.8 * dot * n.x
-                    vy = vy - 1.8 * dot * n.y
-                    vz = vz - 1.8 * dot * n.z
-                }
-                vx = vx + n.x * speed * 0.35
-                vy = vy + n.y * speed * 0.35
-                vz = vz + n.z * speed * 0.35
-            }
+        let vel = hs_sim.math3d.Vec3.new(
+            std.f64.cos(theta) * cp * speed,
+            (std.f64.sin(phi) * 0.7 + 0.35) * speed,
+            std.f64.sin(theta) * cp * speed
+        )
+        if normal is .Some(n) {
+            let dot = vel.dot(n)
+            if dot < 0.0 { vel = vel.add_scaled(n, -1.8 * dot) }
+            vel = vel.add_scaled(n, speed * 0.35)
         }
 
         let hex = if is_enemy {
@@ -306,7 +336,7 @@ pub fn CombatEffects.add_impact(
         spawn_spark(
             mut fx,
             pos,
-            hs_sim.math3d.Vec3 { x: vx, y: vy, z: vz },
+            vel,
             hex,
             max_age,
             base_scale,
@@ -314,6 +344,28 @@ pub fn CombatEffects.add_impact(
             mut rng
         )
     }
+    true
+}
+
+priv fn next_decal_slot(mut cursor: u64, mut count: u64) -> u64 {
+    let slot = cursor
+    cursor = (cursor + 1u64) % MAX_DECALS
+    if count < MAX_DECALS { count += 1u64 }
+    slot
+}
+
+priv fn decal_rotation(n: hs_sim.math3d.Vec3, mut rng: hs_sim.math3d.Prng) -> hs_sim.math3d.Quat {
+    let base_q = if n.z < -0.999 {
+        let flip = hs_sim.math3d.Quat.from_unit_z_to(hs_sim.math3d.Vec3.new(0.0, 0.0, -1.0))
+        hs_sim.math3d.Quat.from_unit_z_to(n.scale(-1.0)).mul(flip)
+    } else {
+        hs_sim.math3d.Quat.from_unit_z_to(n)
+    }
+    let roll_q = hs_sim.math3d.Quat.from_axis_angle(
+        hs_sim.math3d.Vec3 { x: 0.0, y: 0.0, z: 1.0 },
+        rng.next_f64() * hs_sim.math3d.TAU
+    )
+    base_q.mul(roll_q)
 }
 
 pub fn CombatEffects.add_impact_decal(
@@ -321,25 +373,33 @@ pub fn CombatEffects.add_impact_decal(
     pos: hs_sim.math3d.Vec3,
     normal: hs_sim.math3d.Vec3,
     mut rng: hs_sim.math3d.Prng
-) {
-    let n_len = normal.length()
-    if n_len < 1e-4 {
-        return
-    }
-    let n = normal.scale(1.0 / n_len)
+) -> Option<u64> {
+    fx.place_impact_decal(pos, normal, DecalOptions { use_pbr: true, has_alt_variant: true }, mut rng)
+}
+
+pub fn CombatEffects.place_impact_decal(
+    mut fx: CombatEffects,
+    pos: hs_sim.math3d.Vec3,
+    normal: hs_sim.math3d.Vec3,
+    options: DecalOptions,
+    mut rng: hs_sim.math3d.Prng
+) -> Option<u64> {
+    if !finite_vec(pos) || !finite_vec(normal) { return .None }
+    let .Some(n) = unit_normal(normal) else { return .None }
     let lifted = pos.add_scaled(n, DECAL_NORMAL_LIFT)
-    let base_q = hs_sim.math3d.Quat.from_unit_z_to(n)
-    let roll_q = hs_sim.math3d.Quat.from_axis_angle(
-        hs_sim.math3d.Vec3 { x: 0.0, y: 0.0, z: 1.0 },
-        rng.next_f64() * hs_sim.math3d.TAU
-    )
-    let rot = base_q.mul(roll_q)
-    let diameter = 6.6 + rng.next_f64() * 2.8
-    let aspect = 0.88 + rng.next_f64() * 0.24
-    let variant: u8 = (fx.decal_toggle % 2u64).to_u8()
-    fx.decal_toggle = fx.decal_toggle + 1u64
-    let idx = fx.decal_cursor
-    fx.decal_cursor = (fx.decal_cursor + 1u64) % MAX_DECALS
+    let rot = decal_rotation(n, mut rng)
+    let diameter = if options.use_pbr { 6.6 + rng.next_f64() * 2.8 } else { 4.4 + rng.next_f64() * 2.4 }
+    let aspect = if options.use_pbr { 0.88 + rng.next_f64() * 0.24 } else { 1.0 }
+    let variant = if options.has_alt_variant {
+        let current = fx.decal_toggle.to_u8()
+        fx.decal_toggle = 1u64 - fx.decal_toggle
+        current
+    } else { 0u8 }
+    let idx = if variant == 0u8 {
+        next_decal_slot(mut fx.decal_cursor_a, mut fx.decal_count_a)
+    } else {
+        MAX_DECALS + next_decal_slot(mut fx.decal_cursor_b, mut fx.decal_count_b)
+    }
     fx.decals[idx] = DecalSlot {
         active: true,
         variant,
@@ -349,6 +409,7 @@ pub fn CombatEffects.add_impact_decal(
         scale_x: diameter * aspect,
         scale_y: diameter / aspect,
     }
+    .Some(idx)
 }
 
 pub fn CombatEffects.add_explosion(
@@ -356,7 +417,8 @@ pub fn CombatEffects.add_explosion(
     pos: hs_sim.math3d.Vec3,
     radius: f64,
     mut rng: hs_sim.math3d.Prng
-) {
+) -> bool {
+    if !finite_vec(pos) || !std.f64.is_finite(radius) { return false }
     let idx = fx.explosion_cursor
     fx.explosion_cursor = (fx.explosion_cursor + 1u64) % MAX_EXPLOSIONS
     fx.explosions[idx] = ExplosionSlot {
@@ -393,6 +455,7 @@ pub fn CombatEffects.add_explosion(
             mut rng
         )
     }
+    true
 }
 
 pub fn CombatEffects.add_damage_number(
@@ -401,29 +464,30 @@ pub fn CombatEffects.add_damage_number(
     amount: f64,
     head_pos: hs_sim.math3d.Vec3,
     batching: bool
-) {
-    let raw = std.f64.round(amount).to_i64()
-    let rounded = if raw < 1 { 1 } else { raw }
+) -> bool {
+    if !finite_vec(head_pos) || !std.f64.is_finite(amount) || amount >= std.i64.MAX.to_f64() { return false }
+    let rounded = std.f64.round(std.f64.max(1.0, amount)).to_i64()
 
     if batching && fx.damage_numbers.len() > 0u64 {
         let i = fx.damage_numbers.len()
         while i > 0u64 {
             i = i - 1u64
             if fx.damage_numbers[i].enemy_id == enemy_id && fx.damage_numbers[i].age <= BATCH_WINDOW_SEC {
-                fx.damage_numbers[i].amount = fx.damage_numbers[i].amount + rounded
+                if fx.damage_numbers[i].amount > std.i64.MAX - rounded { return false }
+                fx.damage_numbers[i].amount += rounded
                 fx.damage_numbers[i].age = hs_sim.math3d.min_f64(fx.damage_numbers[i].age, 0.14)
                 fx.damage_numbers[i].world_pos = head_pos
-                return
+                return true
             }
         }
     }
 
     if fx.damage_numbers.len() >= MAX_DAMAGE_NUMBERS {
-        let _ = fx.damage_numbers.remove(0u64) ?? return
+        let _ = fx.damage_numbers.remove(0u64) ?? return false
     }
 
     let id = fx.next_damage_id
-    fx.next_damage_id = fx.next_damage_id + 1u32
+    fx.next_damage_id = if id == std.u32.MAX { 1u32 } else { id + 1u32 }
     fx.damage_numbers.push(DamageNumberSlot {
         id,
         enemy_id,
@@ -432,10 +496,17 @@ pub fn CombatEffects.add_damage_number(
         age: 0.0,
         max_age: DAMAGE_NUM_LIFETIME,
     })
+    true
 }
 
-pub fn CombatEffects.update(mut fx: CombatEffects, dt: f64) {
-    let clamped_dt = hs_sim.math3d.min_f64(dt, 0.1)
+priv fn effect_step(dt: f64) -> Option<f64> {
+    if !std.f64.is_finite(dt) { return .None }
+    .Some(std.f64.clamp(dt, 0.0, 0.1))
+}
+
+pub fn CombatEffects.update(mut fx: CombatEffects, dt: f64) -> bool {
+    let .Some(clamped_dt) = effect_step(dt) else { return false }
+    if clamped_dt == 0.0 { return true }
 
     for i in 0..fx.tracers.len() {
         if !fx.tracers[i].active { continue }
@@ -453,7 +524,7 @@ pub fn CombatEffects.update(mut fx: CombatEffects, dt: f64) {
             continue
         }
         let t = fx.sparks[i].age / fx.sparks[i].max_age
-        fx.sparks[i].vel.y = fx.sparks[i].vel.y - 520.0 * fx.sparks[i].gravity_scale * clamped_dt
+        fx.sparks[i].vel.y = fx.sparks[i].vel.y - SPARK_GRAVITY * fx.sparks[i].gravity_scale * clamped_dt
         fx.sparks[i].pos.x = fx.sparks[i].pos.x + fx.sparks[i].vel.x * clamped_dt
         fx.sparks[i].pos.y = fx.sparks[i].pos.y + fx.sparks[i].vel.y * clamped_dt
         fx.sparks[i].pos.z = fx.sparks[i].pos.z + fx.sparks[i].vel.z * clamped_dt
@@ -478,18 +549,110 @@ pub fn CombatEffects.update(mut fx: CombatEffects, dt: f64) {
             fx.explosions[i].ring_opacity = 0.32 * (1.0 - t)
         }
     }
+    true
 }
 
-pub fn CombatEffects.advance_damage_numbers(mut fx: CombatEffects, dt: f64) {
+pub fn CombatEffects.advance_damage_numbers(mut fx: CombatEffects, dt: f64) -> bool {
+    let .Some(clamped_dt) = effect_step(dt) else { return false }
+    if clamped_dt == 0.0 { return true }
     let kept = 0u64
     for i in 0u64..fx.damage_numbers.len() {
         let item = fx.damage_numbers[i]
-        item.age = item.age + dt
-        item.world_pos.y = item.world_pos.y + 28.0 * dt
+        item.age = item.age + clamped_dt
+        item.world_pos.y = item.world_pos.y + DAMAGE_NUM_RISE_SPEED * clamped_dt
         if item.age < item.max_age {
             fx.damage_numbers[kept] = item
             kept = kept + 1u64
         }
     }
     fx.damage_numbers.truncate(kept)
+    true
+}
+
+@derive(Eq)
+pub struct CombatEffectsSnapshot {
+    pub state: CombatEffects
+}
+
+@derive(Copy, Eq)
+pub enum EffectsError {
+    InvalidLayout
+    InvalidSlot
+}
+
+pub fn CombatEffects.snapshot(fx: CombatEffects) -> CombatEffectsSnapshot {
+    CombatEffectsSnapshot { state: fx.clone() }
+}
+
+priv fn valid_decal_ring(cursor: u64, count: u64) -> bool {
+    cursor < MAX_DECALS && (count == MAX_DECALS || count == cursor)
+}
+
+priv fn valid_layout(fx: CombatEffects) -> bool {
+    fx.tracers.len() == MAX_TRACERS && fx.tracer_cursor < MAX_TRACERS &&
+    fx.sparks.len() == MAX_SPARKS && fx.spark_cursor < MAX_SPARKS &&
+    fx.explosions.len() == MAX_EXPLOSIONS && fx.explosion_cursor < MAX_EXPLOSIONS &&
+    fx.decals.len() == 2u64 * MAX_DECALS && fx.decal_toggle <= 1u64 &&
+    valid_decal_ring(fx.decal_cursor_a, fx.decal_count_a) &&
+    valid_decal_ring(fx.decal_cursor_b, fx.decal_count_b) &&
+    fx.damage_numbers.len() <= MAX_DAMAGE_NUMBERS && fx.next_damage_id != 0u32
+}
+
+priv fn finite_rotation(q: hs_sim.math3d.Quat) -> bool {
+    std.f64.is_finite(q.x) && std.f64.is_finite(q.y) && std.f64.is_finite(q.z) && std.f64.is_finite(q.w)
+}
+
+priv fn finite_color(r: f64, g: f64, b: f64) -> bool {
+    std.f64.is_finite(r) && std.f64.is_finite(g) && std.f64.is_finite(b)
+}
+
+priv fn valid_age(age: f64, max_age: f64) -> bool {
+    std.f64.is_finite(age) && age >= 0.0 && std.f64.is_finite(max_age) && max_age > 0.0
+}
+
+priv fn valid_spark(s: SparkSlot) -> bool {
+    valid_age(s.age, s.max_age) && finite_vec(s.pos) && finite_vec(s.vel) &&
+    std.f64.is_finite(s.vel.length_sq()) && finite_rotation(s.rot) && finite_color(s.r, s.g, s.b) &&
+    std.f64.is_finite(s.base_scale) && std.f64.is_finite(s.current_scale) &&
+    std.f64.is_finite(s.gravity_scale) && s.gravity_scale >= 0.0 && s.gravity_scale <= 1.0
+}
+
+priv fn valid_explosion(e: ExplosionSlot) -> bool {
+    valid_age(e.age, e.max_age) && finite_vec(e.pos) &&
+    std.f64.is_finite(e.max_radius) && e.max_radius >= 0.0 && e.max_radius <= std.f64.MAX / 1.3 &&
+    std.f64.is_finite(e.core_radius) && std.f64.is_finite(e.outer_radius) && std.f64.is_finite(e.ring_radius) &&
+    std.f64.is_finite(e.core_opacity) && std.f64.is_finite(e.outer_opacity) && std.f64.is_finite(e.ring_opacity)
+}
+
+priv fn valid_decals(fx: CombatEffects) -> bool {
+    for i in 0u64..fx.decals.len() {
+        let d = fx.decals[i]
+        let count = if i < MAX_DECALS { fx.decal_count_a } else { fx.decal_count_b }
+        if d.active != (i % MAX_DECALS < count) { return false }
+        if d.active && d.variant != (i / MAX_DECALS).to_u8() { return false }
+        if !finite_vec(d.pos) || !finite_vec(d.normal) || !finite_rotation(d.rot) ||
+            !std.f64.is_finite(d.scale_x) || !std.f64.is_finite(d.scale_y) { return false }
+    }
+    true
+}
+
+pub fn CombatEffects.restore(snap: CombatEffectsSnapshot) -> Result<CombatEffects, EffectsError> {
+    let fx = snap.state
+    if !valid_layout(fx) { return .Err(.InvalidLayout) }
+    for tr in fx.tracers {
+        if !valid_age(tr.age, tr.max_age) || !finite_vec(tr.start) || !finite_vec(tr.end) ||
+            !finite_color(tr.r, tr.g, tr.b) { return .Err(.InvalidSlot) }
+    }
+    for spark in fx.sparks {
+        if !valid_spark(spark) { return .Err(.InvalidSlot) }
+    }
+    for explosion in fx.explosions {
+        if !valid_explosion(explosion) { return .Err(.InvalidSlot) }
+    }
+    if !valid_decals(fx) { return .Err(.InvalidSlot) }
+    for item in fx.damage_numbers {
+        if !valid_age(item.age, item.max_age) || !finite_vec(item.world_pos) ||
+            item.id == 0u32 || item.amount < 1 { return .Err(.InvalidSlot) }
+    }
+    .Ok(fx.clone())
 }
